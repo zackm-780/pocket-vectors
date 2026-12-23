@@ -302,7 +302,7 @@ TEST_CASE("airport flow: a large airport nobody is near lands, takes off and fli
         CHECK(s.goAroundCount() == 0);
         CHECK(s.rejected == 0);
         MESSAGE("seed ", seed, ": ", s.landings, " landings, ", s.takeoffs, " takeoffs, ",
-                s.touchAndGoes, " touch and goes, ", s.brokenOff, " broken off");
+                s.touchAndGoes, " touch and goes, ", s.brokenOffCount(), " broken off");
     }
 }
 
@@ -474,7 +474,7 @@ TEST_CASE("airport flow: with the player parked on the runway, no string of go-a
         CHECK(w.count(FlowPhase::LiningUp) == 0);
         CHECK(w.count(FlowPhase::Rolling) == 0);
         MESSAGE("seed ", seed, ": ", w.flow.totals().goAroundCount(), " go-arounds, ",
-                w.flow.totals().brokenOff, " broken off");
+                w.flow.totals().brokenOffCount(), " broken off");
     }
 }
 
@@ -538,7 +538,7 @@ TEST_CASE("airport flow: the player always has room") {
         ++runs;
         crossings += w.crossings;
         goArounds += w.flow.totals().goAroundCount();
-        brokenOff += w.flow.totals().brokenOff;
+        brokenOff += w.flow.totals().brokenOffCount();
         rejected += w.flow.totals().rejected;
         landings += w.flow.totals().landings;
     }

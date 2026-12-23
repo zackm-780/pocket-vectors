@@ -78,9 +78,10 @@ struct FlowTotals {         // since reset()
     unsigned takeoffs = 0;  // from a standstill
     unsigned touchAndGoes = 0;
     std::array<unsigned, kBookReasons> goArounds{};  // by BookReason
-    unsigned brokenOff = 0;                          // approaches given up early, not counted above
+    std::array<unsigned, kBookReasons> brokenOff{};  // approaches given up early, not counted above
     unsigned rejected = 0;                           // takeoffs given up
     unsigned goAroundCount() const;
+    unsigned brokenOffCount() const;
 };
 
 class AirportFlow {

@@ -537,7 +537,7 @@ struct AirportFlow::Impl {
         p.tries = 0;
         p.best = p.bestRoom = -1;
         if (aglFt(p) >= kBreakOffFt) {
-            ++totals.brokenOff;
+            ++totals.brokenOff[static_cast<std::size_t>(why)];
             return;
         }
         ++p.goArounds;
@@ -720,9 +720,12 @@ struct AirportFlow::Impl {
                 (near ? kOffNearM : kOffM) &&
             std::fabs(cur.altMslFt - p.pose.altMslFt) <= (near ? kOffNearFt : kOffFt))
             return;
-        away(p, fieldOf(p).intent.seen().doing == PlayerDoing::Departing
-                    ? BookReason::PlayerDeparting
-                    : BookReason::PlayerArriving);
+        // Design: the player is arriving, or else departing from a runway this one needs.
+        const Field& f = fieldOf(p);
+        const PlayerSeen& seen = f.intent.seen();
+        const bool departing =
+            seen.doing == PlayerDoing::Departing && f.runways.conflict(p.runway, seen.runway);
+        away(p, departing ? BookReason::PlayerDeparting : BookReason::PlayerArriving);
     }
 
     // ---- motion ---------------------------------------------------------------------------------
@@ -1444,6 +1447,9 @@ const char* flowPhaseName(FlowPhase phase) {
 
 unsigned FlowTotals::goAroundCount() const {
     return std::accumulate(goArounds.begin(), goArounds.end(), 0u);
+}
+unsigned FlowTotals::brokenOffCount() const {
+    return std::accumulate(brokenOff.begin(), brokenOff.end(), 0u);
 }
 
 AirportFlow::AirportFlow() : impl_(std::make_unique<Impl>()) {}
