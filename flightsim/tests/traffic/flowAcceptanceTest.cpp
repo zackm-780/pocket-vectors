@@ -8,6 +8,9 @@
 // A soak (FSIM_ACC_TRACE: which half, 0 parked, 1 out and back):
 //   FSIM_LONG_TESTS=1 FSIM_ACC_SEED=2 FSIM_ACC_TRACE=0 ./flightsim_tests -tc="traffic acceptance: soak*"
 //
+// Any range of player runs in one process, fresh seeds included, with a line per failing run:
+//   FSIM_ACC_RUNS="300-1299" ./flightsim_tests -tc="traffic acceptance: player runs"
+//
 // The long set (all 300 player runs, the soak's 5 seeds of 6 hours):
 //   FSIM_LONG_TESTS=1 ./flightsim_tests -tc="traffic acceptance:*"
 // A real pack, local only (its data directory, with nav/ and terrain/; FSIM_ACC_WIND=0..2 for one
@@ -476,7 +479,7 @@ TEST_CASE("traffic acceptance: the checker sees whether the player was near (Pla
         k.step();
         CHECK(k.count(Rule::BrokeOffReason) == (onRunway ? 0u : 1u));
     }
-    for (const double agoS : {59.0, 61.0}) {  // and how long ago
+    for (const double agoS : {179.0, 181.0}) {  // and how long ago
         CAPTURE(agoS);
         Scene k;
         k.put(0, 0, -nmToM(5), 0, 2000);
@@ -487,7 +490,43 @@ TEST_CASE("traffic acceptance: the checker sees whether the player was near (Pla
         k.s.craft[0].phase = FlowPhase::Outbound;
         ++k.s.brokenOff[static_cast<size_t>(BookReason::PlayerNear)];
         k.step();
-        CHECK(k.count(Rule::BrokeOffReason) == (agoS < 60 ? 0u : 1u));
+        CHECK(k.count(Rule::BrokeOffReason) == (agoS < 180 ? 0u : 1u));
+    }
+    struct Final {
+        double outM;  // the aircraft, on final at 81 kt
+        float finalGsKt;
+        unsigned found;
+    };
+    // The player is 18 km out on the other end's final at 93 kt, 376 s from its threshold.
+    for (const Final c : {Final{8000, 42, 0}, Final{8000, 0, 1}, Final{2000, 42, 1}}) {
+        CAPTURE(c.outM);
+        CAPTURE(c.finalGsKt);
+        Scene k;
+        k.player(1, -18000, 0, 3000, 93);
+        k.put(0, 0, -c.outM, 0, 800, 81).finalGsKt = c.finalGsKt;
+        k.step(3);
+        k.s.craft[0].phase = FlowPhase::Outbound;
+        ++k.s.brokenOff[static_cast<size_t>(BookReason::PlayerArriving)];
+        k.step();
+        CHECK(k.count(Rule::BrokeOffReason) == c.found);
+    }
+    {  // one leaves after its go-around, another breaks off a second later: the count is its own
+        Scene k;
+        k.player(0, 500, 0, 0, 0);
+        k.put(0, 0, -5000, 0, 800, 70);
+        k.put(1, 0, -9000, 0, 1500, 70);
+        k.step(3);
+        ++k.s.goArounds[static_cast<size_t>(BookReason::PlayerOnRunway)];
+        k.s.craft[0].goArounds = 1;
+        k.step();
+        k.s.craft[0].phase = FlowPhase::Outbound;
+        k.step(10);
+        ++k.s.brokenOff[static_cast<size_t>(BookReason::PlayerOnRunway)];
+        k.step(3);
+        k.s.craft[1].phase = FlowPhase::Outbound;
+        k.step(30);
+        CHECK(k.count(Rule::BrokeOffReason) == 0);
+        CHECK(k.count(Rule::GoAroundReason) == 0);
     }
     {  // leaving an approach with nothing counted
         Scene k;
@@ -1097,14 +1136,22 @@ TEST_CASE("traffic acceptance: player runs") {
     const auto start = std::chrono::steady_clock::now();
     const int only = envInt("FSIM_ACC_RUN", -1);
     const int runs = longTests() ? 300 : 60;
+    int first = only >= 0 ? only : 0, last = only >= 0 ? only : runs - 1;
+    const char* range = std::getenv("FSIM_ACC_RUNS");
+    if (range != nullptr)
+        REQUIRE_MESSAGE((std::sscanf(range, "%d-%d", &first, &last) == 2 && first <= last),
+                        "FSIM_ACC_RUNS is first-last, such as 300-1299");
     Tally tally;
-    for (int n = 0; n < runs; ++n)
-        if (only < 0) playerRun(Run(n), tally);
-    if (only >= 0) playerRun(Run(only), tally);
+    for (int n = first; n <= last; ++n) playerRun(Run(n), tally);
     char took[80];
     std::snprintf(took, sizeof took, "player runs took %.1f s", secondsSince(start));
     MESSAGE(took);
     report(tally);
+    if (range != nullptr) {
+        for (const std::string& line : tally.failed) std::printf("FAIL %s\n", line.c_str());
+        std::printf("%zu failures in %d runs\n", tally.failed.size(), tally.runs);
+        return;
+    }
     if (only >= 0) return;
     // A flow that does nothing keeps every rule: it has to have worked.
     CHECK(tally.sum.mostFlow >= 3);

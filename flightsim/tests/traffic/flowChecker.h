@@ -75,7 +75,7 @@ constexpr double kLongStoppedS = 180;
 // PlayerNear: the player, airborne or on a runway, was this close, or on straight lines would have
 // been that close within kNearAheadS, at some time in the last kNearBackS.
 constexpr double kNearNm = 1, kNearFt = 1000, kConvergeNm = 0.5, kConvergeFt = 700;
-constexpr double kNearAheadS = 60, kNearBackS = 60;
+constexpr double kNearAheadS = 60, kNearBackS = 180;  // back: the time to come down again
 constexpr double kPairS = 2;         // a break-off's count and the aircraft turning away
 constexpr double kTaxiClearM = 100;  // from a player who has stood for kStandsS
 constexpr double kStandsS = 5;
@@ -94,6 +94,7 @@ struct Craft {
     int runway = -1;   // in that airport's runways
     int goArounds = 0;
     float wingspanM = 11;
+    float finalGsKt = 0;  // on short final: Vref less the headwind, 0: not known
     TrafficPose pose;
 };
 
@@ -1082,6 +1083,11 @@ private:
         // Pair them, one for which the reason holds first.
         for (size_t l = 0; l < lefts_.size();) {
             const Left& left = lefts_[l];
+            // One that leaves after its own go-around is explained by that: it takes no count.
+            if (left.goArounds > 0 && std::fabs(goAroundCountS_ - left.t) <= kPairS) {
+                lefts_.erase(lefts_.begin() + static_cast<std::ptrdiff_t>(l));
+                continue;
+            }
             auto best = counts_.end();
             bool isTrue = false;
             for (auto it = counts_.begin(); it != counts_.end() && !isTrue; ++it) {
@@ -1135,8 +1141,13 @@ private:
         const Field& f = fields_[static_cast<size_t>(airport)];
         const Craft& me = s.craft[static_cast<size_t>(slot)];
         const RunwayPos mine = f.rw.position(runway, me.pose.latDeg, me.pose.lonDeg);
-        const double etaS =
-            now_ + std::max(0.0, -mine.alongM) / ktToMps(std::max(30.0f, me.pose.gsKt));
+        // When it would be at the threshold: between holding its speed and flying the rest at its
+        // final-approach speed.
+        const double outM = std::max(0.0, -mine.alongM);
+        const float fastKt = std::max(30.0f, me.pose.gsKt);
+        const float slowKt =
+            me.finalGsKt > 0 ? std::max(20.0f, std::min(me.finalGsKt, fastKt)) : fastKt;
+        const double earlyS = now_ + outM / ktToMps(fastKt), lateS = now_ + outM / ktToMps(slowKt);
         const bool final =
             mine.alongM < 0 && std::fabs(mine.rightM) < 300 &&
             std::fabs(wrap180(radToDeg(me.pose.headingTrueRad - f.rw[runway].courseTrueRad))) < 45;
@@ -1153,8 +1164,8 @@ private:
             case BookReason::PlayerArriving: {
                 // How long before the player we would be. Only a straight final says when; a lap
                 // still to be flown (after a touch and go) does not.
-                const double aheadByS = g.etaS - etaS;
-                if (now_ - g.arrivingS <= 10 && (!final || (aheadByS < 150 && aheadByS > -150)))
+                if (now_ - g.arrivingS <= 10 &&
+                    (!final || (g.etaS - lateS < 150 && g.etaS - earlyS > -150)))
                     return true;
                 break;
             }
@@ -1248,6 +1259,7 @@ public:
         TrafficOptions options;
         options.density = density;
         options.wind = conditions.surface;
+        wind_ = conditions.surface;
         system_->configure(options, nav_, terrain_, test::shippedTypes());
         flow_->configure(density, conditions, nullptr, nav_, terrain_);
         destination_ = destination;
@@ -1282,7 +1294,8 @@ public:
             Craft& c = s.craft[static_cast<size_t>(i)];
             c.id = a.id;
             c.pose = a.cur;
-            c.wingspanM = system_->type(a.typeIndex).wingspanM;
+            const TrafficType& type = system_->type(a.typeIndex);
+            c.wingspanM = type.wingspanM;
             const FlowAircraft& f = flow_->aircraft(i);
             if (f.id != a.id) continue;
             c.flow = true;
@@ -1291,6 +1304,12 @@ public:
             c.goArounds = f.goArounds;
             if (f.field >= 0 && f.field < kMaxFlowFields)
                 c.airport = indexOf(flow_->field(f.field));
+            if (c.airport < 0 || c.runway < 0) continue;
+            const Airport& ap = *airports_[static_cast<size_t>(c.airport)];
+            const double offRad =
+                degToRad(wind_.fromTrueDeg) -
+                degToRad(ap.runways[static_cast<size_t>(c.runway)].headingTrueDeg);
+            c.finalGsKt = static_cast<float>(type.vrefKt - wind_.kt * std::cos(offRad));
         }
         s.goArounds = flow_->totals().goArounds;
         s.brokenOff = flow_->totals().brokenOff;
@@ -1339,12 +1358,16 @@ private:
                     wrap360(radToDeg(static_cast<double>(p.trackTrueRad))),
                     p.onGround ? "gnd" : "air", runwayInUse(*airports_[0]));
         const Snapshot s = snapshot(p);
-        for (const Craft& c : s.craft) {
+        for (int i = 0; i < kMaxTraffic; ++i) {
+            const Craft& c = s.craft[static_cast<size_t>(i)];
             if (c.id == 0) continue;
             const RunwayPos q = rw.position(0, c.pose.latDeg, c.pose.lonDeg);
-            std::printf("    id=%u %s rw=%d x=%.0f y=%.0f alt=%.0f gs=%.0f hdg=%.0f %s ga=%d\n",
-                        c.id, c.flow ? flowPhaseName(c.phase) : "enroute", c.runway, q.alongM,
-                        q.rightM, c.pose.altMslFt, static_cast<double>(c.pose.gsKt),
+            const TrafficType& type =
+                system_->type(system_->aircraft()[static_cast<size_t>(i)].typeIndex);
+            std::printf("    id=%u %s %s rw=%d x=%.0f y=%.0f alt=%.0f gs=%.0f hdg=%.0f %s ga=%d\n",
+                        c.id, type.id.c_str(), c.flow ? flowPhaseName(c.phase) : "enroute",
+                        c.runway, q.alongM, q.rightM, c.pose.altMslFt,
+                        static_cast<double>(c.pose.gsKt),
                         wrap360(radToDeg(static_cast<double>(c.pose.headingTrueRad))),
                         c.pose.onGround ? "gnd" : "air", c.goArounds);
         }
@@ -1357,6 +1380,7 @@ private:
     std::unique_ptr<TrafficSystem> system_;
     std::unique_ptr<AirportFlow> flow_;
     const Airport* destination_ = nullptr;
+    TrafficWind wind_;
     long tick_ = 0;
     bool trace_ = false;
     FlowTotals printed_;
@@ -1391,6 +1415,7 @@ struct Tally {
     Stats sum;
     FlowTotals totals;
     int runs = 0;
+    std::vector<std::string> failed;  // a line per rule a run broke, with what replays it
 
     void take(const FlowChecker& c, const std::string& replay, const FlowTotals& t) {
         ++runs;
@@ -1400,6 +1425,8 @@ struct Tally {
             if (f.episodes == 0) continue;
             r.episodes += f.episodes;
             ++r.runs;
+            failed.push_back(replay + ": " + ruleName(static_cast<Rule>(i)) + " (" +
+                             std::to_string(f.episodes) + "x), " + f.worstText);
             if (r.first.empty()) r.first = replay + ": " + f.first;
             if (f.worst > r.worst) {
                 r.worst = f.worst;
