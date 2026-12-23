@@ -8,6 +8,7 @@
 #include <string>
 
 #include "app/FlightLog.h"
+#include "app/LandingScore.h"
 #include "app/Scenario.h"
 #include "core/Geo.h"
 #include "core/Paths.h"
@@ -243,4 +244,178 @@ TEST_CASE("app: the arrival is the runway nearest the last touchdown, within 2 N
     FlightLogEntry none;  // never landed
     fillArrival(none, lat, lon, db);
     CHECK(none.arrAirport == "-");
+}
+
+// ---- U1: the landing score columns ----------------------------------------------------------------
+
+namespace {
+
+// A file as 1.4 wrote it.
+const char* kOldHeader =
+    "start_utc,aircraft,dep_airport,dep_runway,start,plan,approach,arr_airport,arr_runway,"
+    "flight_s,airborne_s,dist_nm,max_alt_ft,landings,touchdown_fpm,fuel_start_lbs,fuel_end_lbs,"
+    "fuel_used_lbs,outcome";
+const char* kOldRow1 =
+    "2026-12-20T18:04:11Z,c172p,KPDX,28L,runway,KPDX-KOTH.fms,I04,KOTH,04,4320,4100,160.4,8020,1,"
+    "210,240,170,70,LANDED";
+const char* kOldRow2 =
+    "2026-12-22T09:30:02Z,737,XTST,27,final,-,-,-,-,62,62,2.1,2210,0,0,12000,11980,20,"
+    "CRASHED: GEAR-UP LANDING";
+
+FlightLogEntry scored(const char* startUtc, int score, const char* runway = "27",
+                      const char* aircraft = "c172p") {
+    FlightLogEntry e;
+    e.startUtc = startUtc;
+    e.aircraftId = aircraft;
+    e.depAirport = "XTST";
+    e.depRunway = "27";
+    e.startKind = "final";
+    e.arrAirport = "XTST";
+    e.arrRunway = runway;
+    e.landings = 1;
+    e.score = score;
+    e.grade = score >= 80 ? 'B' : 'D';
+    e.tdDistFt = 1240.0f;
+    e.tdOffsetM = -4.3f;
+    e.tdIasKt = 66.0f;
+    e.tdBankDeg = -2.0f;
+    e.outcome = "LANDED";
+    return e;
+}
+
+std::string fileText(const std::string& path) {
+    std::string text;
+    REQUIRE(readTextFile(path, text));
+    return text;
+}
+
+}  // namespace
+
+TEST_CASE("app: a flight log of 1.4 gets the new header once and keeps its rows") {
+    const std::string newHeader = flightLogHeader();
+    CHECK(newHeader ==
+          std::string(kOldHeader) + ",score,grade,td_dist_ft,td_offset_m,td_ias_kt,td_bank_deg");
+    for (const char* eol : {"\n", "\r\n"}) {
+        const std::string path = tempPath("old_log.csv");
+        const std::string rows = std::string(kOldRow1) + eol + kOldRow2 + eol;
+        std::ofstream(path, std::ios::binary) << kOldHeader << eol << rows;
+        REQUIRE(readFlightLog(path).size() == 2);
+
+        const FlightLogEntry e = scored("2026-12-23T10:00:00Z", 84);
+        REQUIRE(appendFlightLog(path, e));
+        CHECK(fileText(path) == newHeader + "\n" + rows + flightLogRow(e) + "\n");
+        CHECK_FALSE(fileExists(path + ".tmp"));
+        std::vector<FlightLogEntry> got = readFlightLog(path);
+        REQUIRE(got.size() == 3);
+        CHECK(got[0].score == 84);
+        CHECK(got[1].outcome == "CRASHED: GEAR-UP LANDING");
+        CHECK(got[2].arrAirport == "KOTH");
+        for (const FlightLogEntry* old : {&got[1], &got[2]}) {
+            CHECK(old->score == -1);
+            CHECK(old->grade == '-');
+            CHECK_FALSE(old->tdDistFt);
+            CHECK_FALSE(old->tdBankDeg);
+        }
+
+        const std::string before = fileText(path);
+        const FlightLogEntry next = scored("2026-12-23T11:00:00Z", 62);
+        REQUIRE(appendFlightLog(path, next));
+        CHECK(fileText(path) == before + flightLogRow(next) + "\n");  // the header stays
+    }
+}
+
+TEST_CASE("app: flight log score columns round trip, and an old row still parses") {
+    const FlightLogEntry e = scored("2026-12-23T10:00:00Z", 84);
+    const std::string row = flightLogRow(e);
+    CHECK(row.substr(row.size() - 28) == ",LANDED,84,B,1240,-4.3,66,-2");
+    FlightLogEntry got;
+    REQUIRE(parseFlightLogRow(row, got));
+    CHECK(got.score == 84);
+    CHECK(got.grade == 'B');
+    REQUIRE((got.tdDistFt && got.tdOffsetM && got.tdIasKt && got.tdBankDeg));
+    CHECK(*got.tdDistFt == doctest::Approx(1240));
+    CHECK(*got.tdOffsetM == doctest::Approx(-4.3));
+    CHECK(*got.tdIasKt == doctest::Approx(66));
+    CHECK(*got.tdBankDeg == doctest::Approx(-2));
+    CHECK(flightLogRow(got) == row);
+
+    FlightLogEntry none = e;
+    none.score = -1;
+    none.grade = '-';
+    none.tdDistFt = none.tdOffsetM = none.tdIasKt = none.tdBankDeg = std::nullopt;
+    const std::string bare = flightLogRow(none);
+    CHECK(bare.substr(bare.size() - 19) == ",LANDED,-,-,-,-,-,-");
+    REQUIRE(parseFlightLogRow(bare, got));
+    CHECK(got.score == -1);
+    CHECK_FALSE(got.tdOffsetM);
+
+    // The log_row of a resume.ini written by 1.4, or its flightlog_open.csv.
+    REQUIRE(parseFlightLogRow(kOldRow1, got));
+    CHECK(got.score == -1);
+    CHECK(got.landings == 1);
+    CHECK_FALSE(parseFlightLogRow(std::string(kOldRow1) + ",84,B,x,-4.3,66,-2", got));
+    CHECK_FALSE(parseFlightLogRow(std::string(kOldRow1) + ",many,B,-,-,-,-", got));
+    CHECK_FALSE(parseFlightLogRow(std::string(kOldRow1) + ",84", got));
+}
+
+TEST_CASE("app: best landing score at this runway in this aircraft") {
+    const std::string path = tempPath("best.csv");
+    CHECK(bestLandingScore(path, "XTST", "27", "c172p") == -1);  // no file
+    REQUIRE(appendFlightLog(path, scored("2026-12-23T10:00:00Z", 62)));
+    REQUIRE(appendFlightLog(path, scored("2026-12-23T11:00:00Z", 84)));
+    REQUIRE(appendFlightLog(path, scored("2026-12-23T12:00:00Z", 70)));
+    REQUIRE(appendFlightLog(path, scored("2026-12-23T13:00:00Z", 99, "09")));
+    REQUIRE(appendFlightLog(path, scored("2026-12-23T14:00:00Z", 98, "27", "737")));
+    FlightLogEntry crash = scored("2026-12-23T15:00:00Z", 97);
+    crash.grade = 'F';
+    REQUIRE(appendFlightLog(path, crash));
+    FlightLogEntry off = scored("2026-12-23T16:00:00Z", 96);
+    off.tdDistFt = off.tdOffsetM = std::nullopt;
+    REQUIRE(appendFlightLog(path, off));
+    CHECK(bestLandingScore(path, "XTST", "27", "c172p") == 84);
+    CHECK(bestLandingScore(path, "XTST", "09", "c172p") == 99);
+    CHECK(bestLandingScore(path, "KPDX", "28L", "c172p") == -1);
+}
+
+TEST_CASE("app: the score goes into the log entry, with the runway under the wheels") {
+    FlightLogEntry e = scored("2026-12-23T10:00:00Z", 10);
+    e.arrRunway = "09";  // fillArrival past the half
+    e.touchdownFpm = 80;
+    LandingContact c;
+    c.onRunway = true;
+    c.airportIdent = "XTST";
+    c.runwayIdent = "27";
+    c.sinkFpm = 420;
+    c.distFt = 6000;
+    c.offsetM = 3;
+    c.iasKt = 70;
+    c.bankDeg = 1;
+    c.runwayFt = 10000;
+    c.widthM = 45;
+    LandingScore l = scoreLanding(c, false);
+    applyLanding(e, l);
+    CHECK(e.score == l.total);
+    CHECK(e.grade == l.grade);
+    CHECK(e.arrRunway == "27");
+    CHECK(e.touchdownFpm == doctest::Approx(420));
+    CHECK(*e.tdDistFt == doctest::Approx(6000));
+    CHECK(*e.tdOffsetM == doctest::Approx(3));
+    CHECK(*e.tdIasKt == doctest::Approx(70));
+    CHECK(*e.tdBankDeg == doctest::Approx(1));
+
+    l.contact.onRunway = false;  // off the runway: the arrival stays, no touchdown point
+    l.contact.sinkFpm = 500;
+    applyLanding(e, l);
+    CHECK(e.arrRunway == "27");
+    CHECK(e.touchdownFpm == doctest::Approx(500));
+    CHECK_FALSE(e.tdDistFt);
+
+    e.tdDistFt = 5.0f;
+    LandingScore crash;  // a crash that was not measured
+    crash.crashed = true;
+    applyLanding(e, crash);
+    CHECK(e.score == 0);
+    CHECK(e.grade == 'F');
+    CHECK(e.touchdownFpm == doctest::Approx(500));
+    CHECK_FALSE(e.tdDistFt);
 }

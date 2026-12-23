@@ -10,6 +10,7 @@
 #include <fstream>
 #include <sstream>
 
+#include "app/LandingScore.h"  // U1
 #include "app/Scenario.h"
 #include "app/Settings.h"  // writeFileAtomic
 #include "core/Geo.h"
@@ -20,7 +21,8 @@
 namespace fsim {
 namespace {
 
-constexpr int kColumns = 19;
+constexpr int kColumns = 25;
+constexpr int kOldColumns = 19;  // U1: rows of 1.3 and 1.4 end at the outcome
 constexpr double kArrivalRadiusNm = 2.0;
 
 // Commas and line breaks would break the row: they become spaces.
@@ -62,6 +64,19 @@ std::string fmt(const char* f, double v) {
     char b[32];
     std::snprintf(b, sizeof b, f, v);
     return b;
+}
+
+// U1: the optional columns, "-" when absent.
+std::string optionalText(const std::optional<float>& v, const char* f) {
+    return v ? fmt(f, *v) : "-";
+}
+
+bool optionalFloat(const std::string& s, std::optional<float>& out) {
+    double v = 0;
+    if (s == "-") return true;
+    if (!toDouble(s, v)) return false;
+    out = static_cast<float>(v);
+    return true;
 }
 
 // The plan file's name without its folder ("-" without a plan).
@@ -201,12 +216,29 @@ void fillArrival(FlightLogEntry& e, double tdLatDeg, double tdLonDeg, const NavD
     }
 }
 
+void applyLanding(FlightLogEntry& e, const LandingScore& l) {
+    e.score = l.total;
+    e.grade = l.grade;
+    e.tdDistFt = e.tdOffsetM = e.tdIasKt = e.tdBankDeg = std::nullopt;
+    if (!l.measured) return;
+    const LandingContact& c = l.contact;
+    e.touchdownFpm = c.sinkFpm;
+    if (!c.onRunway) return;
+    e.arrAirport = c.airportIdent;
+    e.arrRunway = c.runwayIdent;
+    e.tdDistFt = c.distFt;
+    e.tdOffsetM = c.offsetM;
+    e.tdIasKt = c.iasKt;
+    e.tdBankDeg = c.bankDeg;
+}
+
 // ---- CSV ------------------------------------------------------------------------------------------
 
 const char* flightLogHeader() {
     return "start_utc,aircraft,dep_airport,dep_runway,start,plan,approach,arr_airport,"
            "arr_runway,flight_s,airborne_s,dist_nm,max_alt_ft,landings,touchdown_fpm,"
-           "fuel_start_lbs,fuel_end_lbs,fuel_used_lbs,outcome";
+           "fuel_start_lbs,fuel_end_lbs,fuel_used_lbs,outcome,"
+           "score,grade,td_dist_ft,td_offset_m,td_ias_kt,td_bank_deg";  // U1
 }
 
 std::string flightLogRow(const FlightLogEntry& e) {
@@ -218,12 +250,16 @@ std::string flightLogRow(const FlightLogEntry& e) {
          "," + fmt("%.0f", e.maxAltFt) + "," + std::to_string(e.landings) + "," +
          fmt("%.0f", e.touchdownFpm) + "," + fmt("%.0f", e.fuelStartLbs) + "," +
          fmt("%.0f", e.fuelEndLbs) + "," + fmt("%.0f", e.fuelUsedLbs()) + "," + clean(e.outcome);
+    r += "," + (e.score < 0 ? "-" : std::to_string(e.score)) + "," + e.grade + "," +  // U1
+         optionalText(e.tdDistFt, "%.0f") + "," + optionalText(e.tdOffsetM, "%.1f") + "," +
+         optionalText(e.tdIasKt, "%.0f") + "," + optionalText(e.tdBankDeg, "%.0f");
     return r;
 }
 
 bool parseFlightLogRow(const std::string& line, FlightLogEntry& out) {
     const std::vector<std::string> f = splitRow(line);
-    if (static_cast<int>(f.size()) != kColumns || f[0] == "start_utc") return false;
+    const int n = static_cast<int>(f.size());
+    if ((n != kColumns && n != kOldColumns) || f[0] == "start_utc") return false;
     FlightLogEntry e;
     e.startUtc = f[0];
     e.aircraftId = f[1];
@@ -242,6 +278,16 @@ bool parseFlightLogRow(const std::string& line, FlightLogEntry& out) {
         return false;
     e.landings = static_cast<int>(landings);
     e.outcome = f[18];
+    if (n == kColumns) {  // U1
+        double score = -1;
+        if (f[19] != "-" && !(toDouble(f[19], score) && score >= 0 && score <= 100)) return false;
+        e.score = static_cast<int>(score);
+        if (f[20].size() != 1) return false;
+        e.grade = f[20][0];
+        if (!optionalFloat(f[21], e.tdDistFt) || !optionalFloat(f[22], e.tdOffsetM) ||
+            !optionalFloat(f[23], e.tdIasKt) || !optionalFloat(f[24], e.tdBankDeg))
+            return false;
+    }
     if (e.startUtc.size() < 16 || e.outcome.empty() || e.flightS < 0) return false;
     out = std::move(e);
     return true;
@@ -249,9 +295,22 @@ bool parseFlightLogRow(const std::string& line, FlightLogEntry& out) {
 
 bool appendFlightLog(const std::string& path, const FlightLogEntry& e) {
     bool needHeader = true;
-    if (std::FILE* in = std::fopen(path.c_str(), "rb")) {
-        needHeader = std::fgetc(in) == EOF;
-        std::fclose(in);
+    std::string first;
+    if (std::ifstream in{path, std::ios::binary}) {
+        needHeader = in.peek() == std::ifstream::traits_type::eof();
+        std::getline(in, first);
+    }
+    while (!first.empty() && first.back() == '\r') first.pop_back();
+    // U1: an older header: the whole file again with the present one, the old rows as they are.
+    std::string text;
+    if (first.rfind("start_utc", 0) == 0 && first != flightLogHeader() &&
+        readTextFile(path, text)) {
+        const size_t eol = text.find('\n');
+        std::string out = std::string(flightLogHeader()) + "\n";
+        if (eol != std::string::npos) out += text.substr(eol + 1);
+        if (out.back() != '\n') out += '\n';
+        if (writeFileAtomic(path, out + flightLogRow(e) + "\n")) return true;
+        // else: a plain append, so the flight is not lost
     }
     std::FILE* f = std::fopen(path.c_str(), "ab");
     if (!f) return false;
@@ -273,6 +332,21 @@ std::vector<FlightLogEntry> readFlightLog(const std::string& path, size_t maxRow
         if (keep.size() > maxRows) keep.pop_front();
     }
     return std::vector<FlightLogEntry>(keep.rbegin(), keep.rend());
+}
+
+int bestLandingScore(const std::string& path, const std::string& airportIdent,
+                     const std::string& runwayIdent, const std::string& aircraftId) {
+    std::ifstream in(path, std::ios::binary);
+    std::string line;
+    int best = -1;
+    while (in && std::getline(in, line)) {
+        FlightLogEntry e;
+        if (!parseFlightLogRow(line, e) || e.grade == 'F' || !e.tdDistFt) continue;
+        if (e.arrAirport == airportIdent && e.arrRunway == runwayIdent &&
+            e.aircraftId == aircraftId)
+            best = std::max(best, e.score);
+    }
+    return best;
 }
 
 bool writeOpenFlight(const std::string& path, const FlightLogEntry& e) {
