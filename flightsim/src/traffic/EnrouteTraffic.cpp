@@ -589,11 +589,12 @@ bool TrafficSystem::createEnroute(const PlayerView& player, double simTimeS, boo
             continue;
         pose.altMslFt = altFt;
         pose.gsKt = static_cast<float>(groundSpeedKt(t, altFt, trackRad));
-        // The gradient and the lead as followRoute will take them.
+        // The gradient and the lead as followRoute will take them, and one sample spacing more: its
+        // samples fall in other places, and one may find a crest that this look steps over.
         const double gsKt =
             std::max<double>(pose.gsKt, groundSpeedKt(t, levelOver(altFt, highestFt), trackRad));
         if (dueFloorFt(look.data(), kLookSamples, altFt, altFt, climbFtPerNm(t, gsKt),
-                       climbLeadNm(gsKt)) <= altFt &&
+                       climbLeadNm(gsKt) + kFarStepNm) <= altFt &&
             clearOfPlayer(pose, player, kSeparationS))
             levels[static_cast<size_t>(levelCount++)] = altFt;
     }
