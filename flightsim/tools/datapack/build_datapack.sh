@@ -152,6 +152,18 @@ Taxiways and aprons (nav/taxiways.csv, nav/aprons.csv): © OpenStreetMap contrib
   fi
 fi
 
+# --- obstacles (W9a): FAA Daily Digital Obstacle File, towers, buildings and turbines --------------
+step "nav: FAA obstacles (Daily DOF, about 21 MB)"
+"$PY" "$TOOLS/nav/faa_obstacles.py" --nav-dir "$OUT/nav" "--bbox=$REGION_BBOX" 2>&1 | tail -n 15
+OBST_ATTR=""
+if [ "$(wc -l < "$OUT/nav/obstacles.csv")" -gt 1 ]; then
+  OBST_DATE="$(sed -n 's/^faa_obstacles = //p' "$OUT/nav/nav.ini" 2>/dev/null | head -n 1 || true)"
+  # The same line as faa_obstacles.py attribution_line.
+  OBST_ATTR="
+Obstacles (nav/obstacles.csv): FAA Daily Digital Obstacle File of $OBST_DATE. US Government work, public domain.
+"
+fi
+
 # --- attribution + readme -----------------------------------------------------------------------
 NASR_CYCLE="$(grep -h -i -E '^(faa_nasr|nasr)' "$OUT/nav/nav.ini" 2>/dev/null | head -n 1 || true)"
 CIFP_CYCLE="$(grep -h -i -E '^faa_cifp' "$OUT/nav/nav.ini" 2>/dev/null | head -n 1 || true)"
@@ -191,6 +203,7 @@ Magnetic variation (nav/magvar.bin): World Magnetic Model WMM2025, NOAA NCEI and
   https://www.ncei.noaa.gov/products/world-magnetic-model
 ATTR
 if [ -n "$OSM_ATTR" ]; then printf '%s' "$OSM_ATTR" >> "$OUT/ATTRIBUTION.txt"; fi
+if [ -n "$OBST_ATTR" ]; then printf '%s' "$OBST_ATTR" >> "$OUT/ATTRIBUTION.txt"; fi
 
 cat > "$OUT/README.txt" <<'RDM'
 flightsim data pack
@@ -216,7 +229,7 @@ echo "files total: $(find "$OUT" -type f | wc -l)"
 echo "  terrain/h tiles: $(find "$OUT/terrain/h" -type f 2>/dev/null | wc -l)"
 echo "  terrain/c tiles: $(find "$OUT/terrain/c" -type f 2>/dev/null | wc -l)"
 echo "  nav/procedures:  $(find "$OUT/nav/procedures" -type f 2>/dev/null | wc -l)"
-for f in taxiways.csv aprons.csv; do
+for f in taxiways.csv aprons.csv obstacles.csv; do
   if [ -f "$OUT/nav/$f" ]; then
     echo "  nav/$f: $(( $(wc -l < "$OUT/nav/$f") - 1 )) rows, $(du -k "$OUT/nav/$f" | cut -f1) KB"
   fi
