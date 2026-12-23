@@ -577,7 +577,7 @@ struct AirportFlow::Impl {
     void climbAway(Plane& p) {
         const TrafficPose from = whereNow(p);
         if (!breakOffPath(site(p), from, 0, scratch)) return;
-        probe.followPath(scratch.path, 0, now, now);
+        probe.followPath(scratch.path, 0, now, now, 0, from.gsKt);
         turnOnto(p, from, nullptr);
     }
     // One way per tick: the first that is clear, after the last one the roomiest.
@@ -596,12 +596,12 @@ struct AirportFlow::Impl {
         const bool round = way == Away::Side || way == Away::OtherSide;
         Landing l;
         const bool ok = round ? goAroundPath(s, from, side, scratch) &&
-                                    landing(s, f, scratch, 0, now, 0, 0, &p, l) &&
+                                    landing(s, f, scratch, 0, now, 0, from.gsKt, &p, l) &&
                                     slot(f, finalEntry(p, p.bookId, l, scratch.thrM))
                               : breakOffPath(s, from, side, scratch);
         int clear = -1;
         if (ok) {
-            probe.followPath(scratch.path, 0, now, now);
+            probe.followPath(scratch.path, 0, now, now, 0, from.gsKt);
             clear = room(probe, &p);
         }
         if (!ok || (!last && clear < kClear)) {
@@ -624,12 +624,14 @@ struct AirportFlow::Impl {
         if (p.limitKt > 0 || p.path.path.iasKtAt(p.distM) <= limitKt + 1) return false;
         Landing l = p.land;
         l.etaS = now + secondsToGo(p.path.path, p.distM, p.path.thrM, limitKt, p.pose.gsKt);
-        if (l.etaS - p.land.etaS < needS ||
+        // Slower is somewhere else at any time: no less clear of the others than it was.
+        probe.followPath(p.path.path, p.distM, now, now, limitKt, p.pose.gsKt);
+        if (l.etaS - p.land.etaS < needS || room(probe, &p) < room(p.track, &p) ||
             !fieldOf(p).book.update(finalEntry(p, p.bookId, l, p.path.thrM - p.distM)))
             return false;
         p.limitKt = limitKt;
         p.land = l;
-        retrack(p);
+        p.track = probe;
         return true;
     }
     // A longer downwind.
@@ -896,12 +898,17 @@ struct AirportFlow::Impl {
         if (!seen) return remove(p);
         // In view with nowhere to go: on and away.
         const int side = rng.index(2) ? 1 : -1;
-        if (!planned && (breakOffPath(site(p), p.pose, side, scratch) ||
-                         breakOffPath(site(p), p.pose, 0, scratch))) {
+        if (planned) return;
+        const FlowSite s = site(p);
+        for (const int way : {side, -side, 0}) {  // the first that is clear, or straight ahead
+            if (!breakOffPath(s, p.pose, way, scratch)) continue;
+            probe.followPath(scratch.path, 0, now, now, 0, p.pose.gsKt);
+            if (way != 0 && room(probe, &p) < kClear) continue;
             planned = true;
             p.path = scratch;
             p.distM = 0;
-            retrack(p);
+            p.track = probe;
+            return;
         }
     }
     // ---- back to the hold short point ------------------------------------------------------------
@@ -1069,6 +1076,23 @@ struct AirportFlow::Impl {
         return -1;
     }
     // resetNm > 0: at a reset, that far out on a straight final. ofType: -1 for any.
+    // No join across the final of a parallel runway: from the other side, or else straight in.
+    static int joinSide(const Field& f, int runway, int side) {
+        const RunwayEnd& r = f.runways[runway];
+        bool left = false, right = false;
+        for (int i = 0; i < f.runways.count(); ++i) {
+            const RunwayEnd& other = f.runways[i];
+            if (i == runway ||
+                std::fabs(wrapPi(other.courseTrueRad - r.courseTrueRad)) > degToRad(15))
+                continue;
+            const LatLon at = f.runways.at(i, other.startM, 0);
+            const double rightM = f.runways.position(runway, at.latDeg, at.lonDeg).rightM;
+            left = left || rightM < -r.halfWidthM;
+            right = right || rightM > r.halfWidthM;
+        }
+        if ((side < 0 && left) || (side > 0 && right)) side = -side;
+        return (side < 0 && left) || (side > 0 && right) ? 0 : side;
+    }
     bool arrival(Field& f, double resetNm, int ofType = -1) {
         const int runway = arrivalRunway(f);
         const int typeIndex = runway < 0 ? -1 : ofType >= 0 ? ofType : pickType(*f.airport, runway);
@@ -1078,7 +1102,7 @@ struct AirportFlow::Impl {
         const bool circuit = resetNm <= 0 && !t.jet() && patternAllowed() &&
                              !hasTower(*f.airport) && rng.uniform() < 0.6;
         const int laps = circuit && rng.uniform() < 0.8 ? 2 + rng.index(4) : 0;
-        const int join = resetNm > 0 ? 0 : rng.index(3) - 1;
+        const int join = resetNm > 0 ? 0 : joinSide(f, runway, rng.index(3) - 1);
         if (!(circuit
                   ? entryPath(s, rng.uniform(9, 12), scratch)
                   : finalPath(s, resetNm > 0 ? resetNm + 1 : rng.uniform(10, 14), join, scratch)))
@@ -1095,12 +1119,13 @@ struct AirportFlow::Impl {
         Landing l;
         double limitKt = 0;
         while (true) {  // too early for a slot: once more, slowed
-            if (!landing(s, f, scratch, distM, now, limitKt, 0, nullptr, l)) return false;
+            const double gsKt = limitKt > 0 ? pose.gsKt : 0;  // fast still when it appears
+            if (!landing(s, f, scratch, distM, now, limitKt, gsKt, nullptr, l)) return false;
             if (slot(f, finalEntry(runway, typeIndex, 0, l, scratch.thrM - distM), gapS)) break;
             if (limitKt > 0 || circuit) return false;
             limitKt = slowKt(t);
         }
-        probe.followPath(scratch.path, distM, now, now, limitKt);
+        probe.followPath(scratch.path, distM, now, now, limitKt, pose.gsKt);
         if (room(probe, nullptr) < kClear) return false;
         Plane* p = create(f, runway, typeIndex,
                           circuit ? TrafficState::Pattern : TrafficState::Arrival, pose);
