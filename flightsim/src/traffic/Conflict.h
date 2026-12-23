@@ -78,8 +78,6 @@ struct GiveWay {
     double clearS = 0;                            // how long there has been no conflict
     double floorFt = 0;                           // the lowest height over the terrain ahead
     double floorAgeS = 0;                         // when that was looked up
-    double startFt = 0;                           // the height a climb began to give way at
-    bool holds = false;                           // and may go back down to
 };
 
 // The same moment with one of the two on the chord to where its path takes it, which shows a turn
@@ -105,7 +103,7 @@ void stepGiveWay(GiveWay& g, const TrafficPose& onPath, double pathRiseFps, cons
                  const PlayerView& player, bool mayGiveWay, const TerrainQuery& terrain,
                  double nearNm = kNearNm, double nearFt = kNearFt, const Ahead* ahead = nullptr,
                  double horizonS = kGiveWayS,
-                 bool mayLevelOff = false);  // a climb may stop, also below the terrain floor
+                 bool flown = false);  // by the traffic system's driver: may pass behind
 
 // The pose off the path.
 TrafficPose displaced(const TrafficPose& onPath, const GiveWay& g, double pathRiseFps);

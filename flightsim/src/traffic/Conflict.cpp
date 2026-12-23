@@ -32,9 +32,6 @@ constexpr double kMaxSideMps = 60, kSideSpeedFrac = 0.4;
 constexpr double kRollRateRps = degToRad(15);
 constexpr double kMaxBankRad = degToRad(25);
 constexpr double kFloorClearFt = 1000, kFloorAheadS = 90, kFloorPeriodS = 1.0;
-constexpr double kStayFt = 300;  // below, for a climb to end there
-constexpr double kEaseFt = 60;   // under where it began: a climb takes this long to stop
-constexpr double kStayAglFt = 500;
 constexpr double kTakingOffFpm = 200;
 constexpr int kFloorSamples = 12;
 constexpr double kMPerDeg = kEarthRadiusM * kRadPerDeg;
@@ -116,17 +113,8 @@ void chooseTargets(GiveWay& g, const TrafficPose& onPath, const RelativeMotion& 
         return;
     }
     const double roomUpFt = std::max(0.0, kMaxChangeFt - g.upFt);
-    // One that climbs toward the other from well below only has to stop, which it surely can, also
-    // under the terrain floor; how long its path goes on climbing, the straight lines do not know.
-    const bool stay = g.startFt < 1e8 && m.upFps > 0 && m.upFt <= -kStayFt;
-    if (stay) {
-        g.holds = true;
-        g.floorFt = std::min(g.floorFt, g.startFt);
-    }
-    // Stopping a climb gains on the path for as long as that goes on.
-    const double risingFt = g.holds ? std::max(0.0, m.upFps) * inS : 0;
-    const double roomDownFt = std::max(
-        0.0, std::min(kMaxChangeFt + g.upFt, onPath.altMslFt + g.upFt - g.floorFt + risingFt));
+    const double roomDownFt =
+        std::max(0.0, std::min(kMaxChangeFt + g.upFt, onPath.altMslFt + g.upFt - g.floorFt));
     const auto gainFt = [](double tS, double fps, double roomFt) {
         return std::min(roomFt, fps * std::max(0.0, tS - kReactS));
     };
@@ -138,8 +126,7 @@ void chooseTargets(GiveWay& g, const TrafficPose& onPath, const RelativeMotion& 
     // rather than through the player's height for a bigger miss that a faster rate would give.
     const double scoreUp = std::min(missUpFt, clearFt) + (g.wantUpFt > 0 ? kBiasFt : 0);
     const double scoreDown = std::min(missDownFt, clearFt) + (g.wantUpFt < 0 ? kBiasFt : 0);
-    const bool up =
-        !stay && (std::fabs(scoreUp - scoreDown) < 1 ? inFt + outFt >= 0 : scoreUp > scoreDown);
+    const bool up = std::fabs(scoreUp - scoreDown) < 1 ? inFt + outFt >= 0 : scoreUp > scoreDown;
     if (up) {
         const double wantFt =
             std::clamp(g.upFt + clearFt - std::min(inFt, outFt), kMinChangeFt, kMaxChangeFt);
@@ -390,8 +377,7 @@ bool nearConflict(const GiveWay& g, const TrafficPose& onPath, double pathRiseFp
 
 void stepGiveWay(GiveWay& g, const TrafficPose& onPath, double pathRiseFps, const TrafficType& type,
                  const PlayerView& player, bool mayGiveWay, const TerrainQuery& terrain,
-                 double nearNm, double nearFt, const Ahead* ahead, double horizonS,
-                 bool mayLevelOff) {
+                 double nearNm, double nearFt, const Ahead* ahead, double horizonS, bool flown) {
     constexpr double dt = kTrafficTickS;
     const double widerNm = nearNm - kNearNm;  // exactly 0 for the player
     RelativeMotion m;
@@ -402,33 +388,21 @@ void stepGiveWay(GiveWay& g, const TrafficPose& onPath, double pathRiseFps, cons
     const Rates rates{std::max(0.0, type.climbFpm / 60.0 - pathRiseFps),
                       std::max(0.0, type.descentFpm / 60.0 + pathRiseFps)};
     g.floorAgeS += dt;
-    const bool climbs = pathRiseFps > 1 || (pathRiseFps > -1 && ahead && ahead->onPath.vsFpm > 200);
-    const bool level = std::fabs(player.vsFpm) < 200;  // and the other stays where it is
-    if (!g.active)  // and it is well up already: nobody stops a climb close to the ground
-        g.startFt = mayLevelOff && climbs && level &&
-                            onPath.altMslFt > floorFt(onPath, terrain) - kFloorClearFt + kStayAglFt
-                        ? onPath.altMslFt - kEaseFt
-                        : 1e9;
     if (!g.active || g.floorAgeS >= kFloorPeriodS - 1e-6) {
-        g.floorFt = std::min(floorFt(onPath, terrain), g.holds ? g.startFt : 1e9);
+        g.floorFt = floorFt(onPath, terrain);
         g.floorAgeS = 0;
     }
     g.active = true;
     if (bad) {
         g.clearS = 0;
-        Rates left = rates;  // no climb to add where the path is about to climb itself
-        if (mayLevelOff && ahead) {
-            const double comingFps = ahead->onPath.vsFpm / 60.0 - pathRiseFps;
-            left.upFps = std::max(0.0, rates.upFps - std::max(0.0, comingFps));
-        }
         // The other's speed across the path, to the right. One that climbs up from below is taking
         // off and still speeds up: it gets there sooner than its speed says.
         const double acrossMps =
             ktToMps(player.gsKt) * std::sin(player.trackTrueRad - onPath.trackTrueRad);
         const bool outrun = player.vsFpm > kTakingOffFpm && player.altMslFt < onPath.altMslFt &&
                             std::fabs(acrossMps) > kSideSpeedFrac * ktToMps(onPath.gsKt);
-        const double behind = mayLevelOff && outrun ? std::copysign(1.0, -acrossMps) : 0.0;
-        chooseTargets(g, onPath, m, left, widerNm, nearFt, behind);
+        const double behind = flown && outrun ? std::copysign(1.0, -acrossMps) : 0.0;
+        chooseTargets(g, onPath, m, rates, widerNm, nearFt, behind);
     } else {
         g.clearS += dt;
         if (g.clearS >= kHoldS)
