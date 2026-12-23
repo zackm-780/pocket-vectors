@@ -191,6 +191,7 @@ private:
     std::vector<Field> lightFields_, jetFields_;  // sorted by latitude
     // Runways light traffic does not use, which the player may: only their finals are kept free.
     std::vector<Field> otherFields_;  // sorted by latitude
+    float highestThrFt_ = 0;          // of all their runways
 
     std::array<TrafficAircraft, kMaxTraffic> pool_{};
     std::array<Slot, kMaxTraffic> slots_{};

@@ -14,8 +14,10 @@ namespace fsim::traffic {
 namespace {
 
 constexpr std::uint32_t kTicksPerSecond = 10;
-// Enroute attempts start on tick 0 of a second; a tick of its own refreshes an airport list.
-constexpr std::uint32_t kAttemptPhase = 0;
+// The phases of an enroute attempt and of the refresh of an airport list, the two dearest jobs. Slot
+// i looks ahead on phase (10 - i) % 10, and enroute aircraft sit in the low slots: neither job may
+// fall on 0, 9, 8 or 7.
+constexpr std::uint32_t kAttemptPhase = 2;
 constexpr std::uint32_t kRefreshPhase = 5;
 constexpr double kMinWaitS = 5.0, kMaxWaitS = 30.0;  // between enroute aircraft
 constexpr double kOnGroundFt = 10.0;                 // lower than this is on the ground

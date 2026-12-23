@@ -119,6 +119,14 @@ LatLon pointFrom(double latDeg, double lonDeg, double bearingTrueRad, double alo
     return p;
 }
 
+// The most that the longitudes of two places within radiusM of each other can differ, when neither
+// is farther from the equator than polewardDeg. From the haversine, so it never leaves one out.
+double lonSpanDeg(double radiusM, double polewardDeg) {
+    const double ratio =
+        std::sin(0.5 * radiusM / kEarthRadiusM) / std::cos(degToRad(std::min(polewardDeg, 90.0)));
+    return ratio < 1 ? radToDeg(2.0 * std::asin(ratio)) + 1e-6 : 180.0;
+}
+
 // The distance along a route of the point abeam p.
 double alongRouteM(double originLatDeg, double originLonDeg, double bearingTrueRad,
                    const LatLon& p) {
@@ -152,12 +160,14 @@ double glideFt(double beforeThresholdM) {
 
 void TrafficSystem::listAirports() {
     const std::vector<const Airport*> all = nav_->airportsInBox(-90, -180, 90, 180);
+    highestThrFt_ = 0;
     for (const Airport* a : all) {
         if (a->runways.empty()) continue;
         Field f{a->latDeg, a->lonDeg, 0, 0, a};
         for (const Runway& r : a->runways) {
             f.longestFt = std::max(f.longestFt, r.lengthFt);
             if (r.hard) f.longestHardFt = std::max(f.longestHardFt, r.lengthFt);
+            highestThrFt_ = std::max(highestThrFt_, r.thrElevFt);
         }
         // No traffic flies to a seaplane base, nor to XTST where it is merged into a real pack.
         const bool noTraffic = a->type == AirportType::Seaplane ||
@@ -458,10 +468,14 @@ void TrafficSystem::addFinals(const std::vector<Field>& fields, const PlayerView
                               Finals& out) const {
     const LatLon here{player.latDeg, player.lonDeg};
     const double latSpanDeg = kFinalSearchNm / kNmPerDeg;
+    // The band of latitude goes all round the world: longitude first, it is much cheaper.
+    const double spanDeg = lonSpanDeg(nmToM(kFinalSearchNm), std::fabs(player.latDeg) + latSpanDeg);
     const auto first =
         std::lower_bound(fields.begin(), fields.end(), player.latDeg - latSpanDeg,
                          [](const Field& f, double latDeg) { return f.latDeg < latDeg; });
     for (auto f = first; f != fields.end() && f->latDeg <= player.latDeg + latSpanDeg; ++f) {
+        const double dLonDeg = std::fabs(f->lonDeg - player.lonDeg);
+        if (dLonDeg > spanDeg && dLonDeg < 360.0 - spanDeg) continue;  // either way round
         if (distM(here, {f->latDeg, f->lonDeg}) > nmToM(kFinalSearchNm)) continue;
         for (const Runway& r : f->airport->runways) {
             bool uses = false;
@@ -559,19 +573,6 @@ bool TrafficSystem::createEnroute(const PlayerView& player, double simTimeS, boo
         pointFrom(origin.latDeg, origin.lonDeg, route.bearingTrueRad, nextStationM(alongM));
     const double trackRad = initialBearingTrueRad(pos.latDeg, pos.lonDeg, next.latDeg, next.lonDeg);
     const double magDeg = wrap360(radToDeg(trackRad) - nav_->magVarDeg(pos.latDeg, pos.lonDeg));
-    // A new one must stay level while it has to stay clear of the player: no climb may be due even
-    // from where it is by then. Where none is due there none was before (every sample only comes
-    // nearer), and what it has passed by then is below it. One look for all levels, from where the
-    // fastest of them would be: farther on only takes more care.
-    const double ceilingFt =
-        std::min(t.jet() ? kJetTopFt : kLightTopFt, player.altMslFt + kEnrouteBandFt);
-    const double levelNm =
-        groundSpeedKt(t, ceilingFt, trackRad) * (kSeparationS + kLookPeriodS) / 3600.0;
-    const double terrainFt =
-        highestTerrainFt(route, alongM, std::max(kCreateLookNm, levelNm), kCreateStepNm);
-    Look look;
-    lookAhead(route, alongM + nmToM(levelNm), look);
-    const double highestFt = *std::max_element(look.begin(), look.end());
     const bool east = magDeg < 180;
     const double firstFt =
         t.jet() ? (east ? kJetFloorFt : kJetFloorFt + 1000) : (east ? 1500.0 : 2500.0);
@@ -580,30 +581,59 @@ bool TrafficSystem::createEnroute(const PlayerView& player, double simTimeS, boo
     pose.latDeg = pos.latDeg;
     pose.lonDeg = pos.lonDeg;
     pose.trackTrueRad = static_cast<float>(trackRad);
+    // First the levels that the type and the player allow, which costs next to nothing.
     std::array<double, 32> levels{};
     int levelCount = 0;
     for (double altFt = firstFt; altFt <= (t.jet() ? kJetTopFt : kLightTopFt - 1); altFt += 2000) {
         const double offFt = std::fabs(altFt - player.altMslFt);
-        if (altFt > t.cruiseAltFt + kAboveCruiseFt || altFt < terrainFt + kTerrainClearFt ||
-            offFt < kPlayerClearFt || offFt > kEnrouteBandFt)
+        if (altFt > t.cruiseAltFt + kAboveCruiseFt || offFt < kPlayerClearFt ||
+            offFt > kEnrouteBandFt)
             continue;
         pose.altMslFt = altFt;
         pose.gsKt = static_cast<float>(groundSpeedKt(t, altFt, trackRad));
+        if (clearOfPlayer(pose, player, kSeparationS))
+            levels[static_cast<size_t>(levelCount++)] = altFt;
+    }
+    if (levelCount == 0) return false;
+
+    // Then the terrain. A new one must stay level while it has to stay clear of the player: no climb
+    // may be due even from where it is by then. Where none is due there none was before (every
+    // sample only comes nearer), and what it has passed by then is below it. One look for all
+    // levels, from where the fastest of them would be: farther on only takes more care.
+    const double ceilingFt =
+        std::min(t.jet() ? kJetTopFt : kLightTopFt, player.altMslFt + kEnrouteBandFt);
+    const double levelNm =
+        groundSpeedKt(t, ceilingFt, trackRad) * (kSeparationS + kLookPeriodS) / 3600.0;
+    double floorFt = highestTerrainFt(route, alongM, levelNm, kCreateStepNm) + kTerrainClearFt;
+    Look look;
+    lookAhead(route, alongM + nmToM(levelNm), look);
+    const double highestFt = *std::max_element(look.begin(), look.end());
+    // All the ground out to kCreateLookNm is kept clear of: the look has sampled the rest of it.
+    for (int i = 0; i < kLookSamples && lookNm(i) < kCreateLookNm - levelNm + kCreateStepNm; ++i)
+        floorFt = std::max<double>(floorFt, look[static_cast<size_t>(i)]);
+    int fit = 0;
+    for (int i = 0; i < levelCount; ++i) {
+        const double altFt = levels[static_cast<size_t>(i)];
+        if (altFt < floorFt) continue;
         // The gradient and the lead as followRoute will take them, and one sample spacing more: its
         // samples fall in other places, and one may find a crest that this look steps over.
+        pose.gsKt = static_cast<float>(groundSpeedKt(t, altFt, trackRad));
         const double gsKt =
             std::max<double>(pose.gsKt, groundSpeedKt(t, levelOver(altFt, highestFt), trackRad));
         if (dueFloorFt(look.data(), kLookSamples, altFt, altFt, climbFtPerNm(t, gsKt),
-                       climbLeadNm(gsKt) + kFarStepNm) <= altFt &&
-            clearOfPlayer(pose, player, kSeparationS))
-            levels[static_cast<size_t>(levelCount++)] = altFt;
+                       climbLeadNm(gsKt) + kFarStepNm) <= altFt)
+            levels[static_cast<size_t>(fit++)] = altFt;
     }
+    levelCount = fit;
     if (levelCount == 0) return false;
     pose.altMslFt = levels[static_cast<size_t>(rng_.index(levelCount))];
     pose.gsKt = static_cast<float>(groundSpeedKt(t, pose.altMslFt, trackRad));
 
     if (crowded(pose.latDeg, pose.lonDeg, pose.altMslFt, simTimeS)) return false;
-    const Finals finals = playerFinals(player);
+    // Above the glide path to the far end of a final at the highest runway there is, none matters.
+    const bool low =
+        pose.altMslFt <= highestThrFt_ + glideFt(nmToM(kFinalLengthNm)) + kFinalAboveFt;
+    const Finals finals = low ? playerFinals(player) : Finals{};
     for (int i = 0; i < finals.count; ++i) {
         const Runway& r = *finals.runways[static_cast<size_t>(i)];
         const RunwayPos p = fromPoint(r, r.thrLatDeg, r.thrLonDeg, pos);

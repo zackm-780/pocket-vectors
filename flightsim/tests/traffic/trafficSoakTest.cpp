@@ -113,7 +113,10 @@ TEST_CASE("traffic: the longest tick with 15,000 airports") {
     for (int i = 0; i < 15000; ++i) {
         char ident[32];
         std::snprintf(ident, sizeof ident, "Z%05d", i);
-        db.add(ident, {rng.uniform(35, 55), rng.uniform(-137, -107)});
+        // Every third one elsewhere round the world in the same latitudes, as a real database has.
+        const bool elsewhere = i % 3 == 0;
+        db.add(ident,
+               {rng.uniform(35, 55), elsewhere ? rng.uniform(-180, 180) : rng.uniform(-137, -107)});
         addRunway(db.airports.back(), rng.uniform(0, 180), i % 4 == 0 ? 9000.0f : 3000.0f, true);
     }
     const FlatTerrain terrain;
