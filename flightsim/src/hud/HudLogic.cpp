@@ -206,7 +206,7 @@ SpeedBands computeSpeedBands(const AircraftProfile& p, int flapDetent) {
 }
 
 void SpeedTrend::update(float iasKt, double simTimeS) {
-    constexpr double kTauS = 1.5, kMaxGapS = 0.5;
+    constexpr double kTauS = 1.5, kMaxGapS = 1.0;  // U4: a 0.1 s frame at 8x is 0.8 s
     const double dtS = simTimeS - lastTimeS_;
     if (!have_) {
         have_ = true;
@@ -298,6 +298,21 @@ void formatFlightTime(char* out, int n, double simTimeS) {
     const long t = simTimeS > 0 ? static_cast<long>(simTimeS) : 0;
     std::snprintf(out, static_cast<size_t>(n), "T+%02ld:%02ld:%02ld", t / 3600, (t / 60) % 60,
                   t % 60);
+}
+
+void formatTimeScale(char* out, int n, int timeScale) {
+    if (timeScale > 1)
+        std::snprintf(out, static_cast<size_t>(n), "%dX", timeScale);
+    else if (n > 0)
+        out[0] = 0;
+}
+
+HudRect timeScaleRect(float virtualWidth) {
+    constexpr int kTimeCells = 9;  // " 00:42:10"
+    const float adv = StrokeFont::advancePx(TextSize::M),
+                cap = StrokeFont::capHeightPx(TextSize::M);
+    return {virtualWidth - hudzones::kStatusMarginPx - (2 + kTimeCells) * adv,
+            hudzones::kRow2BaselinePx - cap, 2 * adv, cap};
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -568,6 +583,8 @@ int buildStatusRow2(const StatusInputs& in, StatusField* out) {
         StatusSeg& seg = addSeg(f);
         seg.kind = StatusSeg::Kind::Text;
         formatFlightTime(seg.text, sizeof seg.text, s.simTimeS);
+        if (in.timeScale > 1)  // U4: "4X" stands where "T+" was
+            std::memmove(seg.text, seg.text + 2, std::strlen(seg.text + 2) + 1);
     }
     return kRow2Fields;
 }

@@ -60,6 +60,9 @@ struct HudOptions {
     // H9: an approach is loaded in the flight plan (NavState::approachName set); the speed bugs
     // then show REF and APP.
     bool approachLoaded = false;
+    // U4: time acceleration; above 1 it shows in amber left of the flight time ("4X"), in every
+    // declutter level and in the chase view.
+    int timeScale = 1;
 };
 
 // What each declutter level shows (HUD.md section 1). Attitude, speed, altitude, FPV, warnings and
@@ -96,6 +99,8 @@ constexpr float kCenterY = 240;         // boresight and tape value boxes
 constexpr float kTapeMarginPx = 16.0f;  // tape outer edge distance from the screen edge
 constexpr float kTapeWidthPx = 80.0f;
 constexpr float kStatusPanelTopPx = 430.0f;   // status rows panel, y 430..480
+constexpr float kRow2BaselinePx = 469.0f;     // status row 2, and the time scale (U4)
+constexpr float kStatusMarginPx = 6.0f;       // status rows, from both screen edges
 constexpr float kWarningBaselinePx = 300.0f;  // first warning (L); a second one (M) 20 px higher
 constexpr float kMessageBaselinePx = 348.0f;  // newest message (M); older ones step down
 constexpr float kMessageStepPx = 13.0f;
@@ -191,6 +196,11 @@ int roundRadioAltFt(float agl);                             // 5 ft below 100, 1
 void formatAltBoxThousands(char* out, int n, float altFt);  // "35" (thousands, sign kept)
 void formatAltBoxRest(char* out, int n, float altFt);       // "000" (20 ft steps)
 void formatFlightTime(char* out, int n, double simTimeS);   // "T+00:42:10"
+// U4: "4X" for a time scale above 1, "" at 1x. It takes the place of the flight time's "T+"
+// ("4X 00:42:10"), so the widest WIND still ends before it on a 4:3 screen.
+void formatTimeScale(char* out, int n, int timeScale);
+// Its two character cells (TextSize::M on the row 2 baseline), the same with or without the row.
+HudRect timeScaleRect(float virtualWidth);
 
 // ---------------------------------------------------------------------------------------------
 // Status rows (HUD.md section 4)
@@ -219,6 +229,7 @@ struct StatusInputs {
     const ControlInputs* controls = nullptr;
     const AircraftProfile* profile = nullptr;
     float magVarDeg = 0;
+    int timeScale = 1;  // U4
 };
 
 // Individual fields (also used directly by tests).

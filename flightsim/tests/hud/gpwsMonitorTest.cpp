@@ -103,6 +103,27 @@ TEST_CASE("gpws: envelopes are monotonic and warning is above caution") {
     CHECK(lookaheadWarningFloorFt(100) < lookaheadCautionFloorFt(100));
 }
 
+TEST_CASE("gpws: warnings and callouts at 8x with slow frames (U4)") {
+    FnTerrain flat([](double) { return 600.0f; });
+    for (double frameS : {8.0 / 60, 8.0 / 30, 0.8}) {  // simulated seconds per frame at 8x
+        CAPTURE(frameS);
+        Fly sink(flat, 0, 600 * kFtPerM + 1100, 90, -2500);
+        while (sink.s.simTimeS < 1.7) sink.step(frameS);
+        CHECK(sink.mask == warningBit(WarningId::SinkRate));
+        CHECK(sink.count(GpwsEventKind::SinkRate) == 1);
+        // A fast descent through 2,500 and 1,000 ft: one callout each, never two in a frame.
+        Fly down(flat, 0, 600 * kFtPerM + 2600, 90, -1000);
+        size_t most = 0;
+        while (down.s.altAglFt > 900) {
+            const size_t before = down.events.size();
+            down.step(frameS);
+            most = std::max(most, down.events.size() - before);
+        }
+        CHECK(down.count(GpwsEventKind::Callout) == 2);
+        CHECK(most == 1);
+    }
+}
+
 TEST_CASE("gpws: sink rate caution, then PULL UP, by radio altitude") {
     FnTerrain flat([](double) { return 600.0f; });
     {  // normal 700 fpm descent at 1000 ft AGL: nothing

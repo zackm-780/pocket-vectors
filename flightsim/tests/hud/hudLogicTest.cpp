@@ -619,6 +619,49 @@ TEST_CASE("hud: speed trend predicts the 10 s change") {
     CHECK(p.trend10sKt() == doctest::Approx(before));
 }
 
+TEST_CASE("hud: the time scale stands next to the flight time (U4)") {
+    char b[8];
+    formatTimeScale(b, sizeof b, 1);
+    CHECK(std::string(b).empty());  // nothing at 1x
+    formatTimeScale(b, sizeof b, 4);
+    CHECK(std::string(b) == "4X");
+
+    const AircraftProfile jet = makeJet();
+    AircraftState s = airborneState();
+    s.simTimeS = 42 * 60 + 10;
+    s.windFromTrueDeg = 360;
+    s.windKt = 100;
+    const ControlInputs c;
+    StatusField f[kMaxStatusFields];
+    StatusInputs in{&s, &c, &jet, 0};
+    in.timeScale = 4;
+    buildStatusRow2(in, f);
+    CHECK(joined(f[kTime]) == "00:42:10");  // the 4X replaces the T+
+
+    // It ends one cell before the time and starts after the widest WIND (slots 1.5 cells apart).
+    const float adv = StrokeFont::advancePx(TextSize::M);
+    float windEndPx = hudzones::kStatusMarginPx;
+    for (int i = 0; i <= kWind; ++i)
+        windEndPx += (static_cast<float>(f[i].slotCells) + (i > 0 ? 1.5f : 0.0f)) * adv;
+    CHECK(fieldCells10(f[kWind]) == f[kWind].slotCells * 10);
+    for (float vw : {640.0f, 480.0f * 16.0f / 9.0f}) {
+        const HudRect z = timeScaleRect(vw);
+        const float timeX = vw - hudzones::kStatusMarginPx - fieldCells10(f[kTime]) * 0.1f * adv;
+        CHECK(z.w == doctest::Approx(2 * adv));
+        CHECK(z.x + z.w + adv == doctest::Approx(timeX));
+        CHECK(z.x > windEndPx);
+        CHECK(z.y > hudzones::kNavBox.y + hudzones::kNavBox.h);
+        CHECK(z.y > hudzones::kStatusPanelTopPx);
+        CHECK(z.y + z.h < 480);
+    }
+}
+
+TEST_CASE("hud: the speed trend survives slow frames at 8x (U4)") {
+    SpeedTrend tr;  // 10 fps at 8x: 0.8 s of flight per frame, +1 kt/s
+    for (int i = 0; i < 20; ++i) tr.update(100 + 0.8f * i, 0.8 * i);
+    CHECK(tr.trend10sKt() == doctest::Approx(10.0f).epsilon(0.02));
+}
+
 TEST_CASE("hud: speed bands come from the profile") {
     const AircraftProfile p = makeC172();
     SpeedBands b = computeSpeedBands(p, 0);

@@ -239,6 +239,24 @@ TEST_CASE("hud chase: MIN declutter hides GS, Mach and the heading box, never sp
     CHECK(std::string(s2.gs.text) == "GS 300");
 }
 
+TEST_CASE("hud: the time scale draws at every declutter level and in the chase view (U4)") {
+    for (bool chase : {false, true})
+        for (Declutter d : {Declutter::Full, Declutter::Std, Declutter::Min}) {
+            CAPTURE(chase);
+            CAPTURE(declutterName(d));
+            ChaseScene sc;
+            sc.opt.externalView = chase;
+            sc.opt.declutter = d;
+            const int at1x = sc.vertices();
+            sc.opt.timeScale = 4;
+            const int at4x = sc.vertices();
+            if (d == Declutter::Full)
+                CHECK(at4x != at1x);  // "4X 00:00:00" for "T+00:00:00"
+            else
+                CHECK(at4x > at1x);
+        }
+}
+
 TEST_CASE("hud chase: the readout draws and the FMA row needs the AP or the FD") {
     ChaseScene sc;
     sc.opt.externalView = false;

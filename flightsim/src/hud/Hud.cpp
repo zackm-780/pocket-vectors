@@ -15,7 +15,7 @@ constexpr float kTapeWidthPx = hudzones::kTapeWidthPx;
 constexpr float kBankArcRadiusPx = 150.0f;
 constexpr float kRowPanelTopPx = hudzones::kStatusPanelTopPx;
 constexpr float kRow1BaselinePx = 447.0f;
-constexpr float kRow2BaselinePx = 469.0f;
+constexpr float kRow2BaselinePx = hudzones::kRow2BaselinePx;
 constexpr float kWarningBaselinePx = hudzones::kWarningBaselinePx;
 constexpr float kMessageBaselinePx = hudzones::kMessageBaselinePx;
 constexpr float kMessageStepPx = hudzones::kMessageStepPx;
@@ -562,13 +562,13 @@ float drawField(const Ctx& k, float x, float baseY, const StatusField& f, TextSi
 void drawStatusRows(const Ctx& k) {
     Renderer2D& r = k.r;
     if (!k.vis.statusRow1 && !k.vis.statusRow2) return;
-    const StatusInputs in{&k.s, &k.c, &k.p, k.opt.magVarDeg};
+    const StatusInputs in{&k.s, &k.c, &k.p, k.opt.magVarDeg, k.opt.timeScale};
     r.fillRect(r.leftX(), kRowPanelTopPx, r.virtualWidth(), 480 - kRowPanelTopPx,
                colors::kBlack.withAlpha(0.5f), FillMode::Back);
     r.setLineWidth(1.0f);
     r.line(r.leftX(), kRowPanelTopPx, r.rightX(), kRowPanelTopPx, k.base.withAlpha(0.6f));
     r.setLineWidth(2.0f);
-    const float margin = 6.0f;
+    const float margin = hudzones::kStatusMarginPx;
     const float avail = r.virtualWidth() - 2 * margin;
 
     if (k.vis.statusRow1) {
@@ -655,6 +655,15 @@ bool Hud::applyActions(const ActionState& actions, HudOptions& options, MessageQ
     return true;
 }
 
+void Hud::drawTimeScale(Renderer2D& r, int timeScale) {
+    char text[8];
+    formatTimeScale(text, sizeof text, timeScale);
+    if (!text[0]) return;
+    const HudRect z = timeScaleRect(r.virtualWidth());
+    r.text(r.leftX() + z.x, hudzones::kRow2BaselinePx, text, TextSize::M, colors::kAmber,
+           HAlign::Left, VAlign::Baseline);
+}
+
 void Hud::reset() {
     trend_.reset();
     bugs_.reset();
@@ -688,6 +697,7 @@ void Hud::draw(Renderer2D& r, const gfx::Camera& camera, const AircraftState& s,
             overlay_->draw(frame);
         }
         drawStatusRows(k);
+        drawTimeScale(r, options.timeScale);  // U4
         drawWarnings(k, warnings_, mask);
         drawMessages(k, messages);
         r.setLineWidth(2.0f);
@@ -711,6 +721,7 @@ void Hud::draw(Renderer2D& r, const gfx::Camera& camera, const AircraftState& s,
     drawSpeedTape(k, trend_, bugs);
     drawAltTape(k);
     drawStatusRows(k);
+    drawTimeScale(r, options.timeScale);  // U4: in every declutter level
 
     if (overlay_) {
         const HudFrame frame{r, camera, proj, s, c, p, options, vis, base, hdgMag, nowS};

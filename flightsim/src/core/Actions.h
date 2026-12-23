@@ -62,6 +62,8 @@ enum class Action {
     ViewToggle,
     // Additive (N11b): undo the last destructive plan edit within 10 s (R1 + Start, Ctrl+Z).
     PlanUndo,
+    // Additive (U4): time acceleration 1x, 2x, 4x, 8x (L2 + X, T).
+    TimeScaleCycle,
     Count
 };
 

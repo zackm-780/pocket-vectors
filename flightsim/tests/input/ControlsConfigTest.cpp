@@ -88,6 +88,8 @@ TEST_CASE("input: default ini parses without warnings and matches CONTROLS.md") 
     CHECK(hasPadBinding(c, PadLayer::L2, PadInput::DpadRight, Action::LookRight));
     CHECK(hasPadBinding(c, PadLayer::L2, PadInput::DpadDown, Action::LookBack));
     CHECK(hasPadBinding(c, PadLayer::L2, PadInput::DpadUp, Action::LookDown));
+    CHECK(hasPadBinding(c, PadLayer::L2, PadInput::X, Action::TimeScaleCycle));  // U4
+    CHECK_FALSE(hasPadBinding(c, PadLayer::L2, PadInput::X, Action::SpeedbrakeCycle));
     CHECK(c.chords.size() == 1);
 
     // Keyboard (CONTROLS.md section 4)
@@ -119,6 +121,7 @@ TEST_CASE("input: default ini parses without warnings and matches CONTROLS.md") 
     CHECK(hasKeyBinding(c, 0, SDLK_0, 0, Action::AltBugInc));
     CHECK(hasKeyBinding(c, 0, SDLK_q, kModCtrl, Action::Quit));
     CHECK(hasKeyBinding(c, 0, SDLK_z, kModCtrl, Action::PlanUndo));  // N11b
+    CHECK(hasKeyBinding(c, 0, SDLK_t, 0, Action::TimeScaleCycle));   // U4
     CHECK(c.keyLookModifier == SDLK_v);
 
     // Repeat set: the bug buttons

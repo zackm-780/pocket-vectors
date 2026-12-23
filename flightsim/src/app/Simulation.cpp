@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "app/TimeScale.h"  // U4
 #include "core/Log.h"
 #include "core/SimTime.h"
 #include "core/SyntheticNavDb.h"  // findRunway
@@ -16,7 +17,10 @@
 namespace fsim {
 namespace {
 constexpr float kSpawnPrefetchRadiusM = 5000.0f;  // F3
-}
+// U4: subtracting many steps per frame leaves rounding errors; without this a flight at 8x and
+// 24 fps (40 steps per frame) runs one step less than the same flight at 1x.
+constexpr double kStepSlackS = 1e-9;
+}  // namespace
 
 Simulation::Simulation(const Paths& paths, const NavDatabase& nav, TerrainQuery& terrain)
     : paths_(paths), nav_(nav), terrain_(terrain), model_(paths.asset("jsbsim")), navigator_(nav) {
@@ -116,6 +120,7 @@ bool Simulation::init(const Scenario& scenario, const std::string& aircraftOverr
     final_ = pilot_;
     script_.setEvents(scenario_.inputs);
     accumulatorS_ = 0;
+    timeScale_ = 1;  // U4
     nextTraceS_ = 0;
     navState_ = NavState{};
     if (!initNavigation(error)) return false;  // N5
@@ -239,11 +244,15 @@ void Simulation::stepAltimeter(int steps, bool inHg) {
     }
 }
 
+void Simulation::setTimeScale(int scale) {
+    timeScale_ = std::clamp(scale, 1, kMaxTimeScale);
+}
+
 int Simulation::advance(double wallDtS) {
     if (paused_) return 0;
-    accumulatorS_ += std::min(wallDtS, kMaxFrameDtS);
+    accumulatorS_ += std::min(wallDtS, kMaxFrameDtS) * timeScale_;
     int steps = 0;
-    while (accumulatorS_ >= kSimDtS) {
+    while (accumulatorS_ >= kSimDtS - kStepSlackS) {
         stepOnce();
         accumulatorS_ -= kSimDtS;
         ++steps;

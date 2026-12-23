@@ -70,6 +70,7 @@ altitudes, flaps, gear, trim, throttle and engines, brakes, nav, autopilot) must
 | Nav box | 440, 368, 196, 60 | GPS: `GPS → CEPIN 12.4NM` / `DTK 281 XTK 0.2R ETE 6:12` / `NEXT ARCHI 3000A`. ILS: `ILS 28R 111.70 CRS 297` / `DME 8.4 DA 213`. VOR: radial and DME. |
 | Status row 1 | 0, 434, 640, 18 | Throttle and engines, flaps, gear, trim (see §4) |
 | Status row 2 | 0, 456, 640, 18 | Speedbrake, reversers, brakes and parking brake, fuel, wind, flight time |
+| Time scale (U4) | `rightX() − 105`, 457, 18 × 12 | `2X`, `4X` or `8X` in amber, left of the flight time, while time acceleration is on; nothing at 1x. The same place in every declutter level (alone in STD and MIN), in the chase view and over the map page (`timeScaleRect`). |
 | Warnings | centered, y 300 | Highest priority first: `CRASH: <reason>`, `PULL UP`, `STALL`, `TERRAIN`, `SINK RATE`, `OVERSPEED`, `GEAR` (amber), `AP OFF` (amber flash), `PARK BRK` (amber while throttle > 50% and parking brake set), `PAUSED` |
 | Messages | centered, y 330 | Transient feedback (§1) |
 | FPS readout | 16, 27, 140, 26 | Only with SHOW FPS (X3): `30 FPS 33.3 MS` and `CPU 14.1 MS` over the last second, white. Also over the map page and the chase view (`hudzones::kFpsReadout`). |
@@ -91,7 +92,7 @@ Every field is visible in **FULL** declutter. In STD, row 2 hides FUEL and fligh
 | Brakes | `brakeLeftNorm/RightNorm`, `parkingBrake` | `BRK` while braking. `PARK` while the parking brake is set. |
 | Fuel | `fuelTotalLbs`, `fuelFlowLbsPerHr` | `FUEL 9 840 LB`, plus the endurance at the present flow when under 2 h: `FUEL 9 840 LB 1:42` (h:mm; amber under 30 min, red under 15). LOW FUEL messages at 30 and 15 min (F6). |
 | Wind | `windFromTrueDeg`, `windKt` | `WIND 270/15` (direction shown magnetic, as pilots expect) |
-| Flight time | sim time since start | `T+00:42:10` |
+| Flight time | sim time since start | `T+00:42:10`; `4X 00:42:10` with time acceleration (U4), the `4X` in amber. It runs with the simulation, so it runs faster too. |
 
 ## 5. FMA (flight mode annunciator), H3
 - Columns: A/T (`SPD`, `RETARD`, blank) · lateral (`ROL`, `HDG`, `NAV`, `LOC`, plus armed `(LOC)` in
@@ -148,7 +149,8 @@ changes):
 The status rows, warnings, messages and the SHOW FPS readout keep their places; the readout
 stays clear of all of them at 640 × 480 and 16:9 (`tests/hud/hudChaseTest.cpp`). The readout adds
 about 4k vertices to the HUD batch and the FMA row about 3.5k; with 1.2.1's faster 2D renderer the
-chase HUD still costs less CPU than 1.2.0's did without them.
+chase HUD still costs less CPU than 1.2.0's did without them. The time scale (U4) shows here as in the
+cockpit.
 
 ## 8. World overlays (W6)
 Drawn in the world, after the airports and before the HUD. Labels share the HUD batch.
