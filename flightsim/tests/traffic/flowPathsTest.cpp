@@ -292,6 +292,21 @@ TEST_CASE("flow paths: no jump from the arrival round to the next landing") {
         }
 }
 
+TEST_CASE("flow paths: a go-around from a turn starts along the track flown") {
+    const auto field = std::make_unique<Field>(shippedTypes().front(), 11000, kWinds[0]);
+    const FlowSite& s = field->site;
+    auto path = newPath(), other = newPath();
+    REQUIRE(finalPath(s, 12, 0, *path));
+    for (const double offDeg : {-9.0, 9.0}) {
+        TrafficPose from = path->path.sample(path->path.lengthM() - 5000);
+        from.trackTrueRad += static_cast<float>(degToRad(offDeg));
+        REQUIRE(goAroundPath(s, from, 1, *other));
+        const TrafficPose start = other->path.sample(1);
+        CHECK(std::fabs(wrapPi(static_cast<double>(start.trackTrueRad) - from.trackTrueRad)) <
+              degToRad(3));
+    }
+}
+
 TEST_CASE("flow paths: no jump into a go-around, an extension or a break-off") {
     for (const TrafficType& t : shippedTypes())
         for (const Wind& wind : kWinds) {

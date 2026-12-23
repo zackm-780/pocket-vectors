@@ -371,7 +371,11 @@ bool goAroundPath(const FlowSite& s, const TrafficPose& from, int side, AirPath&
     const double topFt = std::max<double>(c.topFt, from.altMslFt);
     const double slope = gradient(s, s.type->climbFpm, c.speedKt, topFt);
     const double upFt = std::max(0.0, endOf(s).thrElevFt + kGoAroundFt - from.altMslFt);
-    const double x1 = here.at.alongM + std::max(ftToM(upFt) / slope, 2 * c.radiusM);
+    // Still turning in: a short leg along the track it has, then parallel to the runway.
+    const bool turning = std::fabs(here.offRad) > degToRad(2);
+    const double leadM = turning ? c.radiusM : 0;
+    const double rightM = here.at.rightM + leadM * std::tan(here.offRad);
+    const double x1 = here.at.alongM + leadM + std::max(ftToM(upFt) / slope, 2 * c.radiusM);
     const double x2 = x1 + nmToM(kSideStepRunNm), asideM = side * nmToM(kSideStepNm);
     const double climbM = ftToM(std::max(0.0, c.topFt - 300 - from.altMslFt)) / slope;
     const double turnM =
@@ -380,7 +384,8 @@ bool goAroundPath(const FlowSite& s, const TrafficPose& from, int side, AirPath&
     const double yM = c.side * std::max(c.widthM, nmToM(kSideStepNm) + kFinalRadii * c.radiusM);
     Route route;
     route.add(here.at.alongM, here.at.rightM, iasOf(s, from));
-    route.add(x1, here.at.rightM, c.speedKt);
+    if (turning) route.add(here.at.alongM + leadM, rightM, iasOf(s, from));
+    route.add(x1, rightM, c.speedKt);
     route.add(x2, asideM, c.speedKt);
     route.add(turnM, asideM, c.speedKt);
     route.add(turnM, yM, c.speedKt);
