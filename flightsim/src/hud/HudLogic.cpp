@@ -687,11 +687,10 @@ double WarningTracker::ageS(WarningId id, double nowS) const {
     return active_[i] ? nowS - since_[i] : 1e9;
 }
 
-float messageAlpha(double ageS) {
+float messageAlpha(double ageS, double lifeS) {
     if (ageS < 0) return 1.0f;
-    if (ageS >= kMessageLifeS) return 0.0f;
-    if (ageS > kMessageLifeS - kMessageFadeS)
-        return static_cast<float>((kMessageLifeS - ageS) / kMessageFadeS);
+    if (ageS >= lifeS) return 0.0f;
+    if (ageS > lifeS - kMessageFadeS) return static_cast<float>((lifeS - ageS) / kMessageFadeS);
     return 1.0f;
 }
 

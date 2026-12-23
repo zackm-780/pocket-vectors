@@ -638,7 +638,7 @@ void drawMessages(const Ctx& k, const MessageQueue& q) {
     int row = 0;
     for (int i = 0; i < q.size() && row < kMaxShownMessages; ++i) {
         const Message& m = q.newest(i);
-        const float a = messageAlpha(q.ageS(m));
+        const float a = messageAlpha(q.ageS(m), m.lifeS > 0 ? m.lifeS : kMessageLifeS);  // U1
         if (a <= 0.0f) continue;
         k.r.text(k.r.centerX(), kMessageBaselinePx + row * kMessageStepPx, m.text, TextSize::M,
                  colors::kWhite.withAlpha(a), HAlign::Center, VAlign::Baseline);

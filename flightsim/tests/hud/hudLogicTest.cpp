@@ -692,6 +692,12 @@ TEST_CASE("hud: messages fade out near the end of their life") {
     CHECK(kMaxShownMessages == 3);
 }
 
+TEST_CASE("hud: a message with its own life fades at the end of it") {  // U1
+    CHECK(messageAlpha(5.0, 8.0) == doctest::Approx(1.0f));
+    CHECK(messageAlpha(7.75, 8.0) == doctest::Approx(0.5f));
+    CHECK(messageAlpha(8.0, 8.0) == doctest::Approx(0.0f));
+}
+
 TEST_CASE("hud: per-detent Vfe limits (F1 profile data) drive the caution and the white band") {
     AircraftProfile p = makeC172();
     const float vfe[] = {0, 110, 85, 85};

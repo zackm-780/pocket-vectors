@@ -294,7 +294,8 @@ private:
 constexpr double kMessageLifeS = 2.0;
 constexpr double kMessageFadeS = 0.5;
 constexpr int kMaxShownMessages = 3;
-float messageAlpha(double ageS);  // 1 until life - fade, then fading to 0, 0 after life
+// 1 until life - fade, then fading to 0, 0 after life. U1: a message may have its own life.
+float messageAlpha(double ageS, double lifeS = kMessageLifeS);
 
 // ---------------------------------------------------------------------------------------------
 // External chase view readout (X3c, HUD.md section 7a)

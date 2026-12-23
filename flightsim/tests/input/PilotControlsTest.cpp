@@ -476,6 +476,29 @@ TEST_CASE("input: message queue ring keeps the newest eight") {
     CHECK(std::strlen(q.newest().text) == sizeof(Message::text) - 1);
 }
 
+TEST_CASE("input: a message with its own life can be dropped by its tag") {  // U1
+    MessageQueue q;
+    q.post("PLAIN");
+    q.postFor("LANDING", 8.0, 7);
+    CHECK(q.newest(0).lifeS == 8.0);
+    CHECK(q.newest(0).tag == 7);
+    q.tick(1.0);
+    q.drop(7);
+    CHECK(q.ageS(q.newest(0)) > 1e6);
+    CHECK(std::strcmp(q.newest(0).text, "LANDING") == 0);  // the text stays for the log
+    CHECK(q.ageS(q.newest(1)) == doctest::Approx(1.0));
+    q.drop(0);  // "none" drops nothing
+    CHECK(q.ageS(q.newest(1)) == doctest::Approx(1.0));
+    // A reused ring slot has the usual life and no tag.
+    q.clear();
+    q.postFor("LANDING", 8.0, 7);
+    for (int i = 0; i < MessageQueue::kCapacity; ++i) q.postf("MSG %d", i);
+    for (int i = 0; i < MessageQueue::kCapacity; ++i) {
+        CHECK(q.newest(i).lifeS == 0.0);
+        CHECK(q.newest(i).tag == 0);
+    }
+}
+
 TEST_CASE("input: the A that closes a menu does not move the gear once its buttons are dropped") {
     // On the pad A is both MenuAccept and GearToggle (CONTROLS.md). The app clears the buttons of
     // a frame the menu consumed, so resuming in the air with A left the gear where it was.
