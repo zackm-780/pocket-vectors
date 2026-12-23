@@ -553,6 +553,59 @@ TEST_CASE("airport flow: the player always has room") {
     CHECK(crossings >= 12);
 }
 
+TEST_CASE("airport flow: held while lining up, it asks again before it goes") {
+    int tried = 0;
+    for (std::uint32_t seed = 1; seed <= 200 && tried < 5; ++seed) {
+        World w;
+        w.start(seed);
+        // Until one lines up with an arrival due soon after it is off.
+        int lining = -1;
+        for (int i = 0; i < 12000 && lining < 0; ++i) {
+            w.tick();
+            for (int d = 0; d < kMaxTraffic && lining < 0; ++d) {
+                const FlowAircraft& f = w.flow.aircraft(d);
+                if (f.id == 0 || f.phase != FlowPhase::LiningUp) continue;
+                const BookEntry* dep = w.flow.book(f.field).find(f.bookId);
+                for (int a = 0; a < kMaxTraffic; ++a) {
+                    const FlowAircraft& g = w.flow.aircraft(a);
+                    const BookEntry* arr = g.id && g.phase == FlowPhase::Approach
+                                               ? w.flow.book(g.field).find(g.bookId)
+                                               : nullptr;
+                    if (dep && arr && arr->etaS > dep->clearS && arr->etaS < dep->clearS + 30)
+                        lining = d;
+                }
+            }
+        }
+        if (lining < 0) continue;
+        const std::uint32_t id = w.flow.aircraft(lining).id;
+        const TrafficPose at = w.system.aircraft()[static_cast<size_t>(lining)].cur;
+        const RunwayPos pos = w.runways.position(0, at.latDeg, at.lonDeg);
+        if (std::fabs(pos.rightM) < w.runways[0].halfWidthM + 20) continue;  // on it already
+        // Not for the player, who waits there and gets a gap; for the one that was held.
+        const auto gaveUp = [&] {
+            const size_t why = static_cast<size_t>(BookReason::Occupied);
+            return w.flow.totals().goArounds[why] + w.flow.totals().brokenOff[why];
+        };
+        const unsigned before = gaveUp();
+        w.onGround(pos.alongM + 35, pos.rightM);  // in its way, off the pavement
+        w.run(40);
+        const FlowAircraft* held = w.flow.find(id);
+        REQUIRE(held);
+        CHECK(held->phase == FlowPhase::LiningUp);
+        // The book no longer has it on the runway: it will ask again, as one that holds short.
+        const BookEntry* e = w.flow.book(held->field).find(held->bookId);
+        REQUIRE(e);
+        CHECK(e->role == RunwayRole::HoldShort);
+        w.away(10);
+        w.run(200);
+        ++tried;
+        CAPTURE(seed);
+        CHECK_MESSAGE(w.broken.empty(), w.broken);
+        CHECK(gaveUp() == before);  // the arrival, which was there first, lands
+    }
+    CHECK(tried >= 3);
+}
+
 TEST_CASE("airport flow: a player holding short gets a gap") {
     for (std::uint32_t seed = 1; seed <= 4; ++seed) {
         World w;

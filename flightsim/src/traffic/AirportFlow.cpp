@@ -49,6 +49,7 @@ constexpr double kUnseenNm = 1.5, kSeenS = 90, kHoldS = 480;
 constexpr double kWayStepM = 20;   // how closely a way on the ground is looked along
 constexpr double kWayLookM = 150;  // of a taxiing one, ahead of it
 constexpr std::uint32_t kWayTicks = 5;
+constexpr double kStaleS = 5;  // of a hold, after which a plan is not to be trusted
 // Stopped beside the runway and on the way to it, at a target up to kSmallTarget and above it.
 constexpr int kSmallTarget = 3, kMaxLeftovers = 2, kMaxLeftoversBusy = 4;
 constexpr double kGoneFt = 6000;  // ahead of a follower, airborne (RunwayBook)
@@ -106,6 +107,7 @@ struct Plane : FlowAircraft {
     SurfaceMove move, takeoff;  // takeoff: planned behind a line-up or a touch and go
     double moveS = 0;
     bool halted = false;  // taxiing back: somebody is in the way
+    double heldS = 0;     // lining up: how long it has waited for somebody in the way
     double fromM = 0;     // of the line-up
     int side = 1;         // of the line-up
     bool touchAndGo = false, rejected = false;
@@ -344,7 +346,11 @@ struct AirportFlow::Impl {
             break;
         }
         case FlowPhase::HoldShort: e.role = RunwayRole::HoldShort; break;
-        case FlowPhase::LiningUp: e.clearS = now + leftS + takeoffS(p, p.takeoff); break;
+        case FlowPhase::LiningUp:
+            // Held before it reached the runway, it is one that holds short until it asks again.
+            if (p.heldS > 0 && offPavement(p)) e.role = RunwayRole::HoldShort;
+            e.clearS = now + leftS + takeoffS(p, p.takeoff);
+            break;
         case FlowPhase::Rolling:
             if (p.rejected) {
                 e.clearS = now + leftS + 60;
@@ -445,7 +451,8 @@ struct AirportFlow::Impl {
     double frontS(const Field& f, int runway, const Plane* self) const {
         for (const Plane& p : planes)
             if (p.id != 0 && &p != self && &fields[static_cast<std::size_t>(p.field)] == &f &&
-                (p.phase == FlowPhase::HoldShort || p.phase == FlowPhase::TaxiingBack) &&
+                (p.phase == FlowPhase::HoldShort || p.phase == FlowPhase::TaxiingBack ||
+                 (p.phase == FlowPhase::LiningUp && p.heldS > kStaleS)) &&
                 f.runways.conflict(p.runway, runway))
                 return kDepartureGapS;
         return kPlanSlackS;
@@ -781,9 +788,17 @@ struct AirportFlow::Impl {
         case FlowPhase::HoldShort: return;
         case FlowPhase::LiningUp:
             if (playerBlocksLineUp(p)) {
+                p.heldS += kTrafficTickS;
+                if (p.nextId != 0) p.nextLand.etaS += kTrafficTickS;
                 p.pose.gsKt = 0;
                 return;
             }
+            // Its plan is old by now: it asks again like one that waits, once a second.
+            if (p.heldS > kStaleS && !(tickOfSecond(p) && askAgain(p))) {
+                p.pose.gsKt = 0;
+                return;
+            }
+            p.heldS = 0;
             break;
         case FlowPhase::TaxiingBack:
             // Looked at twice a second, each in its own tick: 4 m at taxi speed.
@@ -847,6 +862,42 @@ struct AirportFlow::Impl {
 
     // ---- waiting and leaving --------------------------------------------------------------------
 
+    bool offPavement(const Plane& p) {
+        const double clearM =
+            fieldOf(p).runways[p.runway].halfWidthM + 0.5 * sys->type(p.typeIndex).wingspanM + 5;
+        return std::fabs(p.move.at(p.moveS).yM) > clearM;
+    }
+    bool tickOfSecond(const Plane& p) const {
+        return (ticks + static_cast<std::uint32_t>(&p - planes.data())) % 10 == 0;
+    }
+    // After a hold on the way to the runway: may it still go, and what way out is there now?
+    bool askAgain(Plane& p) {
+        if (planned) return false;
+        planned = true;
+        Field& f = fieldOf(p);
+        const FlowSite s = site(p);
+        const double leftS = p.move.durationS - p.moveS;
+        const double rollS = leftS + takeoffS(p, p.takeoff);
+        BookEntry e = entry(p.runway, p.typeIndex, p.bookId, RunwayRole::OnRunway);
+        e.clearS = now + rollS;
+        if (!f.book.mayTakeOff(e, now, rollS + kPlanSlackS).yes) return false;
+        const double liftM = p.takeoff.alongM(p.takeoff.durationS);
+        const double liftS = now + leftS + p.takeoff.durationS;
+        if (p.nextId != 0) {  // the circuit again, or none
+            dropNext(p);
+            if (!planCircuit(p, liftM, liftS, 0)) p.laps = 0;
+        }
+        if (p.nextId == 0) {
+            p.laps = 0;
+            if (!departurePath(s, liftM, p.turnDeg, magVarDeg(f), scratch)) return false;
+            probe.followPath(scratch.path, 0, liftS, now);
+            if (room(probe, &p) < kClear) return false;
+            p.path = scratch;
+            p.track = probe;
+        }
+        return true;
+    }
+
     // Onto the runway from where it waits, when the book, the plan and the others allow.
     void lineUp(Plane& p) {
         Field& f = fieldOf(p);
@@ -881,6 +932,7 @@ struct AirportFlow::Impl {
         }
         p.laps = circuit ? 1 + rng.index(4) : 0;
         p.takeoff = roll;
+        p.heldS = 0;
         begin(p, lu, FlowPhase::LiningUp);
     }
     double magVarDeg(const Field& f) const {
