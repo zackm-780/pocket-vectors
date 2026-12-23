@@ -136,8 +136,9 @@ and stores extra profile sections `[crash]`/`[ground]` as `crash.*`/`ground.*` k
 `AircraftProfile::properties` (documented in `src/sim/README.md`). W8a added
 `TaxiwayKind`, `Taxiway` and `Apron` to `NavTypes.h` (OpenStreetMap geometry, DATA.md 5.8-5.9; points
 are `LatLon`, so `NavTypes.h` includes `Geo.h`) and `Airport::taxiways` / `Airport::aprons` (empty
-without OSM data). After WP-00 lands, changes are **additive only** (CLAUDE.md). Every struct
-must have safe defaults, so a zero-initialised value means "nothing / invalid".
+without OSM data). A4 added `AirportOps` and `Airport::ops` (how an airport is run, DATA.md 5.11;
+empty without `airport_ops.csv`). After WP-00 lands, changes are **additive only** (CLAUDE.md).
+Every struct must have safe defaults, so a zero-initialised value means "nothing / invalid".
 
 ```cpp
 namespace fsim {
@@ -314,11 +315,18 @@ struct Taxiway { long long osmWayId = 0; TaxiwayKind kind = TaxiwayKind::Taxiway
                  std::string ref; float widthM = 0; bool hard = true;               // one segment, split
                  std::vector<LatLon> points; };                                    // at shared nodes
 struct Apron { long long osmWayId = 0; bool hard = true; std::vector<LatLon> points; };  // W8a, open ring
+struct AirportOps {                  // additive (A4), DATA.md 5.11; empty / 0 = not known
+  std::string towerCall, towerHours, approachCall;  // empty towerCall = no tower; local hours
+  float towerMhz = 0, groundMhz = 0, ctafMhz = 0, atisMhz = 0;
+  float patternAltMslFt = 0;         // for light aircraft
+  std::vector<std::string> rightTraffic;  // landing directions with right traffic: "28R"
+};
 struct Airport {
   std::string ident, name, iso;  double latDeg = 0, lonDeg = 0; float elevFt = 0;
   AirportType type = AirportType::Unknown;
   std::vector<Runway> runways;  // both directions of every runway
   std::vector<Taxiway> taxiways; std::vector<Apron> aprons;  // additive (W8a), OSM, may be empty
+  AirportOps ops;                    // additive (A4)
 };
 enum class NavaidType { Vor, VorDme, Vortac, Tacan, Ndb, NdbDme, Dme };
 struct Navaid { std::string ident, name; NavaidType type; float freqKhz = 0;

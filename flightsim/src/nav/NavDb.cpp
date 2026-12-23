@@ -90,6 +90,12 @@ bool parsePoints(std::string_view s, std::vector<LatLon>& out) {
     return n == 0;
 }
 
+// A4: a VHF airband frequency, else 0.
+float vhfMhz(std::string_view s) {
+    double mhz = 0;
+    return parseCoord(s, mhz) && mhz >= 118.0 && mhz <= 137.0 ? static_cast<float>(mhz) : 0.0f;
+}
+
 bool hardSurface(std::string_view s) {
     return s == "asphalt" || s == "concrete";
 }
@@ -503,6 +509,49 @@ void CsvNavDatabase::loadAprons(const std::string& path) {
     }
 }
 
+void CsvNavDatabase::loadAirportOps(const std::string& path) {
+    CsvReader csv;
+    if (!csv.open(path)) {
+        LOG_INFO("nav: no airport_ops.csv (%s); airports keep the defaults", path.c_str());
+        return;
+    }
+    const int cApt = csv.column("airport_ident"), cTwr = csv.column("tower_call"),
+              cHours = csv.column("tower_hours"), cApch = csv.column("approach_call"),
+              cTwrMhz = csv.column("tower_mhz"), cGndMhz = csv.column("ground_mhz"),
+              cCtafMhz = csv.column("ctaf_mhz"), cAtisMhz = csv.column("atis_mhz"),
+              cTpa = csv.column("pattern_alt_msl_ft"), cRight = csv.column("right_traffic");
+    if (cApt < 0) {
+        LOG_WARN("nav: airport_ops.csv has no usable columns; ignored");
+        return;
+    }
+    // A missing column reads as an empty field.
+    while (csv.next()) {
+        const auto it = byIdent_.find(toUpper(csv.field(cApt)));
+        if (it == byIdent_.end()) {
+            ++stats_.skippedRows;
+            continue;
+        }
+        AirportOps ops;
+        ops.towerCall = std::string(trim(csv.field(cTwr)));
+        ops.towerHours = std::string(trim(csv.field(cHours)));
+        ops.approachCall = std::string(trim(csv.field(cApch)));
+        ops.towerMhz = vhfMhz(csv.field(cTwrMhz));
+        ops.groundMhz = vhfMhz(csv.field(cGndMhz));
+        ops.ctafMhz = vhfMhz(csv.field(cCtafMhz));
+        ops.atisMhz = vhfMhz(csv.field(cAtisMhz));
+        double tpaFt = 0;
+        if (parseCoord(csv.field(cTpa), tpaFt)) ops.patternAltMslFt = static_cast<float>(tpaFt);
+        const std::string_view right = csv.field(cRight);
+        for (size_t i = 0; i < right.size();) {
+            const size_t end = std::min(right.find(' ', i), right.size());
+            if (end > i) ops.rightTraffic.push_back(toUpper(right.substr(i, end - i)));
+            i = end + 1;
+        }
+        airports_[static_cast<size_t>(it->second)].ops = std::move(ops);
+        ++stats_.airportOps;
+    }
+}
+
 bool CsvNavDatabase::load(const std::string& navDir, std::string& error) {
     const auto t0 = now();
     reset();
@@ -524,13 +573,16 @@ bool CsvNavDatabase::load(const std::string& navDir, std::string& error) {
     loadFixes(Paths::join(dir, "fixes.csv"));
     loadTaxiways(Paths::join(dir, "taxiways.csv"));  // W8a: optional (ODbL, OpenStreetMap)
     loadAprons(Paths::join(dir, "aprons.csv"));
+    loadAirportOps(Paths::join(dir, "airport_ops.csv"));  // A4: optional (FAA NASR)
     buildIndexes();
     stats_.airports = airports_.size();
     stats_.loadMs = std::chrono::duration<double, std::milli>(now() - t0).count();
     LOG_INFO("nav: loaded %zu airports, %zu runways, %zu navaids, %zu fixes, %zu real + %zu "
-             "synthesized ILS, %zu taxiway segments, %zu aprons (%zu rows skipped) in %.0f ms",
+             "synthesized ILS, %zu taxiway segments, %zu aprons, %zu airport ops (%zu rows "
+             "skipped) in %.0f ms",
              stats_.airports, stats_.runways, stats_.navaids, stats_.fixes, stats_.realIls,
-             stats_.synthIls, stats_.taxiways, stats_.aprons, stats_.skippedRows, stats_.loadMs);
+             stats_.synthIls, stats_.taxiways, stats_.aprons, stats_.airportOps, stats_.skippedRows,
+             stats_.loadMs);
     return true;
 }
 
