@@ -87,7 +87,7 @@ TEST_CASE("settings: round trip of every key") {
     s.rudderExpo = 1.0f;
     s.audioBufferSamples = 2048;
     s.lastAircraft = "737";
-    s.landingDebrief = false;  // U1
+    s.landingDebrief = false;                  // U1
     s.overlayRoute = world::OverlayMode::Off;  // H10
     s.overlayVpath = world::OverlayMode::On;
     REQUIRE(s.save(t.file("settings.ini")));

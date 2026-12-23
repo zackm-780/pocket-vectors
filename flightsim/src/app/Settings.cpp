@@ -448,7 +448,7 @@ std::string scenarioToIni(const Scenario& sc) {
     out += "distance_nm = " + num(sc.distanceNm) + "\n";
     out += "altitude_ft = " + num(sc.altitudeFt) + "\n";
     if (sc.quickFlight) out += "quick_flight = true\n";  // U1
-    auto degrees = [](double v) {  // U5: positions need more digits
+    auto degrees = [](double v) {                        // U5: positions need more digits
         char buf[32];
         std::snprintf(buf, sizeof buf, "%.10g", v);
         return std::string(buf);
