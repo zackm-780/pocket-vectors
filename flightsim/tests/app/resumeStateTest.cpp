@@ -638,11 +638,10 @@ TEST_CASE("sim: a new plan does not touch the last good save until the new one i
         oldPlan = readText(used);
         edit();
         REQUIRE(file.save(a.sim, "ROW"));
-        CHECK(fileExists(one) != fileExists(two));
-        CHECK_FALSE(fileExists(used));  // the new plan went to the other name
+        CHECK(fileExists(two));
+        CHECK(readText(used) == oldPlan);  // the new plan went to the other name
         CHECK(resumes());
         // The power goes after the new plan and before the new state.
-        writeText(used, oldPlan);
         writeText(ini, oldIni);
         CHECK(resumes());
     }
@@ -651,8 +650,7 @@ TEST_CASE("sim: a new plan does not touch the last good save until the new one i
     const std::string used = oldIni.find("resume_plan2.fms") != std::string::npos ? two : one;
     edit();
     REQUIRE(file.save(a.sim, "ROW"));
-    CHECK_FALSE(fileExists(used));
-    CHECK(fileExists(used == one ? two : one));
+    CHECK(readText(used) == oldPlan);
     CHECK(resumes());
     file.remove();
     CHECK_FALSE((fileExists(ini) || fileExists(one) || fileExists(two)));

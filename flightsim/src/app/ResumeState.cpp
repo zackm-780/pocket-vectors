@@ -739,7 +739,7 @@ bool ResumeFile::save(const Simulation& sim, const std::string& logRow) {
         sc.resume->planPath = fileName(planPaths_[plan]);
     }
     if (!writeFileAtomic(iniPath_, scenarioToIni(sc))) return false;
-    if (plan != planInUse_) std::remove(planPaths_[planInUse_].c_str());
+    // The old plan stays: on a FAT card a power cut could undo the rename but not a deletion.
     planInUse_ = plan;
     planOnDisk_ = planText;
     return true;
