@@ -136,7 +136,7 @@ struct Field : FlowField {
     double stillS = 0;
 };
 
-enum class Away { Side, OtherSide, Out, OtherOut };  // the ways to turn away, best first
+enum class Away { Side, OtherSide, Out, OtherOut, Ahead };  // the ways to turn away, best first
 
 }  // namespace
 
@@ -597,12 +597,14 @@ struct AirportFlow::Impl {
         const FlowSite s = site(p);
         const bool again = p.goArounds < 2 && !playerStays(f, p.runway) && !oncoming(f, p.runway) &&
                            patternAllowed() && f.active;
-        const int ways = again ? 4 : 2;
+        const int ways = again ? 5 : 3;
         const bool last = p.tries >= ways;
         if (last && p.best < 0) return climbAway(p);
-        const Away way = static_cast<Away>(last ? p.best : p.tries + 4 - ways);
+        const Away way = static_cast<Away>(last ? p.best : p.tries + 5 - ways);
         const TrafficPose from = whereNow(p);
-        const int side = awaySide(f, p.runway) * (way == Away::Side || way == Away::Out ? 1 : -1);
+        const int side = way == Away::Ahead ? 0
+                                            : awaySide(f, p.runway) *
+                                                  (way == Away::Side || way == Away::Out ? 1 : -1);
         const bool round = way == Away::Side || way == Away::OtherSide;
         Landing l;
         const bool ok = round ? goAroundPath(s, from, side, scratch) &&
