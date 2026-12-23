@@ -140,8 +140,8 @@ void TrafficSystem::configure(const TrafficOptions& options, const NavDatabase& 
         const TrafficPlacement& p = options.placed[i];
         const int typeIndex = findTrafficType(types_, p.typeId);
         if (typeIndex < 0)
-            LOG_WARN("traffic: ac%zu: unknown aircraft type '%s', skipped", i + 1,
-                     p.typeId.c_str());
+            LOG_WARN("traffic: ac%d: unknown aircraft type '%s', skipped",
+                     p.number > 0 ? p.number : static_cast<int>(i) + 1, p.typeId.c_str());
         else
             placed_.push_back({p, typeIndex});
     }

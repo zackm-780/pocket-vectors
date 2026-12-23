@@ -62,6 +62,7 @@ struct TrafficPlacement {
     std::string typeId;  // aircraft profile id
     double latDeg = 0, lonDeg = 0, altMslFt = 0;
     double trackTrueDeg = 0, gsKt = 0, durationS = 0;
+    int number = 0;  // the N of acN (0 = not given)
 };
 
 // Scenario [traffic]. Without the section (set = false) a headless run has no traffic.

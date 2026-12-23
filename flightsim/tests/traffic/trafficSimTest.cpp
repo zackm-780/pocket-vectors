@@ -165,6 +165,9 @@ TEST_CASE("sim: traffic with an unknown type in the scenario fails the flight") 
     SimFixture f;
     CHECK_FALSE(f.initText(cruiseWith("[traffic]\nac1 = xyz, 40, -100, 4000, 90, 100, 30\n")));
     CHECK(f.error == "[traffic] ac1: unknown aircraft type 'xyz'");
+    // A lone ac3 is called ac3.
+    CHECK_FALSE(f.initText(cruiseWith("[traffic]\nac3 = xyz, 40, -100, 4000, 90, 100, 30\n")));
+    CHECK(f.error == "[traffic] ac3: unknown aircraft type 'xyz'");
 }
 
 TEST_CASE("sim: traffic defaults fill in what the scenario does not say") {

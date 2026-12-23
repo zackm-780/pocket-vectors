@@ -62,6 +62,8 @@ TEST_CASE("traffic: the [traffic] section reads density, seed and placed aircraf
     CHECK(a.trackTrueDeg == doctest::Approx(90));
     CHECK(a.gsKt == doctest::Approx(100));
     CHECK(a.durationS == doctest::Approx(270));
+    CHECK(a.number == 1);
+    CHECK(s.traffic.placed[1].number == 3);
     CHECK(s.traffic.placed[1].typeId == "737");
     CHECK(s.traffic.placed[1].durationS == doctest::Approx(12.5));
 }
@@ -142,4 +144,32 @@ TEST_CASE("traffic: [traffic] round trips through scenarioToIni") {
     REQUIRE_MESSAGE(parseScenario(bare, b, error), error);
     CHECK(b.traffic.set);
     CHECK_FALSE(b.traffic.density.has_value());
+}
+
+TEST_CASE("traffic: a placed aircraft keeps its number through a saved scenario") {
+    const Scenario a = parsed("[traffic]\nac3 = c172p, 45, -122, 2500, 90, 100, 270\n");
+    REQUIRE(a.traffic.placed.size() == 1u);
+    CHECK(a.traffic.placed[0].number == 3);
+    const std::string ini = scenarioToIni(a);
+    CHECK(has(ini, "\nac3 = c172p, "));
+    CHECK_FALSE(has(ini, "\nac1 = "));
+    Scenario b;
+    std::string error;
+    REQUIRE_MESSAGE(parseScenario(ini, b, error), error);
+    REQUIRE(b.traffic.placed.size() == 1u);
+    CHECK(b.traffic.placed[0].number == 3);
+
+    // One made without a number gets the next free one, around those that have theirs.
+    Scenario made = a;
+    traffic::TrafficPlacement extra = a.traffic.placed[0];
+    extra.number = 0;
+    extra.typeId = "pa28";
+    made.traffic.placed.insert(made.traffic.placed.begin(), extra);
+    extra.number = 1;
+    extra.typeId = "737";
+    made.traffic.placed.push_back(extra);
+    const std::string mixed = scenarioToIni(made);
+    CHECK(has(mixed, "\nac2 = pa28, "));
+    CHECK(has(mixed, "\nac3 = c172p, "));
+    CHECK(has(mixed, "\nac1 = 737, "));
 }

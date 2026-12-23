@@ -331,7 +331,8 @@ runway_flow = KPDX, 28R, 4
 A comment takes a line of its own: a value is read as written, to the end of the line.
 
 `ac1` to `ac12` each place one aircraft on a straight, level line for a test or a screenshot; an
-unknown type is an error at load. `acN_hold` (A3) and `runway_flow` (A5) are not read yet.
+unknown type is an error at load. Gaps are fine, and each keeps its number, also in a saved flight.
+`acN_hold` (A3) and `runway_flow` (A5) are not read yet.
 
 Without `density` in the section, an interactive flight uses the TRAFFIC setting, and a headless,
 `--frames` or bench run is off: only `acN` aircraft fly. `density` in the section wins over the

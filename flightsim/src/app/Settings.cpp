@@ -1,6 +1,7 @@
 #include "app/Settings.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <string_view>
@@ -512,9 +513,21 @@ std::string scenarioToIni(const Scenario& sc) {
             out +=
                 std::string("density = ") + traffic::trafficDensityName(*sc.traffic.density) + "\n";
         if (sc.traffic.seed) out += "seed = " + std::to_string(*sc.traffic.seed) + "\n";
-        for (size_t i = 0; i < sc.traffic.placed.size() && i < traffic::kMaxTraffic; ++i) {
-            const traffic::TrafficPlacement& p = sc.traffic.placed[i];
-            out += "ac" + std::to_string(i + 1) + " = " + p.typeId;
+        // Each under its own number; one without gets the next free one.
+        auto valid = [](int n) { return n >= 1 && n <= traffic::kMaxTraffic; };
+        std::array<bool, traffic::kMaxTraffic + 1> taken{}, written{};
+        for (const traffic::TrafficPlacement& p : sc.traffic.placed)
+            if (valid(p.number)) taken[static_cast<size_t>(p.number)] = true;
+        int next = 1;
+        for (const traffic::TrafficPlacement& p : sc.traffic.placed) {
+            int number = p.number;
+            if (!valid(number) || written[static_cast<size_t>(number)]) {
+                while (valid(next) && taken[static_cast<size_t>(next)]) ++next;
+                if (!valid(next)) continue;  // more than a scenario holds
+                number = next++;
+            }
+            written[static_cast<size_t>(number)] = true;
+            out += "ac" + std::to_string(number) + " = " + p.typeId;
             for (double v : {p.latDeg, p.lonDeg, p.altMslFt, p.trackTrueDeg, p.gsKt, p.durationS})
                 out += ", " + degrees(v);
             out += "\n";

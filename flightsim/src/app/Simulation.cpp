@@ -249,7 +249,9 @@ bool Simulation::initTraffic(std::string& error) {
     trafficSeed_ = setup.seed.value_or(trafficSeedDefault_);
     for (size_t i = 0; i < setup.placed.size(); ++i) {
         const std::string& typeId = setup.placed[i].typeId;
-        const std::string key = "[traffic] ac" + std::to_string(i + 1) + ": ";
+        const int number = setup.placed[i].number;
+        const std::string key =
+            "[traffic] ac" + std::to_string(number > 0 ? number : static_cast<int>(i) + 1) + ": ";
         std::string why;
         if (!loadTraffic(why)) {
             error = key + why;

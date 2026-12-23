@@ -194,6 +194,7 @@ bool parseScenario(const std::string& iniText, Scenario& out, std::string& error
             error = "[traffic] " + key + ": " + why + " (got '" + text + "')";
             return false;
         }
+        placement.number = i;
         s.traffic.placed.push_back(std::move(placement));
     }
 
