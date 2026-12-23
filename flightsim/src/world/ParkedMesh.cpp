@@ -65,7 +65,7 @@ void buildParkedMesh(const traffic::ParkedGroup& group, const ParkedModel* model
             ecefToEnu * (nedToEcef(a.pose.latDeg, a.pose.lonDeg) *
                          bodyToNed(a.pose.rollRad, a.pose.pitchRad, a.pose.headingTrueRad));
         const double scale = model.wingspanM / model.meshSpanM;
-        const float* tint = kTrafficTints[(i + a.typeIndex) % 3];
+        const float* tint = kTrafficTints[a.paint % 3];
         for (size_t v = 0; v + kExternalVertexFloats <= mesh.size(); v += kExternalVertexFloats) {
             const Vec3d p =
                 bodyToEnu * Vec3d{mesh[v] * scale, mesh[v + 1] * scale, mesh[v + 2] * scale};

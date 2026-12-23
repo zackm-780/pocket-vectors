@@ -16,6 +16,7 @@ constexpr int kMaxParkedGroups = 4;        // airports
 struct ParkedAircraft {  // one that stands on its spot: for the renderer and the hit test
     int typeIndex = -1;
     TrafficPose pose;  // gear down, on the ground, standing still
+    int paint = 0;     // which of the paint schemes, any number >= 0
 };
 
 struct ParkedGroup {                              // one airport's

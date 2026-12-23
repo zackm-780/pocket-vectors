@@ -220,18 +220,27 @@ TEST_CASE("traffic parked mesh: at most 8,000 triangles, whole aircraft only") {
         CHECK(m.build(g).size() == mesh.size());
 }
 
-TEST_CASE("traffic parked mesh: tinted so that neighbours differ") {
+TEST_CASE("traffic parked mesh: each in its own paint, whoever else stands there") {
     const Models m;
-    const std::vector<float> mesh =
-        m.build(groupOf({standing(0, 0, 0, 0), standing(20, 0, 0, 0), standing(40, 0, 0, 0)}));
+    ParkedAircraft a = standing(0, 0, 0, 0), b = standing(20, 0, 0, 0), c = standing(40, 0, 0, 0);
+    a.paint = 0;
+    b.paint = 1;
+    c.paint = 5;  // any number: scheme 2
+    const std::vector<float> mesh = m.build(groupOf({a, b, c}));
     const size_t each = m.meshes[0].size();
     REQUIRE(mesh.size() == 3 * each);
     for (size_t i = 0; i < 3; ++i)
-        for (size_t c = 0; c < 3; ++c)
-            CHECK(mesh[i * each + 6 + c] ==
-                  doctest::Approx(m.meshes[0][6 + c] * kTrafficTints[i][c]));
+        for (size_t k = 0; k < 3; ++k)
+            CHECK(mesh[i * each + 6 + k] ==
+                  doctest::Approx(m.meshes[0][6 + k] * kTrafficTints[i][k]));
     CHECK(mesh[8] != mesh[each + 8]);
     CHECK(mesh[each + 8] != mesh[2 * each + 8]);
+
+    // The first leaves: the others keep their colours.
+    const std::vector<float> two = m.build(groupOf({b, c}));
+    REQUIRE(two.size() == 2 * each);
+    for (size_t i = 0; i < 2; ++i)
+        for (size_t k = 0; k < 3; ++k) CHECK(two[i * each + 6 + k] == mesh[(i + 1) * each + 6 + k]);
 }
 
 TEST_CASE("traffic parked mesh: drawn where a moving model is, 3 km from the middle") {
