@@ -47,7 +47,8 @@ New module `src/traffic/`: logic only, no GL, no SDL, no JSBSim. Drawing is in `
 | `TrafficRenderer.*` in `src/world/` | A2 | Models, dots and lights (section 4) |
 | `Collision.*`, `Conflict.*` | A3 | The hit test, the alert, traffic avoiding the player (sections 8, 9) |
 | `Callsigns.*`, `AirportOps.*` | A4 | Call signs (section 11), tower, hours, frequencies, pattern |
-| `RunwayBook.*`, `AirportFlow.*` | A5 | Who uses which runway when (sections 6, 7) |
+| `PlayerIntent.*`, `RunwayBook.*` | A5a | What the player is doing, who uses which runway when (section 7) |
+| `AirportFlow.*` | A5b | Arrivals, departures and the pattern (sections 5 to 7) |
 | `TaxiGraph.*`, `GroundFlow.*` | A6 | Taxi routes, parking, parked aircraft |
 | `RadioCalls.*`, `RadioQueue.*` | A7, A8 | What is said and when (section 10), the voice clips |
 
@@ -190,14 +191,16 @@ faster, no new aircraft appear at airports; those already flying carry on.
 ## 7. The runway book: traffic that fits the player
 
 One `RunwayBook` per active airport. It lists, for each runway, who is on it, who is on final with
-the time they cross the threshold, and who is holding short. Crossing runways count as one. Parallel
-runways are independent when their centerlines are 2,500 ft or more apart.
+the time they cross the threshold, and who is holding short. Crossing runways count as one, and so do
+runways whose pavements come within 300 m of each other. Parallel runways (within 15°) are independent
+when their centerlines are 2,500 ft or more apart.
 
 **Runway in use**, checked when an airport becomes active, then every 2 minutes, and changed only
 when no one is within 5 NM on final:
 
 1. the runway the player is on, is approaching, or took off from in the last 3 minutes;
-2. otherwise the most headwind, when the wind is 5 kt or more;
+2. otherwise the most headwind, when the wind is 5 kt or more, among the runways that are at least 60 %
+   as long as the longest hard one;
 3. otherwise the longest hard runway.
 
 **The player in the book.** Read from `PlayerView` with 3 s of persistence, so that a wobble does
@@ -212,6 +215,11 @@ not change it:
 | In the pattern | Within 3 NM, below 2,000 ft above the field, and none of the above |
 | Passing | Anything else |
 
+The details (`PlayerIntent.cpp`): *not climbing* is up to 200 fpm. A player who holds is *holding short*
+of a runway within 90 m of its edge; further away they only taxi. A low pass, under 200 ft over the
+pavement, is arriving with the time now, and climbing out of it is departing. A landing that brakes is
+not departing, and neither is taxiing off.
+
 **What traffic does about it:**
 
 - Player on the runway: nobody lines up, nobody lands. An arrival goes around by 300 ft above the
@@ -221,7 +229,11 @@ not change it:
   there. An aircraft ahead on final carries on if it lands at least 75 s ahead; otherwise it breaks
   off. Aircraft behind the player slow down, extend, or leave.
 - Player holding short: arrivals inside 2 NM land, the next one is delayed so that the player gets a
-  gap of at least 90 s within 3 minutes.
+  gap of at least 90 s within 3 minutes. The gap starts when those inside 2 NM are down and off, and
+  comes again 3 minutes after it ends while the player still waits.
+- Player in the pattern: nobody starts a takeoff that would not be off the runway 30 s before the
+  player could reach the nearest threshold.
+- A player landing the other way on the same runway: an arrival in front needs 120 s, not 75.
 - Between traffic: 90 s between landings, 60 s between takeoffs, 120 s behind a heavy, and a takeoff
   only when the next arrival is at least 2.5 NM out.
 
@@ -341,7 +353,7 @@ seed = 7
 ac1 = c172p, 45.60, -122.70, 2500, 90, 100, 270
 ; this one never gives way (to force a collision in a test)
 ac1_hold = 1
-; A5: airport, runway, arrivals waiting
+; A5b: airport, runway, arrivals waiting
 runway_flow = KPDX, 28R, 4
 ```
 
@@ -349,7 +361,7 @@ A comment takes a line of its own: a value is read as written, to the end of the
 
 `ac1` to `ac12` each place one aircraft on a straight, level line for a test or a screenshot; an
 unknown type is an error at load. Gaps are fine, and each keeps its number, also in a saved flight.
-`runway_flow` (A5) is not read yet.
+`runway_flow` (A5b) is not read yet.
 Placed aircraft are scripted, like `[inputs]`: a resumed flight leaves them out, and RESTART FLIGHT
 has them again.
 

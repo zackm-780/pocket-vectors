@@ -54,7 +54,7 @@ would collide.
 | 8 | [A2](A2.md) | See traffic: aircraft, distant dots, lights, map symbols. **Owner:** a short frame-rate check |
 | 9 | [A3](A3.md) | Hitting an aircraft is a crash; a traffic alert; traffic that gives way |
 | 10 | [A4](A4.md) | Real towers, hours, frequencies and pattern sides; call signs |
-| 11 | [A5](A5.md) | Arrivals, departures and pattern traffic that make room for you |
+| 11 | [A5a](A5a.md), [A5b](A5b.md) | Arrivals, departures and pattern traffic that make room for you |
 | 12 | [A6](A6.md) | Taxiing and parked aircraft |
 | 13 | [A7](A7.md) | Radio calls as text, each one checked against what is happening |
 | 14 | [A8](A8.md) | Radio voices |
@@ -108,7 +108,7 @@ session can be thrown away and a fresh one picks up from the board.
 | 3 | N8, N9, H8, W7, R3, U2, T3 (owner) | Same rule as phase 2. N9, H8 and W7 are outlines: a planner session refines them first. (H9 moved to 1.4) | T3 done | after 1.4 (1.3 went out early, 2026-11-08; 1.4 is the owner's list) |
 | 1.4 | F5, then H9; F8, F9, H10, F10, F11, N11a, N11b (owner's list, 2026-11-09), N10b (2026-11-10) | F5 first, H9 after it. N10b after N11b (the navigator). H10 and N11a can run beside F5 or H9. F8 waits for F5 (profiles, fleet tests), F9 for F8 (profiles), F10 for H9 and F9 (`HudLogic.*`, `PilotControls.*`), F11 for F9 (profiles, `FlightModel.cpp` with F5), N11b for N11a and H10 (settings rows in `FlightScreens.cpp`, `App.cpp`). Never N11a or N11b beside N8 or N10 | every 1.4 card merged, then the 1.4.0 release-prep PR | owner tags **v1.4.0** after device-checking `main` |
 | 1.5 | U3, U4, U5, U1, U6, then T4 (owner) (quick wins, owner 2026-12-23) | one at a time: they all change `App.cpp` or `SetupScreens.cpp` | T4 done | owner tags **v1.5.0** |
-| 1.6 | A1 to A8, then T5 (owner) (traffic, collisions, radio; [../TRAFFIC.md](../TRAFFIC.md)) | one at a time, except that A4 can run beside A2. A2's frame-rate check on the device before A5 | T5 done | owner tags **v1.6.0** with a rebuilt data pack |
+| 1.6 | A1 to A8, then T5 (owner) (traffic, collisions, radio; [../TRAFFIC.md](../TRAFFIC.md)) | one at a time, except that A4 can run beside A2. A2's frame-rate check on the device before A5b | T5 done | owner tags **v1.6.0** with a rebuilt data pack |
 | 1.7 | W9a, W9b, S3, W10 (places and sounds) | W9a can run beside anything; S3 after A8, then W10 | every card merged and device-checked | owner tags **v1.7.0** |
 | 4 | W8a, W8b, W8c (owner, 2026-11-08: taxiways; [../TAXIWAYS.md](../TAXIWAYS.md)) | one at a time: each needs the one before | W8c merged and device-checked | in **v1.3.0** (owner, 2026-11-08) |
 
@@ -155,9 +155,10 @@ session can be thrown away and a fresh one picks up from the board.
 | [A2](A2.md) | Draw traffic: models, distant dots, lights, map symbols | 1.6 | A1 | high | builder | `App.cpp`, `MapPage.*`, `MiniNav.*` |
 | [A3](A3.md) | Collisions, the traffic alert, and traffic that gives way | 1.6 | A2 | high | builder | `src/traffic/`, `FlightModel.*`, `HudLogic.*`, `App.cpp` |
 | [A4](A4.md) | Airport operations data and call signs | 1.6 | A1 | medium | builder | `tools/nav/`, `src/nav/NavDb*`, `core/NavTypes.h` |
-| [A5](A5.md) | Airports in use, and room for the player | 1.6 | A3, A4, A2's device check | high | builder | `src/traffic/`, `Simulation.*` |
-| [A6](A6.md) | Taxiing and parked aircraft | 1.6 | A5 | high | builder | `src/traffic/`, `TrafficRenderer.*` |
-| [A7](A7.md) | Radio calls as text | 1.6 | A5 (board: after A6) | high | builder | `src/traffic/`, `App.cpp`, `Settings.*`, `FlightScreens.cpp` |
+| [A5a](A5a.md) | What the player is doing, and the runway book | 1.6 | A3, A4 | high | builder | `src/traffic/` |
+| [A5b](A5b.md) | Airports in use, and room for the player | 1.6 | A5a, A2's device check | high | builder | `src/traffic/`, `Simulation.*` |
+| [A6](A6.md) | Taxiing and parked aircraft | 1.6 | A5b | high | builder | `src/traffic/`, `TrafficRenderer.*` |
+| [A7](A7.md) | Radio calls as text | 1.6 | A5b (board: after A6) | high | builder | `src/traffic/`, `App.cpp`, `Settings.*`, `FlightScreens.cpp` |
 | [A8](A8.md) | Radio voices | 1.6 | A7 | high | builder | `src/audio/`, `App.cpp`, `Settings.*` |
 | [T5](T5.md) | Device session, traffic and radio | 1.6 | A1 to A8 merged | | owner, then builder writes up | `docs/DEVICE.md` |
 | [A9](A9.md) | A tower that sees you (outline) | later | A8, OD8 | high | planner refines, then builder | `src/traffic/`, `core/Actions.h` |

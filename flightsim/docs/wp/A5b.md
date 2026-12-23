@@ -1,7 +1,7 @@
-Status: blocked (A3, A4 merged; A2's device check done)
-# A5: Airports in use: arrivals, departures, the pattern, and room for the player
+Status: blocked (A5a merged; A2's device check done)
+# A5b: Airports in use: arrivals, departures, the pattern, and room for the player
 
-Phase 1.6 · Effort: high · Depends: A1–A4 · Branch: `wp/A5-airport-flow`
+Phase 1.6 · Effort: high · Depends: A5a · Branch: `wp/A5b-airport-flow`
 
 ## Why
 
@@ -10,13 +10,14 @@ off and flies the pattern on the real runway in use, while the player does whate
 middle of it. The runway book is also what makes a later tower possible (A9): it already knows who
 is where, and sees the player as a radar would.
 
-Two parts, two commits, one pull request. If the first part alone reaches about 1,200 lines with
-tests, stop there, open it as A5a and write A5b with what is left.
+The first part of this work, what the player is doing and the runway book, is card
+[A5a](A5a.md).
 
 ## Read
 
 - [../TRAFFIC.md](../TRAFFIC.md) sections 2, 5, 6 and 7 (whole)
-- `src/traffic/` as merged (`TrafficSystem.h`, `TrafficPath.h`, `AirportOps.h`)
+- `src/traffic/` as merged (`TrafficSystem.h`, `TrafficPath.h`, `AirportOps.h`, and from A5a
+  `PlayerIntent.h`, `RunwayBook.h`)
 - `src/core/NavTypes.h` `struct Runway`, `src/world/TaxiwayGeometry.h` (`LocalFrame`)
 - `src/world/Weather.h` (the wind at a height) and `src/app/Simulation.cpp` (how weather gets there)
 - `src/app/SpawnGate.h`, `src/app/Simulation.cpp` `init` (where the player starts, for the reset
@@ -24,25 +25,16 @@ tests, stop there, open it as A5a and write A5b with what is left.
 
 ## Owns
 
-New `src/traffic/RunwayBook.{h,cpp}`, new `src/traffic/PlayerIntent.{h,cpp}` (the table in §7: what
-the player is seen doing), new `src/traffic/AirportFlow.{h,cpp}`, new tests for the three,
-`tests/traffic/trafficSoakTest.cpp`, new `assets/scenarios/traffic_flow_xtst.ini`.
+New `src/traffic/AirportFlow.{h,cpp}` with its tests, `tests/traffic/trafficSoakTest.cpp`, new
+`assets/scenarios/traffic_flow_xtst.ini`.
 
 **Also touches:** `src/traffic/TrafficSystem.*`, `src/app/Simulation.*` (pass the wind),
 `src/app/Scenario.*` (`runway_flow`), `assets/traffic/types.ini`.
 
 ## Do
 
-**Part 1: the book and the player**
-1. `PlayerIntent`: state and runway from `PlayerView` alone, with 3 s of persistence, by the table
-   in §7. Pure.
-2. `RunwayBook`: entries (aircraft or the player, runway, role, ETA or since when). Questions: may
-   this one line up, take off, land, and what is its number? Commands: add, update, remove. After
-   every change its own rules hold (`check()` in tests). Crossing and parallel runways as in §7. The
-   player's entry comes only from `PlayerIntent`, and always wins.
-3. Runway in use, with the three rules and the 5 NM guard.
+(Numbered as in the card before the split; 1 to 3 are A5a.)
 
-**Part 2: the flow**
 4. **Arrivals** appear 8–12 NM out on a path to a straight-in final or a pattern entry (light
    aircraft, untowered), fly a 3° path, flare, land in the touchdown zone, brake to 40 kt and leave
    at the end of the roll. Until A6 they leave the runway at a right angle, stop 60 m from the edge,
@@ -64,11 +56,6 @@ the player is seen doing), new `src/traffic/AirportFlow.{h,cpp}`, new tests for 
 
 ## Acceptance
 
-- [ ] `PlayerIntent` tests: every row of the table; flying across the final at 90° is not
-      "arriving"; a low pass, a go-around, a landing on the wrong runway, landing opposite to the
-      traffic
-- [ ] Book tests: gaps in time, crossing runways, parallels at 2,400 and 2,600 ft, the player
-      jumping in at any moment
 - [ ] **The player always has room.** 300 random runs with a scripted player (straight in, pattern,
       stopping on the runway, leaving it, wrong direction, taking off without waiting): traffic
       never comes within 0.25 NM and 300 ft of the player because of its own doing, and is never on
