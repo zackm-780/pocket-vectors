@@ -434,6 +434,36 @@ void Autopilot::applyScenario(const std::vector<std::string>& tokens, const Airc
     }
 }
 
+Autopilot::Targets Autopilot::targets() const {
+    return Targets{rollHoldDeg_, pitchHoldDeg_, holdAltFt_, captureAltFt_, gaSpeedKt_};
+}
+
+void Autopilot::restore(const AutopilotState& saved, const Targets& t, const AircraftState& ac,
+                        const NavState& nav) {
+    lastAc_ = ac;
+    magVarDeg_ = nav.magVarDeg;
+    setHdgBugMagDeg(saved.hdgBugMagDeg);
+    setAltBugFt(saved.altBugFt);
+    setVsBugFpm(saved.vsBugFpm);
+    if (saved.spdBugKt > 0) setSpdBugKt(saved.spdBugKt);  // 0 = never set
+    const bool flying = ac.valid && !ac.wowAny && !ac.crashed;
+    st_.apEngaged = saved.apEngaged && flying;
+    st_.fdOn = saved.fdOn;
+    if (modesLive()) {
+        st_.latActive = saved.latActive == LatMode::Off ? LatMode::Roll : saved.latActive;
+        st_.latArmed = saved.latArmed;
+        st_.vertActive = saved.vertActive == VertMode::Off ? VertMode::Pitch : saved.vertActive;
+        st_.vertArmed = saved.vertArmed;
+        rollHoldDeg_ = clampf(t.rollHoldDeg, -cfg_.bankLimitDeg, cfg_.bankLimitDeg);
+        pitchHoldDeg_ = clampf(t.pitchHoldDeg, cfg_.pitchMinDeg, cfg_.pitchMaxDeg);
+        holdAltFt_ = t.holdAltFt;
+        captureAltFt_ = t.captureAltFt;
+        gaSpeedKt_ = t.gaSpeedKt;
+        vsFresh_ = true;
+    }
+    if (saved.atEngaged && flying) setAt(true, ac);
+}
+
 void Autopilot::syncPilot(ControlInputs& pilot) {
     if (st_.atEngaged && atInit_) {
         const int n = std::min(kMaxEngines, std::max(lastAc_.engineCount, engineCount_));
