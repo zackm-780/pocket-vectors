@@ -9,11 +9,15 @@
 
 namespace fsim {
 
+namespace world {
+struct TrafficSymbols;  // A2: world/TrafficDrawList.h
+}
+
 class MiniNav {
 public:
     // `plan` may be null (the box says NO PLAN). `fixedRangeNm` <= 0 follows the next waypoint.
     void draw(Renderer2D& r, const AircraftState& ac, const NavState& nav, const FlightPlan* plan,
-              float fixedRangeNm) const;
+              float fixedRangeNm, const world::TrafficSymbols* traffic = nullptr) const;
 };
 
 }  // namespace fsim

@@ -8,6 +8,7 @@
 #include "core/Units.h"
 #include "nav/FlightPlan.h"
 #include "nav/FlyBy.h"
+#include "world/TrafficDrawList.h"  // A2
 
 namespace fsim {
 
@@ -26,6 +27,7 @@ constexpr Color kNdb{0.95f, 0.65f, 0.30f};
 constexpr Color kSelect{1.0f, 0.85f, 0.2f};
 constexpr Color kOwn{0.95f, 0.95f, 0.30f};
 constexpr Color kTrack{0.25f, 1.0f, 0.35f};
+constexpr Color kTraffic{0.96f, 0.96f, 0.96f};  // A2; amber is kept for alerts (A3)
 
 Color legColor(MapLegKind k) {
     switch (k) {
@@ -297,6 +299,44 @@ void MapPage::drawNavaids(Renderer2D& r, const MapProjection& p) {
     }
 }
 
+// A2: a diamond with the height difference (above it when not below the player) and an arrow when
+// it climbs or descends. All the diamonds first, so that no height covers one.
+void MapPage::drawTraffic(Renderer2D& r, const MapProjection& p,
+                          const world::TrafficSymbols& traffic) {
+    auto onCanvas = [&](float x, float y) {
+        return x >= -10 && x <= vw_ + 10 && y >= -10 && y <= 490;
+    };
+    for (int i = 0; i < traffic.count; ++i) {
+        const world::TrafficSymbol& t = traffic.items[static_cast<size_t>(i)];
+        float x, y;
+        p.toScreen(t.latDeg, t.lonDeg, x, y);
+        if (!onCanvas(x, y)) continue;
+        r.fillTriangle({x - 5, y}, {x, y - 5}, {x + 5, y}, kTraffic, FillMode::Front);
+        r.fillTriangle({x - 5, y}, {x + 5, y}, {x, y + 5}, kTraffic, FillMode::Front);
+        if (t.trend != 0) {
+            const float dir = t.trend > 0 ? -1.0f : 1.0f;  // screen y is down
+            const float ax = x + 9, tip = y + 4.5f * dir;
+            r.setLineWidth(1.5f);
+            r.line(ax, y - 4.5f * dir, ax, tip, kTraffic);
+            r.line(ax, tip, ax - 3, tip - 3 * dir, kTraffic);
+            r.line(ax, tip, ax + 3, tip - 3 * dir, kTraffic);
+        }
+        // Reserved also where it overlaps another label, which placeLabel would refuse.
+        if (labelCount_ < kMaxLabels) labels_[labelCount_++] = {x - 5, y - 5, x + 5, y + 5};
+    }
+    for (int i = 0; i < traffic.count; ++i) {
+        const world::TrafficSymbol& t = traffic.items[static_cast<size_t>(i)];
+        float x, y;
+        p.toScreen(t.latDeg, t.lonDeg, x, y);
+        if (!onCanvas(x, y)) continue;
+        const float w = StrokeFont::measure(t.heightText, TextSize::S);
+        const float ty = t.heightText[0] == '-' ? y + 8 : y - 16;
+        if (placeLabel(x - w * 0.5f, ty, w, 9))
+            r.text(x - w * 0.5f, ty, t.heightText, TextSize::S, kTraffic, HAlign::Left,
+                   VAlign::Top);
+    }
+}
+
 void MapPage::drawAircraft(Renderer2D& r, const MapProjection& p, const AircraftState& ac) {
     // One-minute ground track vector.
     const float trackA = ac.trackTrueRad - p.rotationRad;
@@ -402,7 +442,8 @@ void MapPage::drawPanel(Renderer2D& r, const FlightPlan* plan, const AircraftSta
 }
 
 void MapPage::draw(Renderer2D& r, const AircraftState& ac, const NavState& nav,
-                   const FlightPlan* plan, const NavDatabase& db, float magVarDeg) {
+                   const FlightPlan* plan, const NavDatabase& db, float magVarDeg,
+                   const world::TrafficSymbols* traffic) {
     (void)nav;
     vw_ = r.virtualWidth();
     labelCount_ = 0;
@@ -427,6 +468,7 @@ void MapPage::draw(Renderer2D& r, const AircraftState& ac, const NavState& nav,
     if (plan) drawRoute(r, p, *plan, nav.turnRadiusNm);
     drawNavaids(r, p);
     drawAirports(r, p);
+    if (traffic) drawTraffic(r, p, *traffic);  // A2
     drawAircraft(r, p, ac);
     drawWind(r, p, ac, magVarDeg);
     drawPanel(r, plan, ac, magVarDeg);
