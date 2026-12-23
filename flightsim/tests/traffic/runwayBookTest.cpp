@@ -88,13 +88,23 @@ TEST_CASE("runway book: time between landings") {
     CHECK(f.book.find(2)->etaS == 1400);
     CHECK(f.book.number(1) == 1);
     CHECK(f.book.number(2) == 2);
-    CHECK(f.book.check(kNowS) == nullptr);
+    CHECK(f.book.check() == nullptr);
     CHECK(f.book.observe(arrival(2, 0, 1300)));  // it is where it is: the answer says so
-    CHECK(f.book.check(kNowS) != nullptr);
+    CHECK(f.book.check() != nullptr);
     expect(f.book.mayLand(2, kNowS), W::Gap, 1320);
     f.book.remove(1);
     expect(f.book.mayLand(2, kNowS), W::None);
     CHECK(f.book.count() == 1);
+
+    // Two that have slid too close: the one in front lands, the follower is told no.
+    CHECK(f.book.add(arrival(1, 0, 1100)));
+    CHECK(f.book.observe(arrival(2, 0, 1189)));
+    expect(f.book.mayLand(1, kNowS), W::None);
+    expect(f.book.mayLand(2, kNowS), W::Gap, 1190);
+    expect(f.book.slotFree(*f.book.find(1), kNowS), W::Gap, 1279);  // a plan looks both ways
+    CHECK(f.book.observe(arrival(2, 0, 1100)));                     // a tie: the lower id leads
+    expect(f.book.mayLand(1, kNowS), W::None);
+    CHECK_FALSE(f.book.mayLand(2, kNowS).yes);
 }
 
 TEST_CASE("runway book: takeoffs") {
@@ -127,7 +137,7 @@ TEST_CASE("runway book: takeoffs") {
     expect(f.book.mayTakeOff(4, kNowS, 91), W::ArrivalClose);
     expect(f.book.mayTakeOff(4, kNowS, 40), W::None);
     CHECK(f.book.update(mine));
-    CHECK(f.book.finalBusy(kNowS));
+    CHECK(f.book.finalBusy());
 }
 
 TEST_CASE("runway book: crossing runways and parallels") {
@@ -299,7 +309,7 @@ TEST_CASE("runway book: random commands never break it") {
         } else {
             (f.book.find(id) ? f.book.update(e) : f.book.add(e)) ? ++taken : ++refused;
         }
-        broken += f.book.check(nowS) != nullptr;
+        broken += f.book.check() != nullptr;
 
         // The rules once more, worked out here.
         const auto on = [&](const BookEntry& a) {

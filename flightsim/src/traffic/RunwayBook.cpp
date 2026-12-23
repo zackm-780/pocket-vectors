@@ -44,6 +44,11 @@ double freeFromS(const BookEntry& e) {
     return landed ? std::max(e.clearS, e.etaS + landGapS(e.heavy)) : e.clearS;
 }
 
+// Who of two on final is in front: the earlier ETA, then the lower id.
+bool isAhead(const BookEntry& o, double etaS, std::uint32_t id) {
+    return o.etaS < etaS || (o.etaS == etaS && o.id < id);
+}
+
 }  // namespace
 
 // What stands in the way at one time: the first reason, and the latest time one of them ends.
@@ -204,7 +209,8 @@ bool RunwayBook::playerArrivingAt(int runway) const {
 }
 
 // What stands in the way of crossing the threshold at etaS.
-void RunwayBook::landing(const BookEntry& e, double etaS, double nowS, Verdict& v) const {
+void RunwayBook::landing(const BookEntry& e, double etaS, double nowS, bool aheadOnly,
+                         Verdict& v) const {
     const double occupiedS = std::max(0.0, e.clearS - e.etaS);
     if (onSinceS_ >= 0 && conflicts(e.runway, player_.runway)) {
         const double nearS = nowS - onSinceS_ < kOnLongS ? kOnNearS : kOnLongNearS;
@@ -233,7 +239,8 @@ void RunwayBook::landing(const BookEntry& e, double etaS, double nowS, Verdict& 
     mine.clearS = etaS + occupiedS;
     for (int i = 0; i < count_; ++i) {
         const BookEntry& o = entries_[static_cast<std::size_t>(i)];
-        if (o.id == e.id) continue;
+        const bool behind = o.role == RunwayRole::Final && !isAhead(o, etaS, e.id);
+        if (o.id == e.id || (aheadOnly && behind)) continue;
         const BookReason why = clash(mine, o);
         if (why != BookReason::None) v.no(why, freeFromS(o));
     }
@@ -294,12 +301,15 @@ template <class Rules> BookAnswer RunwayBook::soonest(double atS, const Rules& r
 }
 
 BookAnswer RunwayBook::slotFree(const BookEntry& arrival, double nowS) const {
-    return soonest(arrival.etaS, [&](double s, Verdict& v) { landing(arrival, s, nowS, v); });
+    return soonest(arrival.etaS,
+                   [&](double s, Verdict& v) { landing(arrival, s, nowS, false, v); });
 }
 
 BookAnswer RunwayBook::mayLand(std::uint32_t id, double nowS) const {
     const BookEntry* e = find(id);
-    return e ? slotFree(*e, nowS) : BookAnswer{};
+    if (!e) return {};
+    // A later ETA is a new plan: it has to fit in front of what it would then pass, too.
+    return soonest(e->etaS, [&](double s, Verdict& v) { landing(*e, s, nowS, s == e->etaS, v); });
 }
 
 BookAnswer RunwayBook::mayTakeOff(const BookEntry& entry, double nowS, double rollS) const {
@@ -322,14 +332,14 @@ int RunwayBook::number(std::uint32_t id) const {
     for (int i = 0; i < count_; ++i) {
         const BookEntry& o = entries_[static_cast<std::size_t>(i)];
         if (o.id != id && o.role == RunwayRole::Final && conflicts(runway, o.runway) &&
-            (o.etaS < etaS || (o.etaS == etaS && !player && o.id < id)))
+            isAhead(o, etaS, player ? 0 : id))  // the player wins a tie
             ++n;
     }
     if (!player && playerArrivingAt(runway) && player_.etaS <= etaS) ++n;
     return n;
 }
 
-bool RunwayBook::finalBusy(double /*nowS*/) const {
+bool RunwayBook::finalBusy() const {
     for (int i = 0; i < count_; ++i) {
         const BookEntry& e = entries_[static_cast<std::size_t>(i)];
         if (e.role == RunwayRole::Final && e.distNm <= kBusyNm) return true;
@@ -337,7 +347,7 @@ bool RunwayBook::finalBusy(double /*nowS*/) const {
     return player_.doing == PlayerDoing::Arriving && playerDistNm_ <= kBusyNm;
 }
 
-const char* RunwayBook::check(double /*nowS*/) const {
+const char* RunwayBook::check() const {
     for (int i = 0; i < count_; ++i) {
         for (int j = i + 1; j < count_; ++j) {
             const BookReason why =

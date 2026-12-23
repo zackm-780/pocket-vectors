@@ -62,14 +62,15 @@ public:
     const BookEntry* find(std::uint32_t id) const;
     int count() const { return count_; }  // traffic only
 
-    BookAnswer mayLand(std::uint32_t id, double nowS) const;  // as booked
+    // mayLand: as booked, against what is ahead only. slotFree: a plan, against both ways.
+    BookAnswer mayLand(std::uint32_t id, double nowS) const;
     BookAnswer slotFree(const BookEntry& arrival, double nowS) const;
     // rollS: from the start until airborne and off the runway; lining up is part of it.
     BookAnswer mayTakeOff(const BookEntry& entry, double nowS, double rollS) const;
     BookAnswer mayTakeOff(std::uint32_t id, double nowS, double rollS) const;
-    int number(std::uint32_t id) const;    // 1 = next to land, 0 = not on final
-    bool finalBusy(double nowS) const;     // somebody within 5 NM on final
-    const char* check(double nowS) const;  // nullptr, or what is broken between traffic
+    int number(std::uint32_t id) const;  // 1 = next to land, 0 = not on final
+    bool finalBusy() const;              // somebody within 5 NM on final
+    const char* check() const;           // nullptr, or what is broken between traffic
 
 private:
     struct Verdict;
@@ -79,7 +80,7 @@ private:
     bool accepts(const BookEntry& entry, const BookEntry* old) const;
     bool conflicts(int a, int b) const;
     bool playerArrivingAt(int runway) const;
-    void landing(const BookEntry& e, double etaS, double nowS, Verdict& v) const;
+    void landing(const BookEntry& e, double etaS, double nowS, bool aheadOnly, Verdict& v) const;
     void takingOff(const BookEntry& e, double startS, double nowS, double rollS, Verdict& v) const;
     bool inPlayersSlot(double fromS, double toS, double& endS) const;
     template <class Rules> static BookAnswer soonest(double atS, const Rules& rules);

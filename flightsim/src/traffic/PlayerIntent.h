@@ -29,8 +29,8 @@ struct RunwayEnd {
 };
 
 struct RunwayPos {
-    double alongM = 0,
-           rightM = 0;  // from the threshold along the landing direction, and right of it
+    double alongM = 0;  // from the threshold along the landing direction
+    double rightM = 0;  // right of that line
 };
 
 class FieldRunways {
