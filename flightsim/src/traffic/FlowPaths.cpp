@@ -135,20 +135,21 @@ bool finishRoute(const FlowSite& s, const Route& route, const Heights& h, AirPat
     const Approach app(s);
     const TrafficType& t = *s.type;
     const int n = route.n;
-    std::array<double, 12> atM{}, flownM{}, altFt{};  // flownM: less what the arcs cut off
+    std::array<double, 12> flownM{}, altFt{};  // flownM: the legs less what the arcs cut off
     for (int i = 1; i < n; ++i) {
         const auto k = static_cast<std::size_t>(i);
         const Corner &a = route.c[k - 1], &b = route.c[k];
         const double lenM = std::hypot(b.xM - a.xM, b.yM - a.yM);
         const double cutM = 0.22 * ((i > 1 ? radiusAt(s, a.iasKt, h.topFt) : 0) +
                                     (i + 1 < n ? radiusAt(s, b.iasKt, h.topFt) : 0));
-        atM[k] = atM[k - 1] + lenM;
         flownM[k] = flownM[k - 1] + std::max(0.0, lenM - cutM);
     }
-    const auto glideFt = [&](int i) {
-        const double beforeM =
-            atM[static_cast<std::size_t>(n - 1)] - atM[static_cast<std::size_t>(i)] - app.flareM;
-        return std::min(h.topFt, app.glideFt(beforeM));
+    // On the glide path, this far from the end of the path.
+    const auto glideFt = [&](double toEndM) {
+        return std::min(h.topFt, app.glideFt(toEndM - app.flareM));
+    };
+    const auto flownToEndM = [&](int i) {
+        return flownM[static_cast<std::size_t>(n - 1)] - flownM[static_cast<std::size_t>(i)];
     };
     std::array<TrafficPathPoint, 12> points{};
     double descent = 0;
@@ -166,17 +167,25 @@ bool finishRoute(const FlowSite& s, const Route& route, const Heights& h, AirPat
                  mToFt((flownM[k] - flownM[k - 1]) * gradient(s, t.climbFpm, iasKt, h.topFt));
         }
         if (h.onGlide >= 0 && i >= h.onGlide)
-            ft = glideFt(i);
+            ft = glideFt(flownToEndM(i));
         else if (h.onGlide > 0)
             ft = std::min(
-                ft, glideFt(h.onGlide) +
+                ft, glideFt(flownToEndM(h.onGlide)) +
                         mToFt((flownM[static_cast<std::size_t>(h.onGlide)] - flownM[k]) * descent));
         altFt[k] = std::min(ft, h.topFt);
-        const LatLon at = s.runways->at(s.runway, c.xM, c.yM);
-        points[k] = {at.latDeg, at.lonDeg, altFt[k], static_cast<float>(c.iasKt),
-                     HeightRule::Straight};
+        const LatLon where = s.runways->at(s.runway, c.xM, c.yM);
+        // Off the glide path: climb from a leg's start, descend at its end.
+        points[k] = {where.latDeg, where.lonDeg, altFt[k], static_cast<float>(c.iasKt),
+                     h.onGlide >= 0 && i > h.onGlide ? HeightRule::Straight : HeightRule::TypeRate};
     }
     if (!out.path.build(points.data(), n, t, s.wind)) return false;
+    if (h.onGlide >= 0) {
+        // Arcs cut the corners: take the glide path's heights from where the path has the points.
+        for (int i = h.onGlide; i + 1 < n; ++i)
+            points[static_cast<std::size_t>(i)].altMslFt =
+                glideFt(out.path.lengthM() - out.path.pointDistM(i));
+        if (!out.path.build(points.data(), n, t, s.wind)) return false;
+    }
 
     const double freeM = nmToM(kTerrainFreeNm);
     const double toM = out.path.lengthM() - (h.onGlide >= 0 ? freeM : 0);
@@ -210,20 +219,24 @@ struct Circuit {
 bool finishCircuit(const FlowSite& s, const Circuit& c, Route& route, Heights h, double yM,
                    double finalM, AirPath& out) {
     const Approach app(s);
-    const double clearM = 1.2 * c.radiusM + 200;  // of a corner, for a point of its own
+    const double clearM = kFinalRadii * c.radiusM;  // of a turn, for a point of its own
+    // Long enough to come down from abeam midfield at the type's rate.
+    const double downM = 0.5 * endOf(s).endM + std::fabs(yM) - c.radiusM;
+    const double slope = std::min(kMaxDescent, gradient(s, s.type->descentFpm, c.baseKt, h.topFt));
+    finalM = std::max(finalM, (ftToM(h.topFt - app.aimFt) - app.aimM * kGlide - slope * downM) /
+                                  (kGlide + slope));
+    // Where the glide path begins on the final, the final is long enough to have a point there.
+    const double interceptM = app.beforeM(h.topFt);
+    const bool level = interceptM < finalM;
+    if (level) finalM = std::max(finalM, interceptM + clearM);
+    // A point abeam midfield, level: the climb is over by then and the descent starts after it.
     const double fromM = route.c[static_cast<std::size_t>(route.n - 1)].xM;
-    const double downFt = h.topFt - std::min(h.topFt, app.glideFt(finalM));
-    // Where the descent begins on the downwind, so that it is level until there.
-    const double descentM =
-        1.1 * ftToM(downFt) /
-        std::min(kMaxDescent, gradient(s, s.type->descentFpm, c.speedKt, h.topFt));
-    const double downM = descentM - std::fabs(yM) - finalM;
-    if (downM > clearM - finalM && downM < fromM - clearM) route.add(downM, yM, c.speedKt);
+    const double midM = std::min(0.5 * endOf(s).endM, fromM - clearM);
+    if (midM > clearM - finalM) route.add(midM, yM, c.speedKt);
     route.add(-finalM, yM, c.baseKt);
     const int onFinal = route.n;
     route.add(-finalM, 0, c.baseKt);
-    const double interceptM = app.beforeM(h.topFt);
-    if (interceptM < finalM - clearM) route.add(-interceptM, 0, c.baseKt);
+    if (level) route.add(-interceptM, 0, c.baseKt);
     route.add(app.flareM, 0, speed(s, s.type->vrefKt));
     h.onGlide = onFinal;
     if (!finishRoute(s, route, h, out)) return false;
@@ -244,7 +257,7 @@ Here hereOf(const FlowSite& s, const TrafficPose& from) {
 }
 
 // Departure and break-off: aheadM from the start on headingRad (off the landing direction), a turn
-// by turnRad and on for onM, climbing to topFt.
+// by turnRad and on for onM (where it reaches endKt), climbing to topFt.
 bool leavingPath(const FlowSite& s, const Corner& start, double startFt, double headingRad,
                  double aheadM, double turnRad, double climbKt, double endKt, double onM,
                  double topFt, AirPath& out) {
@@ -289,12 +302,14 @@ bool finalPath(const FlowSite& s, double lenNm, int side, AirPath& out) {
     };
 
     Route route;
+    // At the turn onto the centerline: already slow where the legs after it are too short for that.
+    const double joinKt = speedAt(side ? joinM - nmToM(2.5) : joinM);
     if (side)
         route.add(-joinM - (lenM - joinM) * kHalfRoot2, side * (lenM - joinM) * kHalfRoot2,
                   speedAt(lenM));
-    route.add(-joinM, 0, speedAt(joinM));
+    route.add(-joinM, 0, joinKt);
     // The glide path's start and the speeds, farthest first, where the corner's arc leaves room.
-    double nextM = joinM - (side ? 0.5 * radiusAt(s, speedAt(joinM), levelFt) + 200 : 200);
+    double nextM = joinM - (side ? radiusAt(s, joinKt, levelFt) : 200);
     for (const double beforeM : {interceptM, firstM, secondM}) {
         if (beforeM > nextM) continue;
         route.add(-beforeM, 0, speedAt(beforeM));
@@ -304,7 +319,7 @@ bool finalPath(const FlowSite& s, double lenNm, int side, AirPath& out) {
     if (!finishRoute(s, route, {0, levelFt, 0, false}, out)) return false;
     if (side)
         out.baseM = out.finalM =
-            out.path.pointDistM(1) + 0.125 * kPi * radiusAt(s, speedAt(joinM), levelFt);
+            out.path.pointDistM(1) + 0.125 * kPi * radiusAt(s, joinKt, levelFt);
     return true;
 }
 
@@ -358,7 +373,8 @@ bool goAroundPath(const FlowSite& s, const TrafficPose& from, int side, AirPath&
     const double x1 = here.at.alongM + std::max(ftToM(upFt) / slope, 2 * c.radiusM);
     const double x2 = x1 + nmToM(kSideStepRunNm), asideM = side * nmToM(kSideStepNm);
     const double climbM = ftToM(std::max(0.0, c.topFt - 300 - from.altMslFt)) / slope;
-    const double turnM = std::max({endOf(s).endM, here.at.alongM + climbM, x2 + 2 * c.radiusM});
+    const double turnM =
+        std::max({endOf(s).endM, here.at.alongM + climbM, x2 + kFinalRadii * c.radiusM});
     // Wide enough for a crosswind leg from the side stepped to.
     const double yM = c.side * std::max(c.widthM, nmToM(kSideStepNm) + kFinalRadii * c.radiusM);
     Route route;
@@ -377,7 +393,7 @@ bool breakOffPath(const FlowSite& s, const TrafficPose& from, int side, AirPath&
     const double iasKt = iasOf(s, from);
     const double onKt = std::max(iasKt, speed(s, jet ? kFastJetKt : kFastKt));
     return leavingPath(s, {here.at.alongM, here.at.rightM, iasKt}, from.altMslFt, here.offRad,
-                       std::max(2.1 * radiusAt(s, onKt, topFt), nmToM(0.3)), side * kPi / 2, onKt,
+                       std::max(2.1 * radiusAt(s, iasKt, topFt), nmToM(0.3)), side * kPi / 2, iasKt,
                        onKt, nmToM(kAwayNm), topFt, out);
 }
 
@@ -537,7 +553,7 @@ int apronSide(const FieldRunways& runways, int runway) {
     for (const Apron& apron : a.aprons)
         for (const LatLon& p : apron.points)
             sumM += runways.position(runway, p.latDeg, p.lonDeg).rightM;
-    return sumM < 0 ? -1 : 1;
+    return sumM < -1 ? -1 : 1;  // on the centerline: right
 }
 
 double stopOffsetM(const FieldRunways& runways, int runway) {
