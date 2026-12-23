@@ -39,7 +39,7 @@ constexpr double kDecisionFt = 300, kBreakOffFt = 500, kLandsFt = 100, kWatchFt 
 constexpr double kNoLastsS = 2, kSlowFromNm = 4, kLongestFinalNm = 8;
 constexpr double kOffNm = 2, kOffM = 100, kOffFt = 100;  // given way: go around
 constexpr double kOffNearNm = 0.5, kOffNearM = 5, kOffNearFt = 30;
-constexpr double kPlayerStaysS = 60;
+constexpr double kPlayerStaysS = 60, kPlayerEntersS = 30;
 constexpr float kRejectVr = 0.6f;
 // Leftovers.
 constexpr double kUnseenNm = 1.5, kSeenS = 180, kHoldS = 480;
@@ -169,12 +169,16 @@ struct AirportFlow::Impl {
 
     // ---- the player -----------------------------------------------------------------------------
 
-    bool playerOnPavement(const Field& f, int runway) const {
+    // On the pavement of this runway or one that conflicts with it, now or aheadS from now.
+    bool playerOnPavement(const Field& f, int runway, double aheadS = 0) const {
         if (!player().onGround) return false;
+        double latDeg = player().latDeg, lonDeg = player().lonDeg;
+        destinationPoint(latDeg, lonDeg, player().trackTrueRad, ktToMps(player().gsKt) * aheadS,
+                         latDeg, lonDeg);
         for (int i = 0; i < f.runways.count(); ++i) {
             if (!f.runways.conflict(runway, i)) continue;
             const RunwayEnd& r = f.runways[i];
-            const RunwayPos p = f.runways.position(i, player().latDeg, player().lonDeg);
+            const RunwayPos p = f.runways.position(i, latDeg, lonDeg);
             if (p.alongM > r.startM - 10 && p.alongM < r.endM + 10 &&
                 std::fabs(p.rightM) < r.halfWidthM + 10)
                 return true;
@@ -789,7 +793,10 @@ struct AirportFlow::Impl {
         const SurfaceMove lu = lineUpMove(s, p.fromM, p.side, p.turnRound);
         const SurfaceMove::At on = lu.at(lu.durationS);
         SurfaceMove roll;
-        if (planned || !takeoffMove(s, on.xM, on.vMps, roll)) return;
+        // Not while the player is taxiing onto it.
+        if (planned || (player().gsKt > 2 && playerOnPavement(f, p.runway, kPlayerEntersS)) ||
+            !takeoffMove(s, on.xM, on.vMps, roll))
+            return;
         const std::uint32_t key = p.bookId ? p.bookId : freeKey(p);
         BookEntry e = entry(p.runway, p.typeIndex, key, RunwayRole::OnRunway);
         const double rollS = lu.durationS + takeoffS(p, roll);

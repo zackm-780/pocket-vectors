@@ -26,6 +26,82 @@ VectorNavDb oneAirport(AirportType type = AirportType::Large, float lengthFt = 1
     return db;
 }
 
+// A player flown along points in the frame of runway 9, at the speed given for each leg.
+struct Way {
+    double alongM, rightM, aglFt, kt;
+    double waitS = 0;  // standing here first
+};
+
+struct Script {
+    std::vector<Way> ways;
+    std::size_t next = 1;
+    double legM = 0, waitedS = 0;
+    bool done() const { return next >= ways.size(); }
+
+    void step(const FieldRunways& runways, PlayerView& v) {
+        const Way a = ways[std::min(next, ways.size() - 1) - (done() ? 0 : 1)];
+        Way at = a;
+        double trackDeg = radToDeg(v.trackTrueRad), gsKt = 0, vsFpm = 0;
+        if (!done()) {
+            const Way& b = ways[next];
+            const double lenM = std::hypot(b.alongM - a.alongM, b.rightM - a.rightM);
+            if (waitedS < a.waitS) {
+                waitedS += kTrafficTickS;
+            } else {
+                const double f = lenM > 0 ? legM / lenM : 1;
+                gsKt = std::max(3.0, a.kt + (b.kt - a.kt) * f);
+                legM += ktToMps(gsKt) * kTrafficTickS;
+                vsFpm = lenM > 0 ? (b.aglFt - a.aglFt) * ktToMps(gsKt) / lenM * 60 : 0;
+            }
+            const double f = lenM > 0 ? std::min(legM / lenM, 1.0) : 1;
+            at = {a.alongM + f * (b.alongM - a.alongM), a.rightM + f * (b.rightM - a.rightM),
+                  a.aglFt + f * (b.aglFt - a.aglFt), 0};
+            if (lenM > 0)
+                trackDeg = 90 + radToDeg(std::atan2(b.rightM - a.rightM, b.alongM - a.alongM));
+            if (legM >= lenM && waitedS >= a.waitS) {
+                ++next;
+                legM = waitedS = 0;
+            }
+        }
+        const LatLon p = runways.at(0, at.alongM, at.rightM);
+        v.latDeg = p.latDeg;
+        v.lonDeg = p.lonDeg;
+        v.altMslFt = at.aglFt;
+        v.altAglFt = static_cast<float>(at.aglFt);
+        v.gsKt = static_cast<float>(gsKt);
+        v.vsFpm = static_cast<float>(vsFpm);
+        v.trackTrueRad = v.headingTrueRad = static_cast<float>(wrap2Pi(degToRad(trackDeg)));
+        v.onGround = at.aglFt < 1;
+        v.wingspanM = 11;
+    }
+};
+
+constexpr double kAimM = 300, kTan3 = 0.0524077793;
+
+double glideFt(double beforeM) {
+    return mToFt((beforeM + kAimM) * kTan3);
+}
+
+// A stable 3 degree approach from fromNm, a landing, and off the runway to the right.
+std::vector<Way> straightIn(double fromNm, double kt, double stopS = 0, int dir = 1) {
+    const auto x = [&](double m) { return dir > 0 ? m : 3048 - m; };
+    const double fromM = nmToM(fromNm);
+    return {{x(-fromM), 0, glideFt(fromM), kt}, {x(kAimM), 0, 0, kt - 10}, {x(900), 0, 0, 20},
+            {x(950), 0, 0, 10, stopS},          {x(1000), 120, 0, 10},     {x(1000), 121, 0, 0}};
+}
+// From beside the runway: onto it, off and straight out.
+std::vector<Way> takeoff(double waitS, double onRunwayS = 0) {
+    return {{20, 70, 0, 8, waitS}, {60, 0, 0, 8},        {70, 0, 0, 5, onRunwayS},
+            {900, 0, 0, 65},       {2500, 0, 300, 80},   {8000, 0, 1500, 100},
+            {25000, 0, 3500, 110}, {25001, 0, 3500, 110}};
+}
+// Round the pattern once and a landing: downwind 1.2 km left, base 3 NM out at most.
+std::vector<Way> pattern(double finalM) {
+    return {{500, -1800, 1000, 85}, {-finalM, -1800, 900, 75}, {-finalM, 0, glideFt(finalM), 70},
+            {kAimM, 0, 0, 60},      {900, 0, 0, 20},           {950, 0, 0, 10},
+            {1000, 120, 0, 10},     {1000, 121, 0, 0}};
+}
+
 struct World {
     VectorNavDb db;
     FlatTerrain terrain;
@@ -35,6 +111,11 @@ struct World {
     Player player;
     FlowConditions conditions;
     double t = 0;
+    Script script;
+    bool checkPlayer = false;  // the player is scripted: keep clear of it
+    std::vector<PlayerView> past;
+    double stableS = 0, lastAlongM = 0, thereS = 0;
+    int crossings = 0;
 
     // What went wrong, the first of each, and how often it was looked for.
     std::string broken;
@@ -69,7 +150,10 @@ struct World {
     }
     void tick() {
         t += kTrafficTickS;
-        player.step();
+        if (script.ways.empty())
+            player.step();
+        else
+            script.step(runways, player.view);
         flow.tick(system, inputs());
         system.tick(player.view, t);
         look();
@@ -101,7 +185,9 @@ struct World {
                 fail("landing off the centerline", a.id);
             for (int j = 0; j < kMaxTraffic; ++j) {
                 const TrafficAircraft& o = system.aircraft()[static_cast<size_t>(j)];
-                if (j == i || !o.active() || o.cur.onGround || a.cur.onGround) continue;
+                // Of the flow's own; keeping clear of the enroute traffic is A3's.
+                if (j == i || flow.aircraft(j).id == 0 || o.cur.onGround || a.cur.onGround)
+                    continue;
                 if (std::fabs(a.cur.altMslFt - o.cur.altMslFt) < 500 &&
                     nmBetween(a.cur.latDeg, a.cur.lonDeg, o.cur.latDeg, o.cur.lonDeg) < 0.5)
                     fail("two too close in the air", a.id);
@@ -114,6 +200,58 @@ struct World {
             if (t - m.first > 600) fail("stuck", a.id);
         }
         if (onIt > 1) fail("two on the runway");
+        if (checkPlayer) lookAtPlayer();
+    }
+    // In the way: airborne, or on the pavement. One who waits beside the runway is clear of it.
+    bool inTheWay(double lat, double lon, double altFt) const {
+        const RunwayPos p = runways.position(0, lat, lon);
+        return altFt > 1 || (std::fabs(p.rightM) < runways[0].halfWidthM + 10 && p.alongM > -10 &&
+                             p.alongM < runways[0].endM + 10);
+    }
+    // Never within 0.25 NM and 300 ft of where the player was going 20 s ago; and the runway empty
+    // when the player crosses the threshold after a minute on a stable approach.
+    void lookAtPlayer() {
+        const PlayerView& v = player.view;
+        past.push_back(v);
+        const PlayerView& then = past[past.size() > 200 ? past.size() - 201 : 0];
+        LatLon going{then.latDeg, then.lonDeg};
+        const double agoS = past.size() > 200 ? 20 : 0;
+        destinationPoint(then.latDeg, then.lonDeg, then.trackTrueRad, ktToMps(then.gsKt) * agoS,
+                         going.latDeg, going.lonDeg);
+        const double goingFt = then.altMslFt + then.vsFpm / 60 * agoS;
+        const RunwayPos me = runways.position(0, v.latDeg, v.lonDeg);
+        // Not counted for 20 s after the player pulls onto the runway in front of the traffic.
+        const bool there = inTheWay(v.latDeg, v.lonDeg, v.altMslFt) &&
+                           inTheWay(going.latDeg, going.lonDeg, goingFt);
+        thereS = there ? thereS + kTrafficTickS : 0;
+        const bool stable = !v.onGround && std::fabs(me.rightM) < -me.alongM * 0.05 + 20 &&
+                            std::fabs(v.altMslFt - glideFt(-me.alongM)) < 200 && me.alongM < 0 &&
+                            std::fabs(wrapPi(v.trackTrueRad - degToRad(90))) < 0.1;
+        if (stable) stableS += kTrafficTickS;
+        const bool crossed = lastAlongM < 0 && me.alongM >= 0 && std::fabs(me.rightM) < 30;
+        if (crossed && stableS > 60) ++crossings;
+        for (int i = 0; i < kMaxTraffic; ++i) {
+            const TrafficAircraft& a = system.aircraft()[static_cast<size_t>(i)];
+            if (flow.aircraft(i).id == 0) continue;
+            const RunwayPos p = runways.position(0, a.cur.latDeg, a.cur.lonDeg);
+            const bool onRunway = a.cur.onGround && std::fabs(p.rightM) < runways[0].halfWidthM &&
+                                  p.alongM > -5 && p.alongM < runways[0].endM;
+            if (crossed && stableS > 60 && onRunway)
+                fail("on the runway as the player crosses the threshold", a.id);
+            if (a.cur.onGround && !onRunway) continue;
+            const auto close = [&](double lat, double lon, double ft) {
+                return nmBetween(a.cur.latDeg, a.cur.lonDeg, lat, lon) < 0.25 &&
+                       std::fabs(a.cur.altMslFt - ft) < 300;
+            };
+            const bool pulledOut = v.onGround && thereS < 20;
+            if (there && !pulledOut && close(v.latDeg, v.lonDeg, v.altMslFt) &&
+                close(going.latDeg, going.lonDeg, goingFt))
+                fail(std::string("too close to the player, ") +
+                         flowPhaseName(flow.aircraft(i).phase),
+                     a.id);
+        }
+        if (me.alongM > 0) stableS = 0;
+        lastAlongM = me.alongM;
     }
     int count(FlowPhase phase) const {
         int n = 0;
@@ -304,4 +442,131 @@ TEST_CASE("airport flow: nothing is allocated once it flies") {
         w.system.tick(w.player.view, w.t);
     }
     CHECK(fsim::test::allocationCount() == before);
+}
+
+// ---- with the player in the way -----------------------------------------------------------------
+
+TEST_CASE("airport flow: with the player parked on the runway, no string of go-arounds") {
+    for (std::uint32_t seed = 1; seed <= 4; ++seed) {
+        World w;
+        w.start(seed);
+        w.run(100 + 60 * seed);
+        w.onGround(1500, 0);
+        w.run(20);
+        const unsigned landed = w.flow.totals().landings;
+        const unsigned before = w.flow.totals().goAroundCount();
+        w.run(580);
+        CAPTURE(seed);
+        CHECK_MESSAGE(w.broken.empty(), w.broken);
+        CHECK(w.flow.totals().goAroundCount() - before <= 2);
+        CHECK(w.flow.totals().landings == landed);
+        CHECK(w.count(FlowPhase::LiningUp) == 0);
+        CHECK(w.count(FlowPhase::Rolling) == 0);
+        MESSAGE("seed ", seed, ": ", w.flow.totals().goAroundCount(), " go-arounds, ",
+                w.flow.totals().brokenOff, " broken off");
+    }
+}
+
+TEST_CASE("airport flow: the player always has room") {
+    TrafficRng rng(5);
+    int runs = 0, crossings = 0;
+    unsigned goArounds = 0, brokenOff = 0, rejected = 0, landings = 0;
+    for (std::uint32_t seed = 1; seed <= 48; ++seed) {
+        const bool small = seed % 3 == 0;
+        World w(small ? oneAirport(AirportType::Medium, 10000, true, "24") : oneAirport());
+        const int kind = static_cast<int>(seed % 6);
+        const double delayS = rng.uniform(60, 500);
+        std::vector<Way> ways;
+        switch (kind) {
+        case 0: ways = straightIn(rng.uniform(4, 9), rng.uniform(70, 110)); break;
+        case 1: ways = straightIn(rng.uniform(4, 8), 90, rng.uniform(30, 200)); break;
+        case 2: ways = takeoff(rng.uniform(0, 100), rng.uniform(0, 30)); break;
+        case 3: ways = takeoff(0); break;  // straight on, without waiting
+        case 4: ways = pattern(rng.uniform(1200, 4000)); break;
+        default: ways = straightIn(rng.uniform(5, 8), 90, 0, -1); break;  // the wrong way
+        }
+        // Waiting out of the way at first: far off, on the ground.
+        w.away(10);
+        w.start(seed);
+        w.run(delayS);
+        w.script = {ways};
+        w.checkPlayer = true;
+        w.script.step(w.runways, w.player.view);
+        w.run(kind == 1 ? 600 : 420);
+        CAPTURE(seed);
+        CAPTURE(kind);
+        CHECK_MESSAGE(w.broken.empty(), w.broken);
+        ++runs;
+        crossings += w.crossings;
+        goArounds += w.flow.totals().goAroundCount();
+        brokenOff += w.flow.totals().brokenOff;
+        rejected += w.flow.totals().rejected;
+        landings += w.flow.totals().landings;
+    }
+    MESSAGE(runs, " runs, ", crossings, " stable crossings, ", landings, " landings, ", goArounds,
+            " go-arounds, ", brokenOff, " broken off, ", rejected, " rejected");
+    CHECK(crossings >= 12);
+}
+
+TEST_CASE("airport flow: a player holding short gets a gap") {
+    for (std::uint32_t seed = 1; seed <= 4; ++seed) {
+        World w;
+        w.onGround(20, 60);
+        w.player.view.trackTrueRad = static_cast<float>(degToRad(230));  // back to the field
+        w.start(seed);
+        double freeS = 0, sinceGapS = 0, longestWaitS = 0;
+        for (int i = 0; i < 12000; ++i) {
+            w.tick();
+            bool used = false;
+            for (int slot = 0; slot < kMaxTraffic; ++slot) {
+                const TrafficAircraft& a = w.system.aircraft()[static_cast<size_t>(slot)];
+                if (w.flow.aircraft(slot).id == 0) continue;
+                const RunwayPos p = w.runways.position(0, a.cur.latDeg, a.cur.lonDeg);
+                const bool on = a.cur.onGround && std::fabs(p.rightM) < 30 && p.alongM > -5;
+                const bool low = !a.cur.onGround && a.cur.altMslFt < 300 && p.alongM < 0 &&
+                                 p.alongM > -nmToM(1) && std::fabs(p.rightM) < 100;
+                used = used || on || low;
+            }
+            freeS = used ? 0 : freeS + kTrafficTickS;
+            sinceGapS = freeS >= 90 ? 0 : sinceGapS + kTrafficTickS;
+            longestWaitS = std::max(longestWaitS, sinceGapS);
+        }
+        CAPTURE(seed);
+        CHECK_MESSAGE(w.broken.empty(), w.broken);
+        CHECK(longestWaitS < 360);
+        CHECK(w.flow.totals().landings >= 3);  // about one between two gaps
+        MESSAGE("seed ", seed, ": ", w.flow.totals().landings, " landings, ",
+                w.flow.totals().takeoffs, " takeoffs, longest wait for a gap ", longestWaitS, " s");
+    }
+}
+
+TEST_CASE("airport flow: a takeoff is rejected when the player pulls onto the runway") {
+    int seen = 0;
+    for (std::uint32_t seed = 1; seed <= 4; ++seed) {
+        World w;
+        w.start(seed);
+        std::uint32_t rolling = 0;
+        for (int i = 0; i < 9000 && !rolling; ++i) {
+            w.tick();
+            for (int slot = 0; slot < kMaxTraffic; ++slot) {
+                const TrafficAircraft& a = w.system.aircraft()[static_cast<size_t>(slot)];
+                if (w.flow.aircraft(slot).phase == FlowPhase::Rolling && a.cur.gsKt < 30 &&
+                    a.cur.gsKt > 5 &&
+                    w.runways.position(0, a.cur.latDeg, a.cur.lonDeg).alongM < 300)
+                    rolling = w.flow.aircraft(slot).id;
+            }
+        }
+        if (!rolling) continue;
+        const unsigned before = w.flow.totals().rejected;
+        w.onGround(2500, 0);
+        w.run(10);
+        CAPTURE(seed);
+        CHECK(w.flow.totals().rejected == before + 1);
+        w.run(200);
+        const FlowAircraft* a = w.flow.find(rolling);
+        CHECK((!a || a->phase == FlowPhase::Stopped || a->phase == FlowPhase::Vacating));
+        CHECK_MESSAGE(w.broken.empty(), w.broken);
+        ++seen;
+    }
+    CHECK(seen >= 2);
 }
