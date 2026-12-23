@@ -127,6 +127,12 @@ Full screen, toggled with Select (or M). Opaque background. Pauses nothing.
 - Optional terrain shading from coarse terrain tiles (colors by height relative to the aircraft).
 - Info panel: next waypoints with DTK, distance, ETE, and altitude constraint. Direct-to with A on
   a selected waypoint.
+- Traffic (A2, TRAFFIC.md section 9): the 8 nearest aircraft within 10 NM as small white diamonds,
+  with the height difference in hundreds of feet, above the diamond when the traffic is level or
+  higher (`+05`, `00`) and below it when lower (`-12`). An arrow beside the diamond when it climbs or
+  descends faster than 300 fpm. A height that would cover another label or diamond is left out. The
+  mini nav shows only the diamond and the height, and also leaves out heights that would overlap
+  (another diamond or height, or the own aircraft symbol).
 
 ## 7a. External chase view (V1)
 L2 + L3 switches to a camera behind and above the aircraft (`external_view` in `settings.ini`,

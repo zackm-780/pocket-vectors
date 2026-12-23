@@ -160,13 +160,14 @@ X3's tuning and for the budgets in PLAN section 3.
   opens or a flight starts are left out (shader compiles, first tile uploads).
 
 **Passes.** `update` = input, menus, flight model, GPWS, audio and tile requests. `terrain` = clear,
-sky and terrain. Then `airports`, `clouds`, `model` (chase view), `overlay` (W6), `hud` (HUD, map
-page and menus), and `swap`. A pass's time is when the CPU issued its GL calls. With vsync, `swap`
-holds the GPU work still queued and the wait for the next refresh. So `cpu` above about 16 ms
-means the CPU limits the frame rate, and a low `cpu` at 30 fps means the GPU or vsync does.
-`perf_gpu_sync = true` in `conf/settings.ini` (file only, read at start) calls `glFinish` after each
-pass, so each pass also holds its GPU time. On the Mali this splits the frame into several
-render passes, so the total grows: compare the passes with each other, not with an unsynced run.
+sky and terrain. Then `airports`, `clouds`, `model` (the chase aircraft and, from A2, the traffic's
+models, dots and lights), `overlay` (W6), `hud` (HUD, map page and menus), and `swap`. A pass's time
+is when the CPU issued its GL calls. With vsync, `swap` holds the GPU work still queued and the wait
+for the next refresh. So `cpu` above about 16 ms means the CPU limits the frame rate, and a low `cpu`
+at 30 fps means the GPU or vsync does. `perf_gpu_sync = true` in `conf/settings.ini` (file only, read
+at start) calls `glFinish` after each pass, so each pass also holds its GPU time. On the Mali this
+splits the frame into several render passes, so the total grows: compare the passes with each other,
+not with an unsynced run.
 
 **Device results.** The first run (1.2, 2026-11-05) is the field note in section 3: MED holds
 30 fps in the cockpit (GPU-bound, HUD 8 ms of CPU), LOW 60, HIGH 30. The second (1.2.1,
@@ -194,6 +195,24 @@ fps (1.2.0: 30), the chase orbit (1.2.0: dips to 20), and the `gpu` clock inside
    on-screen FPS at each step too, in case the log is cut short.
 
 A second run with `perf_gpu_sync = true` shows which pass costs the GPU the most.
+
+**The traffic run (A2).** About 7 minutes. The result decides whether the limits in TRAFFIC.md
+section 4 need tuning before card A5: they do if traffic costs more than 2 ms a frame.
+1. On the card, copy `flightsim/assets/scenarios/traffic_stress_xtst.ini` over
+   `flightsim/conf/last_flight.ini`. Delete `flightsim/conf/resume.ini` if it is there, or the main
+   menu offers that flight instead.
+2. Settings: SHOW FPS ON, GRAPHICS QUALITY MED, TURBULENCE 0.0. Main menu: FLY LAST FLIGHT AGAIN.
+   A 737 flies itself at 5,000 ft over XTST with 12 aircraft in formation: 4 models and 8 dots. Leave
+   the stick and throttle alone.
+3. Within the first 5 minutes of flight time, 60 s each: (a) cockpit view; (b) Pause → Settings:
+   CLOUDS OVC, CLOUD BASE 4,000 FT (6,000 ft MSL, above all of them); (c) CLOUDS AUTO, then L2 + L3
+   and orbit the chase camera with L2 + right stick, then L2 + L3 back.
+4. When the flight time passes 5 minutes the 12 aircraft are gone. Pause → Settings: GRAPHICS QUALITY
+   LOW, then MED again: this writes the session table of the first half and starts a new one. Repeat
+   (a) to (c).
+5. Quit from the pause menu and send `flightsim_launch_log.txt`. Compare the frame times of each pair
+   (with and without traffic). Note any `traffic: N models at most` line: the automatic step-down was
+   at work.
 
 **Desktop reference (not device numbers).** Mesa llvmpipe (software GL, 4 threads on a 2.1 GHz
 Xeon) at 640 × 480 with MSAA 4, 2026-11-05. Terrain is a KPDX–Mt Hood pack (bbox
