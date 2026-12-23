@@ -1571,7 +1571,8 @@ struct AirportFlow::Impl {
         const bool air = p.phase == FlowPhase::Approach || p.phase == FlowPhase::Outbound;
         const double mps = ktToMps(p.pose.gsKt);
         const double toM = std::min(p.path.path.lengthM(), p.distM + mps * kAheadS);
-        if (!air || toM - p.distM < mps * kAheadS / 3) return sys->drive(p.id, p.pose, air);
+        if (!air || mps < 1 || toM - p.distM < mps * kAheadS / 3)
+            return sys->drive(p.id, p.pose, air);
         const TrafficPose ahead = p.path.path.sample(toM);
         sys->drive(p.id, p.pose, true, &ahead, (toM - p.distM) / mps);
     }
