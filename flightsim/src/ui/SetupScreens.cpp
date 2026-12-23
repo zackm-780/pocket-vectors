@@ -75,7 +75,9 @@ private:
 
 class MainScreen : public Screen {
 public:
-    explicit MainScreen(MenuSystem& m) : nav_(6, 6) {
+    explicit MainScreen(MenuSystem& m) {
+        // U1: the flight behind the main menu is left; its quick flight view goes with it.
+        if (m.env().settings) m.settings().setFlightView(false);
         // U5: back into the flight where it was left, else the last flight from its start.
         if (m.env().loadResume && m.env().loadResume(last_) && last_.resume) {
             haveLast_ = true;
@@ -86,26 +88,28 @@ public:
             haveLast_ = m.lastFlightAvailable() && loadScenario(m.env().lastFlightPath, last_, err);
             if (haveLast_) summary_ = lastFlightSummary(last_);
         }
-        if (!haveLast_) nav_.setDisabled({1, 0, 0, 0, 0, 0});
+        // U1: built once, when the menu opens (the approach list reads the procedure files).
+        quick_ = m.quickFlightScenario();
+        quickSummary_ = lastFlightSummary(quick_) + (quick_.approachId.empty() ? "" : "  ILS");
+        if (haveLast_) items_.push_back(Item::Last);
+        for (const Item i :
+             {Item::Quick, Item::New, Item::Log, Item::Settings, Item::Help, Item::Quit})
+            items_.push_back(i);
+        nav_ = ListNav(static_cast<int>(items_.size()), static_cast<int>(items_.size()));
     }
     ScreenId id() const override { return ScreenId::Main; }
 
     void update(const MenuInput& in, MenuSystem& m) override {
         nav_.handle(in);
         if (!in.accept) return;
-        switch (nav_.selected()) {
-        case 0: {
-            MenuResult res;
-            res.action = MenuAction::StartFlight;
-            res.scenario = last_;
-            m.post(std::move(res));
-            break;
-        }
-        case 1: m.push(makeSetupScreen()); break;
-        case 2: m.push(makeFlightLogScreen(m)); break;  // U2
-        case 3: m.push(makeSettingsScreen()); break;
-        case 4: m.push(makeHelpScreen(m, "")); break;
-        case 5:
+        switch (selected()) {
+        case Item::Last: start(m, last_); break;
+        case Item::Quick: start(m, quick_); break;  // U1
+        case Item::New: m.push(makeSetupScreen()); break;
+        case Item::Log: m.push(makeFlightLogScreen(m)); break;  // U2
+        case Item::Settings: m.push(makeSettingsScreen()); break;
+        case Item::Help: m.push(makeHelpScreen(m, "")); break;
+        case Item::Quit:
             m.confirm("QUIT THE GAME?", [](MenuSystem& mm) {
                 MenuResult res;
                 res.action = MenuAction::Quit;
@@ -120,27 +124,46 @@ public:
         r.text(cx, 118, "POCKET VECTORS", TextSize::L, t.accent, HAlign::Center);
         r.text(cx, 140, "RETRO FLIGHT SIM WITH MODERN DATA", TextSize::S, t.dim, HAlign::Center);
         r.line(cx - 150, 152, cx + 150, 152, t.accent.withAlpha(0.6f));
-        std::vector<ListRow> rows(6);
-        rows[0].label = label_;
-        rows[1].label = "NEW FLIGHT";
-        rows[2].label = "FLIGHT LOG";
-        rows[3].label = "SETTINGS";
-        rows[4].label = "HELP";
-        rows[5].label = "QUIT";
-        rows[0].enabled = haveLast_;
+        std::vector<ListRow> rows;
+        for (const Item i : items_) rows.push_back({label(i), ""});
         const float top = 172, rowH = 30;
         drawList(r, t, cx - 190, top, 380, rowH, nav_, rows);
         // Below the list, wherever it ends (1.3: the plan screens' text sat on their rows).
-        if (haveLast_ && nav_.selected() == 0)
-            r.text(cx, top + rows.size() * rowH + 24, summary_.c_str(), TextSize::S, t.dim,
+        const std::string* under = selected() == Item::Last    ? &summary_
+                                   : selected() == Item::Quick ? &quickSummary_
+                                                               : nullptr;
+        if (under)
+            r.text(cx, top + rows.size() * rowH + 24, under->c_str(), TextSize::S, t.dim,
                    HAlign::Center);
         r.text(cx, 462, "A SELECT    SELECT+START QUIT", TextSize::S, t.text, HAlign::Center);
     }
 
 private:
+    enum class Item { Last, Quick, New, Log, Settings, Help, Quit };
+    Item selected() const { return items_[static_cast<size_t>(nav_.selected())]; }
+    std::string label(Item i) const {
+        switch (i) {
+        case Item::Last: return label_;
+        case Item::Quick: return "QUICK FLIGHT";
+        case Item::New: return "NEW FLIGHT";
+        case Item::Log: return "FLIGHT LOG";
+        case Item::Settings: return "SETTINGS";
+        case Item::Help: return "HELP";
+        case Item::Quit: return "QUIT";
+        }
+        return "";
+    }
+    static void start(MenuSystem& m, const Scenario& scenario) {
+        MenuResult res;
+        res.action = MenuAction::StartFlight;
+        res.scenario = scenario;
+        m.post(std::move(res));
+    }
+
     ListNav nav_;
-    Scenario last_;  // what the first row starts
-    std::string label_ = "FLY LAST FLIGHT AGAIN", summary_;
+    std::vector<Item> items_;
+    Scenario last_, quick_;  // what the first row and QUICK FLIGHT start
+    std::string label_ = "FLY LAST FLIGHT AGAIN", summary_, quickSummary_;
     bool haveLast_ = false;
 };
 

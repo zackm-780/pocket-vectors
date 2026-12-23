@@ -11,6 +11,8 @@ namespace fsim {
 struct Message {
     char text[32] = {0};
     double timeS = 0;  // MessageQueue::nowS() when posted
+    double lifeS = 0;  // U1: 0 = the HUD's usual life
+    int tag = 0;       // U1: 0 = none; see MessageQueue::drop
 };
 
 class MessageQueue {
@@ -22,6 +24,20 @@ public:
     double nowS() const { return nowS_; }
 
     void post(const char* text) { postf("%s", text); }
+    // U1: a message that stays lifeS seconds and can be taken back by its tag.
+    void postFor(const char* text, double lifeS, int tag) {
+        post(text);
+        Message& m = ring_[(head_ + size_ - 1) % kCapacity];
+        m.lifeS = lifeS;
+        m.tag = tag;
+    }
+    // U1: hides the messages with this tag (the HUD sees them as old; the text stays).
+    void drop(int tag) {
+        for (int i = 0; tag != 0 && i < size_; ++i) {
+            Message& m = ring_[(head_ + i) % kCapacity];
+            if (m.tag == tag) m.timeS = -1e9;
+        }
+    }
 
 #if defined(__GNUC__) || defined(__clang__)
     __attribute__((format(printf, 2, 3)))
@@ -39,6 +55,8 @@ public:
         std::vsnprintf(m.text, sizeof m.text, fmt, ap);
         va_end(ap);
         m.timeS = nowS_;
+        m.lifeS = 0;  // U1: ring slots are reused
+        m.tag = 0;
         ++postedCount_;
     }
 

@@ -64,7 +64,20 @@ struct Settings {
     int audioBufferSamples = 0;
     // X3: glFinish after each render pass so the frame timing holds GPU time (read at start).
     bool perfGpuSync = false;
+    // U1: the debrief after a landing or a crash; off leaves only the message.
+    bool landingDebrief = true;
     std::string lastAircraft;
+
+    // U1: QUICK FLIGHT's view, for the present flight only: never read from or written to a file.
+    bool routeThisFlight = false, miniNavThisFlight = false;
+    // A flight starts: QUICK FLIGHT turns the route overlay and the mini nav on for it.
+    void setFlightView(bool quickFlight) { routeThisFlight = miniNavThisFlight = quickFlight; }
+    // U1: the mini nav as shown; setMiniNav is the pilot's choice and ends the flight's own.
+    bool miniNavOn() const { return hudMiniNav || miniNavThisFlight; }
+    void setMiniNav(bool on) {
+        hudMiniNav = on;
+        miniNavThisFlight = false;
+    }
 
     // Parses settings text onto *this (keys that are absent or invalid keep their current value;
     // invalid values are logged). Returns the number of rejected values.
@@ -82,6 +95,7 @@ struct Settings {
     // The input hooks (stick sensitivity/expo, throttle mode).
     StickTuning stickTuning() const;
     // H10: the four overlay settings as toggles (route / vpath not yet resolved), and back.
+    // U1: as shown, so the route is on during a quick flight; setting them ends that.
     world::OverlayToggles overlayToggles() const;
     void setOverlayToggles(const world::OverlayToggles& t);
     // Text form of the whole settings block, "key = value" lines in file order.

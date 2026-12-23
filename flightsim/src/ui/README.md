@@ -15,13 +15,19 @@ the logic: `ListNav`, `OnScreenKeyboard`, `FlightSetup` and the screens are unit
 | `FlightConditions.*` | the CONDITIONS choices (time of day, weather, wind) to `Scenario` fields and back (`[conditions]`), SURPRISE ME, and the clock that moves the sun (U3) |
 | `MenuSystem.*` | screen stack, deferred navigation, canned screens (`--menu`), start / restart / quit results |
 | `SetupScreens.cpp`, `PlanScreens.cpp`, `FlightScreens.cpp` | main menu, new flight hub, aircraft, airport search, runway, start type, plan, plan files, approach; settings, pause menu, in-flight flight plan |
+| `DebriefScreen.cpp` | the debrief after a landing or a crash (U1) |
 | `UiPainter.*` | theme (accent follows the HUD color setting), lists, keyboard, dialogs |
 
 ## Flow
 * No `--scenario` and no `--resume` on an interactive run (the device launch): main menu with
   `RESUME: C172P, 42 NM TO KOTH` when there is a flight to go on with (U5, `MenuEnv::loadResume`),
-  else Fly last flight again (when `<conf>/last_flight.ini` exists), New flight, Settings, Help, Quit. `--scenario`
+  else Fly last flight again (when `<conf>/last_flight.ini` exists), then Quick flight, New flight,
+  Flight log, Settings, Help, Quit. Without either, Quick flight is the first row. Quick flight (U1,
+  `MenuSystem::quickFlightScenario`) is the c172p on a 6 NM ILS final to KPDX 28L, or XTST 27. `--scenario`
   runs go straight into the flight; headless runs never see a menu.
+* Debrief (U1, `MenuSystem::openDebrief`, over the flight): the score's five parts with a hint, or
+  the crash reason, the flight time and the best score at this runway; Fly it again, Continue (not
+  after a crash), New flight, Quit to menu.
 * New flight hub: aircraft, airport (keyboard search, empty text shows the nearest airports),
   runway (both ends), start (runway, 2 / 6 / 10 NM final, in the air at an altitude), flight plan
   (`.fms` file, or a quick direct plan from the start airport to a destination runway), approach

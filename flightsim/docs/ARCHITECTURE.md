@@ -124,7 +124,8 @@ below show names, units and semantics. WP-00 also added `core/SimTime.h` (`kSimH
 `AircraftProfile::eyeOffsetBodyM[3]` + `hasEyeOffset`, and `FlatTerrain` / `SyntheticNavDb`
 (with `findRunway()`). Later additive changes: P2 added `Axis::BugRate`, `Action::Quit`,
 `ActionState::repeatCount[]` (auto-repeats fired in the current hold, for accelerated bug steps)
-and `core/MessageQueue.h` (fixed ring of short HUD feedback messages, ticked once per frame). N2
+and `core/MessageQueue.h` (fixed ring of short HUD feedback messages, ticked once per frame; U1
+added `Message::lifeS` / `tag`, `postFor()` and `drop()` for a longer message that can be removed). N2
 documented `Ils::locWidthDeg` as the total course width and `freqMhz = 0` as untuned. The
 maintainer added `Approach` / `ApproachTransition` to `NavTypes.h` (the one approach type that N4's
 real CIFP procedures and N5's synthesized approaches both produce) and
@@ -524,6 +525,10 @@ struct ActionState {
   file it cannot use (another `version`, cut off, an airport or terrain that is not there) falls
   back to `last_flight.ini`. `app/FlightSession` decides when, and keeps one flight log row per
   flight however often it is resumed.
+- **Landing score (U1):** `app/LandingScore` (pure; the numbers are in one table) scores each
+  landing. `app/FlightSession` feeds it in every run; only interactive runs write files. The flight
+  log has six columns after `outcome`: `score,grade,td_dist_ft,td_offset_m,td_ias_kt,td_bank_deg`
+  (`-` = none). Rows of 1.3 and 1.4 still load; an old header is rewritten once.
 - **Missing data never crashes.** No terrain pack means flat ground at 0 ft (or the scenario
   elevation). No nav DB means only the synthetic airport `XTST`.
 
@@ -537,6 +542,7 @@ struct ActionState {
 | `--trace <file.csv>` | Writes AircraftState + NavState + AutopilotState each 0.1 s |
 | `--frames <n>` / `--screenshot <file.png>` | Render n frames, save a PNG, exit (works under Xvfb + Mesa llvmpipe) |
 | `--aircraft <id>`, `--data-dir <path>`, `--window WxH`, `--fullscreen`, `--show-fps` | Self-explanatory |
+| `FSIM_FLIGHT_LOG=<file>` (env, U1) | Headless and `--frames` runs, which write nothing else, append their flight log row to this file |
 
 **Synthetic world (always available):** airport `XTST` at 40.0000 N, 100.0000 W, elevation
 2,000 ft, runway 09/27, 10,000 × 150 ft, true heading 090/270, ILS on both ends (synthesized), flat
@@ -555,6 +561,8 @@ start = final
 distance_nm = 6
 altitude_ft = 0
 time_utc = 2026-06-21T18:00:00
+; optional (U1, QUICK FLIGHT): route overlay and mini nav on for this flight only
+quick_flight = true
 ; optional fuel (F6): full | auto (plan trip + 10 % + 45 min) | 40% | 9000 (lb); unset = as loaded
 fuel = full
 [wind]

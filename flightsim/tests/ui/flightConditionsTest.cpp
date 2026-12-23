@@ -345,6 +345,7 @@ TEST_CASE("conditions: the screen, and the choices in the flight it starts") {
     REQUIRE(m.setup().setAirport(db, "KBBB"));
     m.setup().setRunway("16");  // 160 true
     m.openMain();
+    tap(m, &MenuInput::down);  // U1: past QUICK FLIGHT
     tap(m, &MenuInput::accept);
     REQUIRE(m.top() == ScreenId::Setup);
     tap(m, &MenuInput::up, 2);  // wraps to START FLIGHT, then CONDITIONS above it

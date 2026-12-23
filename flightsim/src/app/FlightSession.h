@@ -1,7 +1,8 @@
 #pragma once
 // What a flight leaves on the card while it is flown: its flight log entry (U2, app/FlightLog.h) and
-// the resume files (U5, app/ResumeState.h). The app calls it when a flight starts, once per frame
-// and on quit; interactive runs only.
+// the resume files (U5, app/ResumeState.h). U1: it also scores the landings (app/LandingScore.h).
+// The app calls it when a flight starts, once per frame and on quit, in every run; only interactive
+// runs give it files to write.
 //
 // One flight is one row in the log, however many times it is resumed: a flight that can be resumed
 // keeps its entry open (flightlog_open.csv) when the game quits. The entry is closed only when its
@@ -11,12 +12,14 @@
 #include <string>
 
 #include "app/FlightLog.h"
+#include "app/LandingScore.h"  // U1
 #include "app/ResumeState.h"
 
 namespace fsim {
 
 class FlightSession {
 public:
+    // U1: an empty path: that file is not written.
     struct Files {
         std::string log, openLog;           // flightlog.csv, flightlog_open.csv
         std::string resumeIni, resumePlan;  // resume.ini, resume_plan.fms
@@ -37,6 +40,9 @@ public:
     // touchdown and when the game is paused.
     void frame(bool paused, bool gpwsWarning);
     void quit();
+    // U1: the flight's landing score, and its log entry so far.
+    LandingScorer& landing() { return landing_; }
+    const FlightLogEntry& entry() const { return recorder_.entry(); }
 
 private:
     void recoverUnless(const std::string& startUtc);  // the open entry, when it is another flight
@@ -50,6 +56,7 @@ private:
     Files files_;
     FlightRecorder recorder_;
     ResumeTracker tracker_;
+    LandingScorer landing_;  // U1
     ResumeFile resume_;
     bool starting_ = false;      // between beforeStart() and started()
     bool resumeOnDisk_ = false;  // resume.ini holds this flight

@@ -15,6 +15,9 @@ altitudes, flaps, gear, trim, throttle and engines, brakes, nav, autopilot) must
   box reduced to one line), `MIN` (attitude, speed, altitude, FPV and warnings only).
 - **Feedback for every button:** a transient message (1.5 s, bottom center), e.g. `FLAPS 15`,
   `GEAR DOWN`, `PARK BRK SET`, `AP ON`, `HDG 270`.
+- **Landing line (U1):** at touchdown the score, the sink rate and the offset from the centerline,
+  e.g. `B 84  -180 FPM  4 M LEFT` (or `BOUNCED`, `OFF RUNWAY`), in the message area for 8 s. A
+  second contact of the same landing replaces it; a new flight and a crash remove it.
 
 ## 2. Rendering basics (H1)
 - Virtual canvas 640×480, origin top-left. Scale = drawable height / 480. Wider screens extend the
@@ -74,7 +77,7 @@ altitudes, flaps, gear, trim, throttle and engines, brakes, nav, autopilot) must
 | Warnings | centered, y 300 | Highest priority first: `CRASH: <reason>`, `PULL UP`, `STALL`, `TERRAIN`, `SINK RATE`, `OVERSPEED`, `GEAR` (amber), `AP OFF` (amber flash), `PARK BRK` (amber while throttle > 50% and parking brake set), `PAUSED` |
 | Messages | centered, y 330 | Transient feedback (§1) |
 | FPS readout | 16, 27, 140, 26 | Only with SHOW FPS (X3): `30 FPS 33.3 MS` and `CPU 14.1 MS` over the last second, white. Also over the map page and the chase view (`hudzones::kFpsReadout`). |
-| Mini nav | 118, 214, 140, 140 | Track-up route inset (H7), off unless `hud_mini_nav` is on. Aircraft symbol, magenta active leg, other legs white, next-waypoint distance, ETE, cross-track and a range ring. Hidden in MIN declutter and while the map page is open. |
+| Mini nav | 118, 214, 140, 140 | Track-up route inset (H7), off unless `hud_mini_nav` is on (or in a QUICK FLIGHT). Aircraft symbol, magenta active leg, other legs white, next-waypoint distance, ETE, cross-track and a range ring. Hidden in MIN declutter and while the map page is open. |
 
 ## 4. Status rows: required fields
 

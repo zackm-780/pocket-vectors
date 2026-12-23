@@ -12,7 +12,10 @@
 //                   and at each touchdown, deleted when the row is appended. Select + Start can
 //                   kill the game without a clean exit; at the next start a file left behind is
 //                   appended with the outcome GAME CLOSED (unless that flight can be resumed).
+//   landing score   U1: six columns after the outcome (app/LandingScore). Rows of 1.3 and 1.4 end
+//                   at the outcome and still load.
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -21,6 +24,7 @@
 namespace fsim {
 
 class NavDatabase;
+struct LandingScore;  // U1
 struct Scenario;
 
 struct FlightLogEntry {
@@ -35,6 +39,12 @@ struct FlightLogEntry {
     double touchdownFpm = 0;  // sink rate at the last touchdown (positive down), 0 = none
     double fuelStartLbs = 0, fuelEndLbs = 0;
     std::string outcome;  // LANDED, ON GROUND, CRASHED: <reason>, IN FLIGHT, GAME CLOSED
+    // U1: the landing score of the last landing or crash.
+    int score = -1;    // -1 = not scored: never landed, or a row from before 1.5
+    char grade = '-';  // A..E, F = crash
+    // How the scored contact was, absent when not measured; where it was (dist, offset), absent
+    // also off the runway.
+    std::optional<float> tdDistFt, tdOffsetM, tdIasKt, tdBankDeg;
     double fuelUsedLbs() const { return fuelStartLbs - fuelEndLbs; }
 };
 
@@ -91,15 +101,23 @@ private:
 std::string formatUtcNow();
 // Arrival: the runway nearest the last touchdown, within 2 NM of an airport ("-" otherwise).
 void fillArrival(FlightLogEntry& e, double tdLatDeg, double tdLonDeg, const NavDatabase& nav);
+// U1: the score into the entry. The arrival becomes the runway under the wheels (fillArrival can
+// only guess the direction: past the half it names the other end).
+void applyLanding(FlightLogEntry& e, const LandingScore& landing);
 
 // ---- conf/flightlog.csv ---------------------------------------------------------------------------
 const char* flightLogHeader();
 std::string flightLogRow(const FlightLogEntry& e);  // no newline
 bool parseFlightLogRow(const std::string& line, FlightLogEntry& out);
-// Appends one row (writes the header first when the file is new or empty).
+// Appends one row (writes the header first when the file is new or empty). U1: a file with an
+// older header gets the present one, once, in the same atomic write as the row.
 bool appendFlightLog(const std::string& path, const FlightLogEntry& e);
 // Up to maxRows newest rows, newest first. Bad lines are skipped; a missing file is empty.
 std::vector<FlightLogEntry> readFlightLog(const std::string& path, size_t maxRows = 200);
+// U1: the best landing score logged at this runway in this aircraft, -1 when none. Crashes and
+// landings off the runway don't count.
+int bestLandingScore(const std::string& path, const std::string& airportIdent,
+                     const std::string& runwayIdent, const std::string& aircraftId);
 // The open-flight file: one row, written to <path>.tmp and renamed.
 bool writeOpenFlight(const std::string& path, const FlightLogEntry& e);
 // An open-flight file left behind is appended with the outcome GAME CLOSED and deleted. U5: after a

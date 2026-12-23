@@ -212,6 +212,7 @@ int Settings::applyText(const std::string& text) {
     flag("gpws_voice", gpwsVoice);                        // S2
     integer("audio_buffer_samples", audioBufferSamples);  // S2 part A
     flag("perf_gpu_sync", perfGpuSync);                   // X3
+    flag("landing_debrief", landingDebrief);              // U1
     str("last_aircraft", lastAircraft);
 
     if (ini.has(kSection, "sim_hz") && simHz != 60 && simHz != 120)
@@ -263,7 +264,7 @@ StickTuning Settings::stickTuning() const {
 
 world::OverlayToggles Settings::overlayToggles() const {  // H10
     world::OverlayToggles t;
-    t.routeMode = overlayRoute;
+    t.routeMode = routeThisFlight ? world::OverlayMode::On : overlayRoute;  // U1
     t.vpathMode = overlayVpath;
     t.airports = overlayAirports;
     t.runways = overlayRunways;
@@ -275,6 +276,7 @@ void Settings::setOverlayToggles(const world::OverlayToggles& t) {
     overlayVpath = t.vpathMode;
     overlayAirports = t.airports;
     overlayRunways = t.runways;
+    routeThisFlight = false;  // U1: from here on the settings decide
 }
 
 namespace {
@@ -317,6 +319,7 @@ std::vector<std::pair<std::string, std::string>> settingsPairs(const Settings& s
         {"gpws_voice", b(s.gpwsVoice)},                                  // S2
         {"audio_buffer_samples", std::to_string(s.audioBufferSamples)},  // S2 part A
         {"perf_gpu_sync", b(s.perfGpuSync)},                             // X3
+        {"landing_debrief", b(s.landingDebrief)},                        // U1
         {"last_aircraft", s.lastAircraft},
     };
 }
@@ -444,7 +447,8 @@ std::string scenarioToIni(const Scenario& sc) {
     out += "start = " + sc.startKind + "\n";
     out += "distance_nm = " + num(sc.distanceNm) + "\n";
     out += "altitude_ft = " + num(sc.altitudeFt) + "\n";
-    auto degrees = [](double v) {  // U5: positions need more digits
+    if (sc.quickFlight) out += "quick_flight = true\n";  // U1
+    auto degrees = [](double v) {                        // U5: positions need more digits
         char buf[32];
         std::snprintf(buf, sizeof buf, "%.10g", v);
         return std::string(buf);

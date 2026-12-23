@@ -87,6 +87,7 @@ TEST_CASE("settings: round trip of every key") {
     s.rudderExpo = 1.0f;
     s.audioBufferSamples = 2048;
     s.lastAircraft = "737";
+    s.landingDebrief = false;                  // U1
     s.overlayRoute = world::OverlayMode::Off;  // H10
     s.overlayVpath = world::OverlayMode::On;
     REQUIRE(s.save(t.file("settings.ini")));
@@ -102,6 +103,7 @@ TEST_CASE("settings: round trip of every key") {
     CHECK(r.rudderExpo == doctest::Approx(1.0f));
     CHECK(r.audioBufferSamples == 2048);
     CHECK(r.lastAircraft == "737");
+    CHECK_FALSE(r.landingDebrief);
     CHECK(r.overlayRoute == world::OverlayMode::Off);
     CHECK(r.overlayVpath == world::OverlayMode::On);
 }
@@ -412,4 +414,55 @@ TEST_CASE("settings: stick tuning reaches the pilot controls") {
     in.axis[static_cast<int>(Axis::ThrottleRate)] = -1.0f;
     pc.update(in, profile, state, 1.0 / 60, c);
     CHECK(c.throttleNorm[0] == doctest::Approx(0.0f));
+}
+
+TEST_CASE("settings: landing_debrief is on by default and reads off (U1)") {
+    Settings s;
+    CHECK(s.landingDebrief);
+    CHECK(s.applyText("[settings]\nlanding_debrief = false\n") == 0);
+    CHECK_FALSE(s.landingDebrief);
+    CHECK(s.toKeyValueText().find("landing_debrief = false") != std::string::npos);
+}
+
+TEST_CASE("settings: the view of a quick flight is shown and never saved (U1)") {
+    TempDir t;
+    Settings s;
+    REQUIRE(s.save(t.file("settings.ini")));
+    const std::string text = s.toKeyValueText(), file = readAll(t.file("settings.ini"));
+
+    s.setFlightView(true);
+    CHECK(s.miniNavOn());
+    CHECK(s.overlayToggles().routeMode == world::OverlayMode::On);
+    CHECK_FALSE(s.hudMiniNav);
+    CHECK(s.overlayRoute == world::OverlayMode::Auto);
+    CHECK(s.toKeyValueText() == text);
+    REQUIRE(s.save(t.file("settings.ini")));
+    CHECK(readAll(t.file("settings.ini")) == file);
+
+    s.setMiniNav(false);  // a toggle starts from what is shown, then the setting decides
+    CHECK_FALSE(s.miniNavOn());
+    world::OverlayToggles layers = s.overlayToggles();
+    layers.routeMode = world::OverlayMode::Off;
+    s.setOverlayToggles(layers);
+    CHECK(s.overlayToggles().routeMode == world::OverlayMode::Off);
+    CHECK_FALSE(s.routeThisFlight);
+
+    s.setFlightView(true);
+    s.setFlightView(false);  // the next flight is an ordinary one
+    CHECK_FALSE(s.miniNavOn());
+    CHECK(s.overlayToggles().routeMode == world::OverlayMode::Off);
+}
+
+TEST_CASE("settings: quick_flight round trips through the last flight file (U1)") {
+    Scenario sc;
+    CHECK(scenarioToIni(sc).find("quick_flight") == std::string::npos);
+    sc.quickFlight = true;
+    sc.startKind = "final";
+    Scenario r;
+    std::string err;
+    REQUIRE_MESSAGE(parseScenario(scenarioToIni(sc), r, err), err);
+    CHECK(r.quickFlight);
+    CHECK(scenarioToIni(r) == scenarioToIni(sc));
+    REQUIRE(parseScenario("[scenario]\naircraft = c172p\n", r, err));
+    CHECK_FALSE(r.quickFlight);
 }

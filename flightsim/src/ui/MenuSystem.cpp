@@ -57,6 +57,7 @@ const char* screenName(ScreenId id) {
     case ScreenId::Confirm: return "confirm";
     case ScreenId::Help: return "help";
     case ScreenId::Procedure: return "procedure";
+    case ScreenId::Debrief: return "debrief";  // U1
     }
     return "?";
 }
@@ -121,6 +122,29 @@ const AircraftEntry* MenuSystem::aircraftEntry(const std::string& id) const {
 
 bool MenuSystem::lastFlightAvailable() const {
     return !env_.lastFlightPath.empty() && fileExists(env_.lastFlightPath);
+}
+
+Scenario MenuSystem::quickFlightScenario() const {  // U1
+    FlightSetup f;
+    f.aircraftId = "c172p";
+    const Airport* home = env_.nav->findAirport("KPDX");
+    const bool haveHome = home && findRunway(*home, "28L");
+    f.airportIdent = haveHome ? "KPDX" : SyntheticNavDb::kIdent;
+    f.runwayIdent = haveHome ? "28L" : "27";
+    f.startType = StartType::Final6Nm;
+    for (const ApproachChoice& c :
+         approachChoices(*env_.nav, f.airportIdent, f.runwayIdent, env_.navDir, provider_))
+        if (c.kind == ApproachKind::Ils) {
+            f.setApproach(c.id);
+            break;
+        }
+    f.conditions.weather = WeatherChoice::Few;
+    f.conditions.wind = WindChoice::Light;
+    f.conditions.windFrom = WindFrom::Ahead;
+    // No time choice, so the clock is not used.
+    Scenario s = f.buildScenario("", *env_.nav, world::UtcTime{});
+    s.quickFlight = true;
+    return s;
 }
 
 void MenuSystem::referencePosition(double& latDeg, double& lonDeg) const {
@@ -276,7 +300,13 @@ void MenuSystem::openMain() {
 void MenuSystem::openPause() {
     close();
     if (hasFlight_ && flight_.scenario) seedSetupFrom(*flight_.scenario);
-    stack_.push_back(makePauseScreen());
+    stack_.push_back(makePauseScreen(*this));
+}
+
+void MenuSystem::openDebrief(const LandingDebrief& debrief) {  // U1
+    close();
+    if (hasFlight_ && flight_.scenario) seedSetupFrom(*flight_.scenario);
+    stack_.push_back(makeDebriefScreen(*this, debrief));
 }
 
 void MenuSystem::openDirectTo() {

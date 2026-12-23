@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "nav/PlanEdit.h"
 #include "ui/MenuSystem.h"
@@ -45,11 +46,37 @@ std::unique_ptr<Screen> makeProcedureScreen(bool sid, ApproachMode mode, const M
 std::unique_ptr<Screen> makeSettingsScreen();
 // U2: detailIndex >= 0 opens that flight's details (0 = newest; --menu flightlog:N).
 std::unique_ptr<Screen> makeFlightLogScreen(const MenuSystem& menu, int detailIndex = -1);
-std::unique_ptr<Screen> makePauseScreen();
+// U1: the pause menu opens on RESTART FLIGHT when the flight has crashed.
+std::unique_ptr<Screen> makePauseScreen(const MenuSystem& menu);
 std::unique_ptr<Screen> makeFlightPlanScreen(const MenuSystem& menu);
 // `onYes` empty = information box with a single OK button.
 std::unique_ptr<Screen> makeConfirmScreen(const std::string& message,
                                           std::function<void(MenuSystem&)> onYes);
+// ---- U1: the debrief ------------------------------------------------------------------------------
+
+// Layout in virtual px from the panel's left edge (the tests check that the longest texts fit).
+namespace debrieflayout {
+constexpr float kPanelW = 560.0f;
+constexpr float kMarginX = 24.0f;  // text to the panel's edges, both sides
+constexpr float kValueX = 190.0f;  // the value column; labels left of it, points right aligned
+constexpr int kGuardFrames = 20;   // input is ignored for the first updates
+}  // namespace debrieflayout
+
+struct DebriefRow {
+    std::string label, value, points;
+    bool worst = false;
+};
+struct DebriefText {
+    std::string title, subtitle;
+    std::vector<DebriefRow> rows;  // none for a crash that was not measured
+    std::string note;              // the hint for the worst part, or the crash reason
+    bool noteWarn = false;
+    std::string time, best;  // best: the best score logged at this runway, empty = not shown
+};
+// What the screen shows. Reads the flight log for the best score (empty path: no log).
+DebriefText debriefText(const LandingDebrief& debrief, const std::string& flightLogPath);
+std::unique_ptr<Screen> makeDebriefScreen(const MenuSystem& menu, const LandingDebrief& debrief);
+
 // `spec` is the text after "help:" (empty, "controls[:page]", "buttons", "howto[:id]", "about").
 std::unique_ptr<Screen> makeHelpScreen(const MenuSystem& menu, const std::string& spec);
 

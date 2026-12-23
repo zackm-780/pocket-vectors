@@ -125,6 +125,12 @@ Buttons pressed in a menu stay in the menu: the A that picks RESUME (or starts a
 also toggle the gear.
 
 ## 3. Menus
+QUICK FLIGHT (main menu, U1) starts the c172p on a 6 NM final: A, no other choices. It comes after
+RESUME when there is a flight to go on with, else it is the first row.
+The debrief (U1) opens over the flight 2 s after a landed aircraft stops, or 3 s after a crash: up /
+down and A choose FLY IT AGAIN (selected, no question), CONTINUE, NEW FLIGHT or QUIT TO MENU. B and
+Start continue. After a crash there is no CONTINUE, and B and Start open the pause menu with RESTART
+FLIGHT selected. It takes no input for its first 20 frames, while you may still be on the brakes.
 FLIGHT PLAN in flight (N11b): on a leg row A goes direct to it, X activates it and Y deletes it
 (the footer says so). The KEEP ROUTE / CLEAR ROUTE prompt opens on CLEAR ROUTE; up / down (or left /
 right) and A choose, B cancels without a change.

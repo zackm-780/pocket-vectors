@@ -7,6 +7,7 @@
 //                             Flight plan -> Approach -> START FLIGHT -> MenuAction::StartFlight
 //   In flight (Pause button): Pause menu -> Resume / Flight plan / Restart / New flight / Settings /
 //                             Quit to menu / Quit / Help / Mini nav / Overlays
+//   After a landing / crash:  Debrief -> Fly it again / Continue / New flight / Quit to menu (U1)
 //
 // Screens (internal, see MenuScreens.cpp) are pushed and popped through deferred commands, so a
 // screen may request navigation from inside its own update().
@@ -16,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "app/LandingScore.h"  // U1
 #include "app/Scenario.h"
 #include "app/Settings.h"
 #include "core/AircraftProfile.h"
@@ -47,9 +49,10 @@ enum class ScreenId {
     FlightPlan,
     Confirm,
     Help,
-    Procedure,  // N8: SID / STAR / transition lists
-    FlightLog,  // U2: past flights (main menu)
-    Conditions  // U3: time, weather and wind of a new flight
+    Procedure,   // N8: SID / STAR / transition lists
+    FlightLog,   // U2: past flights (main menu)
+    Conditions,  // U3: time, weather and wind of a new flight
+    Debrief      // U1: after a landing or a crash
 };
 const char* screenName(ScreenId id);
 
@@ -105,6 +108,13 @@ struct FlightContext {
     const Scenario* scenario = nullptr;
 };
 
+// U1: what the debrief shows.
+struct LandingDebrief {
+    LandingScore landing;
+    double flightS = 0;
+    std::string aircraftId, crashReason;
+};
+
 class MenuSystem;
 
 class Screen {
@@ -130,6 +140,8 @@ public:
     // Additive (I2): L1 + Select with no flight plan opens the direct-to search on its own; B
     // closes it and the flight resumes. Needs setFlight() first.
     void openDirectTo();
+    // U1: the debrief over the flight (needs setFlight() first).
+    void openDebrief(const LandingDebrief& debrief);
     // Canned screens for screenshots and tests (documented in src/ui/README.md):
     //   main | setup | aircraft | airport[:TEXT] | runway[:ICAO] | start | conditions |
     //   plan[:FILE] | approach[:FILE] | settings | pause | flightplan | confirm
@@ -175,6 +187,9 @@ public:
     // airport last selected (env refLat/LonDeg), else KPDX, else XTST.
     void referencePosition(double& latDeg, double& lonDeg) const;
     bool lastFlightAvailable() const;
+    // U1: QUICK FLIGHT: the c172p on a 6 NM final to KPDX 28L with its ILS, few clouds and a light
+    // wind ahead (XTST 27 without that runway). setup() is left as it is.
+    Scenario quickFlightScenario() const;
 
     // Last gamepad event, copied in by the app each frame for the Help button test.
     struct PadProbeView {

@@ -4,7 +4,9 @@
 #include <fstream>
 
 #include "SimFixture.h"
+#include "app/FlightLog.h"
 #include "hud/Renderer2D.h"
+#include "nav/NavDb.h"
 #include "ui/FakeNavDb.h"
 #include "ui/MenuScreens.h"
 #include "ui/MenuSystem.h"
@@ -68,14 +70,15 @@ struct MenuFixture {
 
 }  // namespace
 
-TEST_CASE("ui: main menu without a last flight starts on New flight") {
+TEST_CASE("ui: main menu without a last flight starts on Quick flight, then New flight") {
     MenuFixture mf("main_nolast");
     MenuSystem& m = *mf.menu;
     m.openMain();
     CHECK(m.active());
     CHECK(m.top() == ScreenId::Main);
     CHECK(m.fullScreen());
-    tap(m, &MenuInput::accept);  // "Resume last flight" is disabled: the cursor is on New flight
+    tap(m, &MenuInput::down);  // U1: no dead row, the cursor starts on Quick flight
+    tap(m, &MenuInput::accept);
     CHECK(m.top() == ScreenId::Setup);
     tap(m, &MenuInput::back);
     CHECK(m.top() == ScreenId::Main);
@@ -147,7 +150,7 @@ TEST_CASE("ui: quit asks for confirmation") {
     MenuFixture mf("quit");
     MenuSystem& m = *mf.menu;
     m.openMain();
-    tap(m, &MenuInput::down, 4);  // Quit (row 5; the cursor starts on row 1)
+    tap(m, &MenuInput::down, 5);  // Quit (row 6; U1: Quick flight is the first)
     CHECK(tap(m, &MenuInput::accept).action == MenuAction::None);
     CHECK(m.top() == ScreenId::Confirm);
     CHECK(tap(m, &MenuInput::accept).action == MenuAction::None);  // the default answer is NO
@@ -165,6 +168,7 @@ TEST_CASE("ui: new flight setup by typing an airport and starting") {
     MenuFixture mf("setup_flow", &fake);
     MenuSystem& m = *mf.menu;
     m.openMain();
+    tap(m, &MenuInput::down);
     tap(m, &MenuInput::accept);  // New flight
     REQUIRE(m.top() == ScreenId::Setup);
 
@@ -839,7 +843,7 @@ TEST_CASE("ui: help opens from the main menu and from a canned page") {
     MenuFixture mf("help_nav");
     MenuSystem& m = *mf.menu;
     m.openMain();
-    tap(m, &MenuInput::down, 3);  // Help (cursor starts on New flight; U2 added Flight log)
+    tap(m, &MenuInput::down, 4);  // Help (cursor starts on Quick flight)
     tap(m, &MenuInput::accept);
     CHECK(m.top() == ScreenId::Help);
     tap(m, &MenuInput::accept);  // Controls
@@ -855,4 +859,382 @@ TEST_CASE("ui: help opens from the main menu and from a canned page") {
     CHECK(m.top() == ScreenId::Help);
     tap(m, &MenuInput::back);
     CHECK(m.top() == ScreenId::Main);
+}
+
+// ---- U1: quick flight and the debrief -------------------------------------------------------------
+
+namespace {
+
+// A landing on XTST 27 with a soft touchdown, scored.
+LandingContact goodContact() {
+    LandingContact c;
+    c.sinkFpm = 180;
+    c.iasKt = 66;
+    c.vrefKt = 65;
+    c.onRunway = true;
+    c.airportIdent = "XTST";
+    c.runwayIdent = "27";
+    c.distFt = 1100;
+    c.offsetM = -4;
+    c.runwayFt = 10000;
+    c.widthM = 45;
+    return c;
+}
+
+LandingDebrief landed() {
+    return {scoreLanding(goodContact(), false), 240.0, "c172p", ""};
+}
+
+LandingDebrief crashed() {
+    LandingDebrief d = landed();
+    d.landing = LandingScore{};
+    d.landing.crashed = true;
+    d.crashReason = "Terrain collision";
+    return d;
+}
+
+void passGuard(MenuSystem& m) {
+    for (int i = 0; i < debrieflayout::kGuardFrames; ++i) m.update(MenuInput{});
+}
+
+void openDebriefNow(MenuSystem& m, const LandingDebrief& d) {
+    m.openDebrief(d);
+    passGuard(m);
+}
+
+}  // namespace
+
+TEST_CASE("ui: QUICK FLIGHT's place with and without a last flight (U1)") {
+    MenuFixture none("quick_nolast");
+    none.menu->openMain();
+    MenuResult r = tap(*none.menu, &MenuInput::accept);  // the first row
+    REQUIRE(r.action == MenuAction::StartFlight);
+    CHECK(r.scenario.quickFlight);
+
+    MenuFixture mf("quick_last");
+    Scenario last;
+    last.runwayIdent = "09";
+    REQUIRE(writeLastFlight(mf.env.lastFlightPath, last));
+    bool resume = false;
+    mf.env.loadResume = [&](Scenario& out) {
+        out = Scenario{};
+        out.resume = ResumeState{};
+        return resume;
+    };
+    MenuSystem m(mf.env);
+    for (const bool withResume : {false, true}) {
+        resume = withResume;
+        m.openMain();
+        r = tap(m, &MenuInput::accept);  // RESUME / FLY LAST FLIGHT AGAIN stays first
+        REQUIRE(r.action == MenuAction::StartFlight);
+        CHECK_FALSE(r.scenario.quickFlight);
+        CHECK(r.scenario.resume.has_value() == withResume);
+        m.openMain();
+        tap(m, &MenuInput::down);  // then QUICK FLIGHT
+        r = tap(m, &MenuInput::accept);
+        REQUIRE(r.action == MenuAction::StartFlight);
+        CHECK(r.scenario.quickFlight);
+        m.openMain();
+        tap(m, &MenuInput::down, 2);  // then NEW FLIGHT
+        tap(m, &MenuInput::accept);
+        CHECK(m.top() == ScreenId::Setup);
+    }
+}
+
+TEST_CASE("ui: QUICK FLIGHT without a pack is the XTST 27 ILS, and it flies (U1)") {
+    MenuFixture mf("quick_xtst");
+    MenuSystem& m = *mf.menu;
+    REQUIRE(m.setup().setAirport(m.nav(), "XTST"));
+    m.setup().setRunway("09");
+    m.setup().startType = StartType::Runway;
+    const std::string before = mf.settings.toKeyValueText();
+
+    const Scenario s = m.quickFlightScenario();
+    CHECK(s.aircraftId == "c172p");
+    CHECK(s.airportIdent == "XTST");
+    CHECK(s.runwayIdent == "27");
+    CHECK(s.approachId == "I27");
+    CHECK(s.startKind == "final");
+    CHECK(s.distanceNm == doctest::Approx(6));
+    CHECK(s.planPath.empty());
+    CHECK(s.timeUtc.empty());
+    CHECK(s.quickFlight);
+    CHECK(conditionsFromScenario(s).weather == WeatherChoice::Few);
+    CHECK(conditionsFromScenario(s).wind == WindChoice::Light);
+    CHECK(conditionsFromScenario(s).windFrom == WindFrom::Ahead);
+    CHECK(s.clouds.layers.size() == 1);
+    REQUIRE(s.weather.windFromTrueDeg);
+    CHECK(*s.weather.windFromTrueDeg == doctest::Approx(270));
+    // The player's NEW FLIGHT selections and settings are not touched.
+    CHECK(m.setup().runwayIdent == "09");
+    CHECK(m.setup().startType == StartType::Runway);
+    CHECK(mf.settings.toKeyValueText() == before);
+
+    REQUIRE_MESSAGE(mf.f.sim.init(s, "", mf.f.error), mf.f.error);
+    CHECK(mf.f.sim.navigator().plan().approachId == "I27");
+    CHECK(mf.f.sim.scenario().quickFlight);
+}
+
+TEST_CASE("ui: QUICK FLIGHT is the KPDX 28L ILS when the database has it (U1)") {
+    MenuFixture mf("quick_kpdx");
+    std::string dir = __FILE__;
+    dir = dir.substr(0, dir.find_last_of('/'));
+    dir = dir.substr(0, dir.find_last_of('/')) + "/fixtures/nav";
+    CsvNavDatabase db;
+    std::string error;
+    REQUIRE_MESSAGE(db.load(dir, error), error);
+    mf.env.nav = &db;
+    mf.env.navDir = dir;
+    MenuSystem m(mf.env);
+    const Scenario s = m.quickFlightScenario();
+    CHECK(s.airportIdent == "KPDX");
+    CHECK(s.runwayIdent == "28L");
+    REQUIRE_FALSE(s.approachId.empty());
+    bool ils = false;
+    for (const ApproachChoice& c : approachChoices(db, "KPDX", "28L", dir, m.approachProvider()))
+        if (c.id == s.approachId) ils = c.kind == ApproachKind::Ils;
+    CHECK(ils);
+    CHECK(s.startKind == "final");
+}
+
+TEST_CASE("ui: the pause menu's rows during a quick flight turn off what is shown (U1)") {
+    MenuFixture mf("quick_pause");
+    MenuSystem& m = *mf.menu;
+    mf.startFlying();
+    mf.settings.setFlightView(true);
+
+    m.openPause();
+    tap(m, &MenuInput::down, 8);  // MINI NAV, shown ON
+    tap(m, &MenuInput::accept);
+    CHECK_FALSE(mf.settings.miniNavOn());
+    CHECK_FALSE(mf.settings.hudMiniNav);
+    Settings saved;
+    saved.load("", mf.env.settingsPath);
+    CHECK_FALSE(saved.hudMiniNav);
+    CHECK(saved.overlayRoute == world::OverlayMode::Auto);  // the flight's route is not saved
+    CHECK(mf.settings.overlayToggles().routeMode == world::OverlayMode::On);
+
+    world::OverlayToggles expected = mf.settings.overlayToggles();
+    world::overlayCycle(expected);  // one step from what is shown
+    tap(m, &MenuInput::down);       // OVERLAYS
+    tap(m, &MenuInput::accept);
+    CHECK_FALSE(mf.settings.routeThisFlight);
+    CHECK(mf.settings.overlayRoute == expected.routeMode);
+    CHECK(mf.settings.overlayVpath == expected.vpathMode);
+    saved.load("", mf.env.settingsPath);
+    CHECK(saved.overlayRoute == expected.routeMode);
+
+    // Back at the main menu the flight is left, and so is its view.
+    mf.settings.setFlightView(true);
+    m.openMain();
+    CHECK_FALSE(mf.settings.routeThisFlight);
+    CHECK_FALSE(mf.settings.miniNavThisFlight);
+}
+
+TEST_CASE("ui: the settings rows show and change the quick flight's view (U1)") {
+    MenuFixture mf("quick_settings");
+    MenuSystem& m = *mf.menu;
+    mf.startFlying();
+    mf.settings.setFlightView(true);
+    m.openPause();
+    tap(m, &MenuInput::down, 4);
+    tap(m, &MenuInput::accept);
+    REQUIRE(m.top() == ScreenId::Settings);
+    tap(m, &MenuInput::down, 4);  // MINI NAV
+    tap(m, &MenuInput::accept);
+    CHECK_FALSE(mf.settings.miniNavOn());
+    CHECK_FALSE(mf.settings.hudMiniNav);
+}
+
+TEST_CASE("ui: the debrief: fly it again, continue, new flight, quit to menu (U1)") {
+    MenuFixture mf("debrief");
+    MenuSystem& m = *mf.menu;
+    mf.startFlying();
+
+    m.openDebrief(landed());
+    CHECK(m.top() == ScreenId::Debrief);
+    CHECK_FALSE(m.fullScreen());
+    CHECK(std::string(screenName(m.top())) == "debrief");
+    // The guard frames: the pilot's brakes (B) must not close it.
+    for (int i = 0; i < debrieflayout::kGuardFrames; ++i)
+        CHECK(tap(m, i % 2 ? &MenuInput::back : &MenuInput::accept).action == MenuAction::None);
+    CHECK(m.top() == ScreenId::Debrief);
+    CHECK(tap(m, &MenuInput::accept).action == MenuAction::RestartFlight);  // no question
+    CHECK(m.top() == ScreenId::Debrief);
+
+    openDebriefNow(m, landed());
+    tap(m, &MenuInput::down);
+    CHECK(tap(m, &MenuInput::accept).action == MenuAction::ResumeFlight);  // CONTINUE
+
+    openDebriefNow(m, landed());
+    tap(m, &MenuInput::down, 2);
+    CHECK(tap(m, &MenuInput::accept).action == MenuAction::None);
+    CHECK(m.top() == ScreenId::Setup);
+    tap(m, &MenuInput::back);
+    CHECK(m.top() == ScreenId::Debrief);
+
+    openDebriefNow(m, landed());
+    tap(m, &MenuInput::down, 3);
+    CHECK(tap(m, &MenuInput::accept).action == MenuAction::None);  // no question
+    CHECK(m.top() == ScreenId::Main);
+    CHECK(m.fullScreen());
+
+    openDebriefNow(m, landed());
+    CHECK(tap(m, &MenuInput::back).action == MenuAction::ResumeFlight);
+    openDebriefNow(m, landed());
+    CHECK(tap(m, &MenuInput::start).action == MenuAction::ResumeFlight);
+}
+
+TEST_CASE("ui: the debrief after a crash, and the pause menu's selection (U1)") {
+    MenuFixture mf("debrief_crash");
+    MenuSystem& m = *mf.menu;
+    mf.startFlying();
+    // Without a crash the pause menu starts on RESUME.
+    m.openPause();
+    CHECK(tap(m, &MenuInput::accept).action == MenuAction::ResumeFlight);
+
+    AircraftState wreck = mf.f.sim.aircraft();
+    wreck.crashed = true;
+    m.setFlight({&mf.f.sim.navigator(), &wreck, &mf.f.sim.profile(), &mf.f.sim.scenario()});
+    for (const auto button : {&MenuInput::back, &MenuInput::start}) {
+        openDebriefNow(m, crashed());
+        CHECK(tap(m, button).action == MenuAction::None);
+        REQUIRE(m.top() == ScreenId::Pause);
+        CHECK(m.depth() == 1);
+        tap(m, &MenuInput::accept);  // RESTART FLIGHT is selected; its question stays
+        CHECK(m.top() == ScreenId::Confirm);
+        tap(m, &MenuInput::left);
+        CHECK(tap(m, &MenuInput::accept).action == MenuAction::RestartFlight);
+    }
+    openDebriefNow(m, crashed());
+    CHECK(tap(m, &MenuInput::accept).action == MenuAction::RestartFlight);  // FLY IT AGAIN
+    openDebriefNow(m, crashed());
+    tap(m, &MenuInput::down);  // no CONTINUE: NEW FLIGHT is the second row
+    CHECK(tap(m, &MenuInput::accept).action == MenuAction::None);
+    CHECK(m.top() == ScreenId::Setup);
+}
+
+TEST_CASE("ui: the debrief's words and the best score here (U1)") {
+    const std::string path = tempDir("debrief_best") + "/flightlog.csv";
+    const LandingDebrief d = landed();
+    REQUIRE(d.landing.total > 80);
+
+    DebriefText t = debriefText(d, path);
+    CHECK(t.title ==
+          std::string("LANDING  ") + d.landing.grade + " " + std::to_string(d.landing.total));
+    CHECK(t.subtitle == "XTST 27   C172P");
+    REQUIRE(t.rows.size() == 5);
+    CHECK(t.rows[0].label == "SINK RATE");
+    CHECK(t.rows[0].value == "180 FPM");
+    CHECK(t.rows[0].points == std::to_string(d.landing.points[0]) + "/40");
+    CHECK(t.note == landingHint(d.landing));
+    CHECK(t.time == "FLIGHT TIME 0:04");
+    CHECK(t.best == "FIRST SCORE HERE");
+    CHECK(debriefText(d, "").best.empty());
+
+    auto log = [&](int score, const char* runway, const char* aircraft) {
+        FlightLogEntry e;
+        e.startUtc = "2026-12-23T10:00:00Z";
+        e.aircraftId = aircraft;
+        e.arrAirport = "XTST";
+        e.arrRunway = runway;
+        e.outcome = "LANDED";
+        e.score = score;
+        e.grade = landingGrade(score);
+        e.tdDistFt = 900.0f;
+        REQUIRE(appendFlightLog(path, e));
+    };
+    log(99, "09", "c172p");  // another runway and another aircraft don't count
+    log(99, "27", "pa28");
+    CHECK(debriefText(d, path).best == "FIRST SCORE HERE");
+    log(74, "27", "c172p");
+    CHECK(debriefText(d, path).best == "NEW BEST, WAS C 74");
+    CHECK(debriefText(crashed(), path).best.empty());  // a crash without a runway
+    log(95, "27", "c172p");
+    CHECK(debriefText(d, path).best == "BEST HERE A 95");
+
+    // A crash on the runway: the reason, the values without points, and the best so far.
+    LandingDebrief wreck = crashed();
+    wreck.landing.measured = true;
+    wreck.landing.contact = goodContact();
+    t = debriefText(wreck, path);
+    CHECK(t.title == "CRASHED");
+    CHECK(t.note == "TERRAIN COLLISION");
+    REQUIRE(t.rows.size() == 5);
+    for (const DebriefRow& row : t.rows) {
+        CHECK(row.points.empty());
+        CHECK_FALSE(row.worst);
+    }
+    CHECK(t.best == "BEST HERE A 95");
+    CHECK(debriefText(crashed(), path).rows.empty());
+
+    LandingDebrief off = landed();
+    off.landing.contact.onRunway = false;
+    off.landing = scoreLanding(off.landing.contact, false);
+    CHECK(debriefText(off, path).best.empty());
+    CHECK(debriefText(off, path).subtitle == "C172P");
+}
+
+TEST_CASE("ui: the debrief's longest texts fit its panel (U1)") {
+    using namespace debrieflayout;
+    LandingContact c = goodContact();
+    c.airportIdent = "KPDX";
+    c.runwayIdent = "28L";
+    c.sinkFpm = 99999;
+    c.iasKt = c.vrefKt = 999;
+    c.offsetM = 9999;
+    c.bankDeg = c.crabDeg = 180;
+    LandingDebrief d{scoreLanding(c, true), 359999.0, "a-very-long-aircraft-id-0123456789", ""};
+    std::vector<LandingDebrief> all{d};
+    d.landing = scoreLanding(c, false);
+    for (const float distFt : {-99999.0f, 99999.0f}) {
+        d.landing.contact.distFt = distFt;
+        all.push_back(d);
+    }
+    d.landing.contact.onRunway = false;
+    all.push_back(d);
+    d.landing.contact.onRunway = true;
+    d.landing.crashed = true;
+    d.crashReason = std::string(47, 'W');  // AircraftState::crashReason
+    all.push_back(d);
+
+    const float inner = kPanelW - 2 * kMarginX;
+    for (const LandingDebrief& each : all) {
+        const DebriefText t = debriefText(each, "");
+        INFO(t.title);
+        CHECK(StrokeFont::measure(t.title.c_str(), TextSize::L) <= inner);
+        CHECK(StrokeFont::measure(t.subtitle.c_str(), TextSize::S) <= inner);
+        CHECK(StrokeFont::measure(t.note.c_str(), TextSize::M) <= inner);
+        CHECK(StrokeFont::measure(t.time.c_str(), TextSize::M) +
+                  StrokeFont::measure("NEW BEST, WAS A 100", TextSize::M) <
+              inner);
+        for (const DebriefRow& row : t.rows) {
+            INFO(row.label << ": " << row.value);
+            CHECK(kMarginX + StrokeFont::measure(row.label.c_str(), TextSize::M) < kValueX);
+            CHECK(kValueX + StrokeFont::measure(row.value.c_str(), TextSize::M) <
+                  kPanelW - kMarginX - StrokeFont::measure(row.points.c_str(), TextSize::M));
+        }
+    }
+
+    // ... and everything it draws stays on the canvas.
+    MenuFixture mf("debrief_draw");
+    MenuSystem& m = *mf.menu;
+    mf.startFlying();
+    static const gfx::GlApi noGl{};
+    for (const LandingDebrief& each : all) {
+        m.openDebrief(each);
+        for (int width : {640, 853}) {
+            Renderer2D r(noGl, gfx::GlFlavor::Es2);
+            r.begin(width, 480);
+            m.draw(r);
+            r.end();
+            CHECK(r.batchVertexCount() > 100);
+            int outside = 0;
+            for (int i = 0; i < r.batchVertexCount(); ++i) {
+                const Renderer2D::Vertex& v = r.batchData()[i];
+                if (v.x < -2 || v.x > r.virtualWidth() + 2 || v.y < -2 || v.y > 482) ++outside;
+            }
+            CHECK(outside == 0);
+        }
+    }
 }
