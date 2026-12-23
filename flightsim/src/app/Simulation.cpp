@@ -1,6 +1,7 @@
 #include "app/Simulation.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 #include "app/TimeScale.h"  // U4
@@ -20,6 +21,8 @@ constexpr float kSpawnPrefetchRadiusM = 5000.0f;  // F3
 // U4: subtracting many steps per frame leaves rounding errors; without this a flight at 8x and
 // 24 fps (40 steps per frame) runs one step less than the same flight at 1x.
 constexpr double kStepSlackS = 1e-9;
+// A1: sim steps in one traffic tick.
+constexpr int kStepsPerTrafficTick = static_cast<int>(kSimHz * traffic::kTrafficTickS + 0.5);
 }  // namespace
 
 Simulation::Simulation(const Paths& paths, const NavDatabase& nav, TerrainQuery& terrain)
@@ -159,6 +162,7 @@ bool Simulation::init(const Scenario& scenario, const std::string& aircraftOverr
         if (scenario_.hasSpdBug) autopilot_.setSpdBugKt(scenario_.spdBugKt);
         autopilot_.applyScenario(scenario_.apEngage, model_.state(), navState_);
     }
+    if (!initTraffic(error)) return false;  // A1: last, it looks at where the player is
 
     LOG_INFO("start: %s at %s rwy %s (%s) lat %.5f lon %.5f alt %.0f ft hdg %.0f true",
              profile_.id.c_str(), scenario_.airportIdent.c_str(), scenario_.runwayIdent.c_str(),
@@ -238,6 +242,105 @@ bool Simulation::initNavigation(std::string& error) {
     return true;
 }
 
+// A1: the scenario's [traffic] over the defaults. Only a placed aircraft can fail the flight.
+bool Simulation::initTraffic(std::string& error) {
+    const traffic::TrafficSetup& setup = scenario_.traffic;
+    trafficDensity_ = setup.density.value_or(trafficDefault_);
+    trafficSeed_ = setup.seed.value_or(trafficSeedDefault_);
+    for (size_t i = 0; i < setup.placed.size(); ++i) {
+        const std::string& typeId = setup.placed[i].typeId;
+        const std::string key = "[traffic] ac" + std::to_string(i + 1) + ": ";
+        std::string why;
+        if (!loadTraffic(why)) {
+            error = key + why;
+            return false;
+        }
+        if (traffic::findTrafficType(trafficTypes_, typeId) < 0) {
+            error = key + "unknown aircraft type '" + typeId + "'";
+            return false;
+        }
+    }
+    fillTraffic();
+    return true;
+}
+
+bool Simulation::loadTraffic(std::string& why) {
+    return !trafficTypes_.empty() ||
+           traffic::loadTrafficTypes(paths_.asset("assets/traffic/types.ini"),
+                                     paths_.asset("assets/aircraft"), trafficTypes_, why);
+}
+
+// A jump: configures the traffic for this flight and fills the pool around the player. With
+// nothing to show it reads no file and logs nothing.
+void Simulation::fillTraffic() {
+    traffic::TrafficOptions options;
+    options.density = trafficDensity_;
+    options.placed = scenario_.traffic.placed;
+    std::string why;
+    if (options.density != traffic::TrafficDensity::Off && !loadTraffic(why)) {
+        LOG_WARN("traffic: %s; no traffic", why.c_str());
+        options.density = traffic::TrafficDensity::Off;
+    }
+    weather_.meanWindAt(world::Weather::kProfileTopFtAgl, options.wind.fromTrueDeg,
+                        options.wind.kt);
+    traffic_.configure(options, nav_, terrain_, trafficTypes_);
+    traffic_.reset(playerView(), trafficSeed_, model_.state().simTimeS);
+    trafficSteps_ = 0;
+    trafficTickMaxUs_ = 0;
+    ++trafficResets_;
+    if (traffic_.enabled())
+        LOG_INFO("traffic: %s, seed %u, %zu placed", traffic::trafficDensityName(options.density),
+                 static_cast<unsigned>(trafficSeed_), options.placed.size());
+}
+
+bool Simulation::setTrafficDensity(traffic::TrafficDensity density) {
+    trafficDefault_ = density;
+    if (!model_.state().valid || scenario_.traffic.density || density == trafficDensity_)
+        return false;
+    trafficDensity_ = density;
+    fillTraffic();
+    return true;
+}
+
+traffic::PlayerView Simulation::playerView() const {
+    const AircraftState& s = model_.state();
+    traffic::PlayerView p;
+    p.latDeg = s.latDeg;
+    p.lonDeg = s.lonDeg;
+    p.altMslFt = s.altMslFt;
+    p.altAglFt = s.altAglFt;
+    p.gsKt = s.gsKt;
+    p.vsFpm = s.vsFpm;
+    p.trackTrueRad = s.trackTrueRad;
+    p.headingTrueRad = s.headingTrueRad;
+    p.pitchRad = s.pitchRad;
+    p.rollRad = s.rollRad;
+    p.onGround = s.wowAny;
+    p.wingspanM = profile_.wingspanM;
+    return p;
+}
+
+void Simulation::tickTraffic() {
+    if (++trafficSteps_ < kStepsPerTrafficTick) return;
+    trafficSteps_ = 0;
+    const auto start = std::chrono::steady_clock::now();
+    traffic_.tick(playerView(), model_.state().simTimeS);
+    const std::chrono::duration<double, std::micro> took = std::chrono::steady_clock::now() - start;
+    trafficTickMaxUs_ = std::max(trafficTickMaxUs_, took.count());
+}
+
+double Simulation::trafficAlpha() const {
+    // After a crash sim time stands still, and so does the picture.
+    const double share = model_.state().crashed ? 0.0 : accumulatorS_ / kSimDtS;
+    return std::clamp((trafficSteps_ + share) / kStepsPerTrafficTick, 0.0, 1.0);
+}
+
+double Simulation::takeTrafficTickMaxUs() {
+    const double us = trafficTickMaxUs_;
+    trafficTickMaxUs_ = 0;
+    return us;
+}
+
 void Simulation::stepOnce() {
     const double simTimeS = model_.state().simTimeS;
     script_.apply(simTimeS, profile_.engineCount, pilot_);
@@ -256,6 +359,7 @@ void Simulation::stepOnce() {
     model_.step(final_, kSimDtS);
     const AircraftState& s = model_.state();
     navState_ = navigator_.update(s, kSimDtS);
+    if (traffic_.enabled() && s.simTimeS > simTimeS) tickTraffic();  // A1: not after a crash
     if (trace_.isOpen() && s.simTimeS + 1e-9 >= nextTraceS_) {
         trace_.write(s, navState_, autopilot_.state(), final_);
         nextTraceS_ += kTraceIntervalS;

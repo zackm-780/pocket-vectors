@@ -11,6 +11,8 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <random>
+#include <string>
 
 #include "app/FlightSession.h"  // U2, U5
 #include "app/FrameStats.h"     // X3
@@ -89,6 +91,45 @@ constexpr double kFixedFrameDtS = 1.0 / 60.0;  // deterministic frame time when 
 constexpr double kLandingMessageS = 8.0;       // U1: the line with the score at touchdown
 constexpr int kLandingMessageTag = 1;          // U1: MessageQueue::drop
 
+// A1: a line about the traffic once a minute of sim time. Call after every step or frame.
+class TrafficLog {
+public:
+    void update(Simulation& sim) {
+        const traffic::TrafficSystem& tr = sim.traffic();
+        if (!tr.enabled()) return;
+        const double simTimeS = sim.aircraft().simTimeS;
+        if (sim.trafficResets() != resets_) {  // a new flight: time and counters start again
+            resets_ = sim.trafficResets();
+            nextS_ = kIntervalS * (std::floor(simTimeS / kIntervalS) + 1);
+            created_ = removed_ = 0;
+        }
+        if (simTimeS + 1e-6 < nextS_) return;  // the sum of the steps falls just short
+        int byState[traffic::kTrafficStateCount] = {};
+        for (const traffic::TrafficAircraft& a : tr.aircraft())
+            if (a.active()) ++byState[static_cast<int>(a.state)];
+        std::string states;
+        for (int i = 0; i < traffic::kTrafficStateCount; ++i) {
+            if (byState[i] == 0) continue;
+            states += states.empty() ? " (" : ", ";
+            states += traffic::trafficStateName(static_cast<traffic::TrafficState>(i));
+            states += " " + std::to_string(byState[i]);
+        }
+        if (!states.empty()) states += ")";
+        const traffic::TrafficCounters& c = tr.counters();
+        LOG_INFO("traffic t=%.0f s: %d aircraft%s, created %u, removed %u, longest tick %.0f us",
+                 nextS_, tr.count(), states.c_str(), c.created - created_, c.removed - removed_,
+                 sim.takeTrafficTickMaxUs());
+        created_ = c.created;
+        removed_ = c.removed;
+        nextS_ += kIntervalS;
+    }
+
+private:
+    static constexpr double kIntervalS = 60;
+    double nextS_ = kIntervalS;
+    unsigned resets_ = 0, created_ = 0, removed_ = 0;
+};
+
 void printSummary(const Simulation& sim, double simulatedS) {
     const AircraftState& s = sim.aircraft();
     std::printf(
@@ -103,9 +144,11 @@ int runHeadless(Simulation& sim, const CliOptions& opt, terrain::TerrainService*
                 FlightSession& session) {  // U1
     const double durationS = opt.durationS > 0 ? opt.durationS : kDefaultHeadlessDurationS;
     const long steps = static_cast<long>(durationS * kSimHz + 0.5);
-    GpwsMonitor gpws;  // X2
+    GpwsMonitor gpws;       // X2
+    TrafficLog trafficLog;  // A1
     for (long i = 0; i < steps; ++i) {
         sim.stepOnce();
+        trafficLog.update(sim);
         // X2: GPWS-lite events are logged with their time (no HUD or audio in headless runs).
         gpws.update(sim.aircraft(), sim.profile(), &sim.navState(), sim.terrain(), &sim.navDb());
         for (GpwsEvent ev; gpws.consumeEvent(ev);)
@@ -416,6 +459,7 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         LOG_INFO("%s", frameStats.sessionSummary(label).c_str());
         if (gpuClock.available()) LOG_INFO("%s", gpuClock.describe().c_str());  // X3c
     };
+    TrafficLog trafficLog;  // A1
     auto applySettings = [&]() {
         switch (settings.hudColor) {
         case HudColor::White: hudOptions.color = HudPalette::White; break;
@@ -434,6 +478,7 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         }
         setClouds();                                                           // W7
         audioControl.setVoiceBank(settings.gpwsVoice ? &voiceBank : nullptr);  // S2
+        if (interactive) sim.setTrafficDensity(settings.traffic);              // A1
     };
     // X3: frames left out of the timing after the window opens or a flight starts (shader
     // compiles and the first tile uploads are load time, not the frame rate).
@@ -680,6 +725,7 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
                 updateTimeScale(hook, false, dtS);
             }
             sim.advance(dtS);
+            trafficLog.update(sim);  // A1
             lightClockS += dtS;
             // F10: what the armed speed brakes did (deployed at touchdown, stowed on a go-around).
             if (sim.speedbrakeEventCount() != shownSpeedbrakeEvents) {
@@ -1073,6 +1119,14 @@ int App::run() {
             {settings.weatherMetar, settings.weatherGusts, settings.weatherTurbulence});
     };
     applyWeatherOptions();
+    // A1: the TRAFFIC setting and a new seed for each flight. Only an interactive run has them;
+    // the others fly the scenario's [traffic] or none.
+    auto applyTrafficDefaults = [&]() {
+        if (!interactiveRun) return;
+        std::random_device seed;
+        sim.setTrafficDefaults(settings.traffic, seed());
+    };
+    applyTrafficDefaults();
     // F3: spawn gating needs finished tiles integrated while it waits for the start detail.
     if (terrainSvc)
         sim.setTerrainPump([svc = terrainSvc.get()](double latDeg, double lonDeg) {
@@ -1151,7 +1205,8 @@ int App::run() {
     hooks.begin = [&](const Scenario& sc, std::string& err) {
         session.beforeStart();
         prepareGround(sc);
-        applyWeatherOptions();  // X1
+        applyWeatherOptions();   // X1
+        applyTrafficDefaults();  // A1
         if (!initFlight(sc, "", err)) return false;
         flightBegun = true;
         flightBegins();
