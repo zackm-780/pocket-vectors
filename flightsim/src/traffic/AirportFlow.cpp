@@ -803,6 +803,12 @@ struct AirportFlow::Impl {
         p.side = exit.side;
         begin(p, vacateMove(s, fromM, exit.rollOnM, exit.side), FlowPhase::Vacating);
     }
+    // Whether the next circuit of a touch and go, flown from now, still keeps clear.
+    bool lapStillClear(const Plane& p) {
+        if (oncoming(fieldOf(p), p.runway)) return false;
+        probe.followPath(p.next.path, 0, now + p.takeoff.durationS, now);
+        return room(probe, &p) == kClear;
+    }
     void liftoff(Plane& p) {
         p.depId = p.bookId;
         p.bookId = 0;
@@ -872,7 +878,9 @@ struct AirportFlow::Impl {
             p.turnDeg = 45.0 * (rng.index(5) - 2);
             enter(p, FlowPhase::HoldShort);
         } else if (p.phase == FlowPhase::Landing) {
-            if (p.nextId != 0 && p.moveS >= p.move.brakeS && tookOffJustNow(p)) {
+            // The circuit was planned on the downwind: before it goes, it is looked at again.
+            if (p.nextId != 0 && p.moveS >= p.move.brakeS &&
+                (tookOffJustNow(p) || !lapStillClear(p))) {
                 dropNext(p);
                 p.laps = 0;
                 ++totals.landings;

@@ -599,6 +599,38 @@ TEST_CASE("airport flow: one going round turns away from the takeoff roll below 
     CHECK(where().rightM > 200);  // to the right, where giving way takes it too: no crossing
 }
 
+// The next circuit was planned on the downwind, long before the player appeared.
+TEST_CASE("airport flow: a touch and go stops when the player comes in from the other end") {
+    int seen = 0;
+    for (std::uint32_t seed = 1; seed <= 6; ++seed) {
+        World w(oneAirport(AirportType::Medium, 3500, true, "24"));
+        w.start(seed);
+        std::uint32_t id = 0;
+        for (int i = 0; i < 18000 && !id; ++i) {
+            w.tick();
+            for (int k = 0; k < kMaxTraffic; ++k) {
+                const FlowAircraft& f = w.flow.aircraft(k);
+                if (f.id && f.phase == FlowPhase::Landing && f.laps > 0) id = f.id;
+            }
+        }
+        if (!id) continue;
+        // On final to runway 27, the other end, 3 NM out and too slow to arrive meanwhile.
+        const double outM = nmToM(3);
+        w.player = flying(w.runways.at(1, -outM, 0), glideFt(outM), 70, 270, -370);
+        const FlowTotals before = w.flow.totals();
+        const auto phase = [&] { return w.flow.find(id)->phase; };
+        for (int i = 0; i < 1200 && phase() == FlowPhase::Landing; ++i) w.tick();
+        CAPTURE(seed);
+        CHECK(phase() == FlowPhase::Vacating);  // off the runway the usual way
+        CHECK(w.flow.find(id)->laps == 0);
+        CHECK(w.flow.totals().touchAndGoes == before.touchAndGoes);
+        CHECK(w.flow.totals().landings == before.landings + 1);
+        CHECK_MESSAGE(w.broken.empty(), w.broken);
+        ++seen;
+    }
+    CHECK(seen >= 3);
+}
+
 TEST_CASE("airport flow: held while lining up, it asks again before it goes") {
     int tried = 0;
     for (std::uint32_t seed = 1; seed <= 200 && tried < 5; ++seed) {
