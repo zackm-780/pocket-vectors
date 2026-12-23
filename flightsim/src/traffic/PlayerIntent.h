@@ -84,6 +84,7 @@ private:
 
     PlayerSeen seen_, raw_;  // accepted, and the reading of the last update
     bool started_ = false;
+    bool rolled_ = false;  // the last the ground saw of it was a takeoff roll
     int touch_ = -1, left_ = -1, lastRunway_ = -1;  // on or low along: now, and for 1 s or more
     double touchFromS_ = 0, leftS_ = 0, lastLeftS_ = 0;
     struct Speed {

@@ -113,7 +113,7 @@ TEST_CASE("player intent: every row of the table") {
         {"landing on the parallel", -3 * nm, -900, 900, 0, 90, -500, D::Arriving, 2},
     };
     for (const Case& c : cases) {
-        CAPTURE(c.what);
+        INFO(std::string(c.what));
         Sim s;
         s.set(c.alongM, c.rightM, c.heightFt, c.offDeg, c.gsKt, c.vsFpm);
         s.step();
@@ -172,8 +172,10 @@ TEST_CASE("player intent: takeoff, and 60 s after it") {
     s.run(10, 2);
     CHECK(s.seen().doing == D::Departing);
     CHECK(s.seen().runway == 0);
+    s.heightFt = 30;  // level over the runway for a while, gaining speed
+    s.run(8, 2);
+    CHECK(s.seen().doing == D::Departing);
     s.vsFpm = 700;
-    s.heightFt = 1;
     const double offS = s.nowS();
     s.run(30);
     CHECK(s.seen().doing == D::Departing);

@@ -195,6 +195,7 @@ PlayerSeen PlayerIntent::read(const FieldRunways& runways, const PlayerView& pla
         const bool over =
             onPavement(r, p) && player.altMslFt - runways.surfaceFt(i, p.alongM) < kLowFt;
         if (over) touching = i;
+        if (over && rolled_) continue;  // lifting off and staying low is not arriving
         const bool cone = p.alongM < 0 && thrM <= kFinalM &&
                           std::atan2(std::fabs(p.rightM), -p.alongM) <= kConeRad &&
                           player.altMslFt - r.thrElevFt < kFinalFt;
@@ -226,6 +227,12 @@ PlayerSeen PlayerIntent::read(const FieldRunways& runways, const PlayerView& pla
         left_ = -1;  // taxied off: nothing has been left into the air
     }
     touch_ = touching;
+    if (player.onGround) {
+        const bool slowing = player.gsKt < kRollKt || player.gsKt < before.gsKt - kGainKt;
+        rolled_ = touching >= 0 && !slowing && (rolled_ || faster);
+    } else if (touching < 0) {
+        rolled_ = false;
+    }
 
     if (player.onGround) {
         if (touching >= 0) {
