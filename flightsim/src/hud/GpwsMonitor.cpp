@@ -159,7 +159,8 @@ void GpwsMonitor::update(const AircraftState& s, const AircraftProfile& profile,
                          const NavDatabase* navDb) {
     float dtS = lastSimS_ < 0 ? 0.0f : static_cast<float>(s.simTimeS - lastSimS_);
     lastSimS_ = s.simTimeS;
-    if (dtS < 0 || dtS > 0.5f) dtS = 0;
+    // A jump (restart, new flight) is not flight time. U4: a 0.1 s frame at 8x is 0.8 s.
+    if (dtS < 0 || dtS > 1.0f) dtS = 0;
     clockS_ += dtS;
     mask_ = 0;
     if (!s.valid || s.crashed) return;

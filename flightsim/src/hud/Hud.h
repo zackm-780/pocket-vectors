@@ -62,6 +62,10 @@ public:
     static bool applyActions(const ActionState& actions, HudOptions& options,
                              MessageQueue* messages);
 
+    // U4: "4X" in amber left of the flight time (nothing at 1x). draw() calls it in every declutter
+    // level and in the chase view; the app also draws it over the map page.
+    static void drawTimeScale(Renderer2D& r, int timeScale);
+
     void setOverlay(HudOverlay* overlay) { overlay_ = overlay; }
     // Forgets the speed trend, the warning ages and the speed-bug phase (new flight, restart).
     void reset();
