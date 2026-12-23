@@ -32,7 +32,7 @@ constexpr double kKeptFinalNm = 8, kResetFinalNm = 5, kResetClearNm = 2, kResetC
 constexpr double kMakeMinS = 20, kMakeMaxS = 60, kRetryS = 2;
 constexpr double kPlayerClearM = 150, kStoppedClearM = 60, kPlayerSpotM = 100;
 constexpr double kPlanSlackS = 15;  // on top of the book's numbers, for a plan
-constexpr double kDepartureGapS = 90;
+constexpr double kDepartureGapS = 120;
 constexpr double kPlayerTrackS = 90, kOtherTrackS = 180;
 // Approaches.
 constexpr double kDecisionFt = 300, kBreakOffFt = 500, kLandsFt = 100, kWatchFt = 400;
@@ -40,12 +40,14 @@ constexpr double kNoLastsS = 2, kSlowFromNm = 4, kLongestFinalNm = 8;
 constexpr double kOffNm = 2, kOffM = 100, kOffFt = 100;  // given way: go around
 constexpr double kOffNearNm = 0.5, kOffNearM = 5, kOffNearFt = 30;
 constexpr double kPlayerStaysS = 60, kPlayerEntersS = 30;
+constexpr double kPullOutS = 10;  // a player this short of a pavement is pulling onto it
 constexpr double kBesideM = 250;  // of the centerline: the player is watching from there
 constexpr float kRejectVr = 0.6f;
 // Leftovers.
 constexpr double kUnseenNm = 1.5, kSeenS = 90, kHoldS = 480;
 constexpr double kWayStepM = 20;  // how closely a way on the ground is looked along
-constexpr int kMaxLeftovers = 2;
+// Stopped beside the runway and on the way to it, at a target up to kSmallTarget and above it.
+constexpr int kSmallTarget = 3, kMaxLeftovers = 2, kMaxLeftoversBusy = 4;
 constexpr double kGoneFt = 6000;  // ahead of a follower, airborne (RunwayBook)
 constexpr double kTakeoffGapS = 60, kHeavyGapS = 120;
 constexpr float kHeavySpanM = 40;
@@ -434,6 +436,15 @@ struct AirportFlow::Impl {
         }
         return true;
     }
+    // While somebody waits to depart, a new plan to land leaves a gap for that in front of it.
+    double frontS(const Field& f, int runway, const Plane* self) const {
+        for (const Plane& p : planes)
+            if (p.id != 0 && &p != self && &fields[static_cast<std::size_t>(p.field)] == &f &&
+                (p.phase == FlowPhase::HoldShort || p.phase == FlowPhase::TaxiingBack) &&
+                f.runways.conflict(p.runway, runway))
+                return kDepartureGapS;
+        return kPlanSlackS;
+    }
     // How clear of everybody else a track stays: kClear when as clear as a plan has to be.
     int room(const FlightTrack& t, const Plane* self) {
         int best = kClear;
@@ -491,7 +502,7 @@ struct AirportFlow::Impl {
             return false;
         const std::uint32_t key = freeKey(p);
         const BookEntry e = finalEntry(p, key, l, nmToM(99));
-        if (key == 0 || !slot(f, e)) return false;
+        if (key == 0 || !slot(f, e, frontS(f, s.runway, &p))) return false;
         probe.followPath(scratch.path, 0, liftS, now);
         if (room(probe, &p) < kClear || !f.book.add(e)) return false;
         p.next = scratch;
@@ -763,6 +774,12 @@ struct AirportFlow::Impl {
         case FlowPhase::Outbound: p.pose = flyPath(s, p.path.path, p.distM, p.pose); return;
         case FlowPhase::Stopped:
         case FlowPhase::HoldShort: return;
+        case FlowPhase::LiningUp:
+            if (playerBlocksLineUp(p)) {
+                p.pose.gsKt = 0;
+                return;
+            }
+            break;
         case FlowPhase::TaxiingBack:
             if (!wayClear(p, p.move, p.moveS)) {  // somebody got into the way: wait
                 p.pose.gsKt = 0;
@@ -935,19 +952,47 @@ struct AirportFlow::Impl {
         begin(p, back, FlowPhase::TaxiingBack);
     }
 
+    // The runway in use, or a parallel one that arrivals are sent to instead of it.
+    static bool inUse(const Field& f, int runway) {
+        const double offRad =
+            wrapPi(f.runways[runway].courseTrueRad - f.runways[f.runway].courseTrueRad);
+        return runway == f.runway ||
+               (!f.runways.conflict(f.runway, runway) && std::fabs(offRad) < degToRad(15));
+    }
+    // Lining up, and the player is in the way: on what is left of it, or (while it is still off
+    // the runway) on or about to be on a pavement near where it goes.
+    bool playerBlocksLineUp(const Plane& p) {
+        if (!player().onGround) return false;
+        const Field& f = fieldOf(p);
+        const RunwayEnd& r = f.runways[p.runway];
+        const auto playerM = [&](double atS) {
+            const SurfaceMove::At at = p.move.at(atS);
+            const LatLon w = f.runways.at(p.runway, at.xM, at.yM);
+            return greatCircleDistM(w.latDeg, w.lonDeg, player().latDeg, player().lonDeg);
+        };
+        const bool off = std::fabs(p.move.at(p.moveS).yM) > r.halfWidthM + 10;
+        if (off && playerM(p.move.durationS) < nmToM(0.3) &&
+            playerOnPavement(f, p.runway, kPullOutS))
+            return true;
+        for (double atS = p.moveS;; atS += 2) {
+            const double s = std::min(atS, p.move.durationS);
+            if (playerM(s) < kStoppedClearM) return true;
+            if (s >= p.move.durationS) return false;
+        }
+    }
     // Once a second for those that wait or leave.
     void wait(Plane& p) {
         if (p.phase == FlowPhase::Outbound) return leave(p);
         const Field& f = fieldOf(p);
         if (p.phase == FlowPhase::Stopped) {
             if (unseen(p.pose)) return remove(p);
-            if (now - p.sinceS >= kSeenS && f.active && f.runway == p.runway) taxiBack(p);
+            if (now - p.sinceS >= kSeenS && f.active && inUse(f, p.runway)) taxiBack(p);
             return;
         }
         if (p.phase == FlowPhase::TaxiingBack && p.pose.gsKt == 0 && p.moveS > 0 && unseen(p.pose))
             return remove(p);  // held up where nobody sees it
         if (p.phase != FlowPhase::HoldShort) return;
-        if ((!f.active || f.runway != p.runway || now - p.sinceS > kHoldS) && unseen(p.pose))
+        if ((!f.active || !inUse(f, p.runway) || now - p.sinceS > kHoldS) && unseen(p.pose))
             return remove(p);
         lineUp(p);
     }
@@ -1046,17 +1091,12 @@ struct AirportFlow::Impl {
             (!resetClear(pose) ||
              (resetNm < kResetFinalNm && conflicts(f.runways, runway, f.intent.seen().runway))))
             return false;
-        // While somebody waits to depart, a new arrival leaves a gap for that in front of it.
-        double frontS = kPlanSlackS;
-        for (const Plane& p : planes)
-            if (p.id != 0 && p.phase == FlowPhase::HoldShort &&
-                f.runways.conflict(p.runway, runway))
-                frontS = kDepartureGapS;
+        const double gapS = frontS(f, runway, nullptr);
         Landing l;
         double limitKt = 0;
         while (true) {  // too early for a slot: once more, slowed
             if (!landing(s, f, scratch, distM, now, limitKt, 0, nullptr, l)) return false;
-            if (slot(f, finalEntry(runway, typeIndex, 0, l, scratch.thrM - distM), frontS)) break;
+            if (slot(f, finalEntry(runway, typeIndex, 0, l, scratch.thrM - distM), gapS)) break;
             if (limitKt > 0 || circuit) return false;
             limitKt = slowKt(t);
         }
@@ -1167,6 +1207,17 @@ struct AirportFlow::Impl {
         const std::array<int, kPhases> n = phasesAt(f);
         return std::accumulate(n.begin(), n.end(), 0) - of(n, FlowPhase::Outbound);
     }
+    // Those left standing beside the runway, and those on their way to a full stop.
+    int leftovers(const Field& f) const {
+        int n = 0;
+        for (const Plane& p : planes) {
+            if (p.id == 0 || &fields[static_cast<std::size_t>(p.field)] != &f) continue;
+            const bool landing = p.phase == FlowPhase::Approach || p.phase == FlowPhase::Landing;
+            n += (landing && p.laps == 0) || p.phase == FlowPhase::Vacating ||
+                 (p.phase == FlowPhase::Stopped && now - p.sinceS > kSeenS);
+        }
+        return n;
+    }
     void make() {
         if (in->timeScale >= 4) return;
         for (Field& f : fields) {
@@ -1178,8 +1229,8 @@ struct AirportFlow::Impl {
             const int holding = of(n, FlowPhase::HoldShort) + of(n, FlowPhase::TaxiingBack);
             const int going = holding + of(n, FlowPhase::LiningUp) + of(n, FlowPhase::Rolling);
             // One place is kept for a departure; otherwise about one of each.
-            const bool arrive = of(n, FlowPhase::Stopped) < kMaxLeftovers &&
-                                (f.target == 1 || coming < f.target - 1) &&
+            const int most = f.target <= kSmallTarget ? kMaxLeftovers : kMaxLeftoversBusy;
+            const bool arrive = leftovers(f) < most && (f.target == 1 || coming < f.target - 1) &&
                                 (coming <= going || rng.uniform() < 0.5);
             const bool made = arrive ? arrival(f, 0) : holding == 0 && departure(f, false);
             f.makeS = now + (made ? rng.uniform(kMakeMinS, kMakeMaxS) : kRetryS);
