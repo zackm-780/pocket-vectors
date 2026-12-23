@@ -45,6 +45,7 @@ flightsim/
     nav/                            NavDatabase, FlightPlan, FMS IO, procedures,    N2, N3, N4, N5
                                     Navigator, ApproachBuilder, MagVar
     autopilot/                      Autopilot, FlightDirector, AutoThrottle         N6
+    traffic/                        other aircraft: paths, pool, airports, radio    A1, A3-A8
     hud/                            Renderer2D, StrokeFont, Hud, NavHud             H1, H2, H3
     ui/                             menu framework, screens, on-screen keyboard,    H4, H5
                                     MapPage
@@ -75,6 +76,7 @@ loop:
           final = autopilot.update(pilot, aircraftState, navState, kSimDtS)
           flightModel.step(final, kSimDtS)                // JSBSim Run()
           aircraftState = flightModel.state()
+          traffic.tick(playerView, simTimeS)              // every 12th step: 10 Hz of sim time (A1)
           accumulatorS -= kSimDtS
       navState = navigator.update(aircraftState, dtS)
   terrain.update(cameraGeo)                               // schedule loads, publish finished tiles
