@@ -42,7 +42,8 @@ struct FlightLogEntry {
     // U1: the landing score of the last landing or crash.
     int score = -1;    // -1 = not scored: never landed, or a row from before 1.5
     char grade = '-';  // A..E, F = crash
-    // Where and how the scored contact was; absent off the runway or when not measured.
+    // How the scored contact was, absent when not measured; where it was (dist, offset), absent
+    // also off the runway.
     std::optional<float> tdDistFt, tdOffsetM, tdIasKt, tdBankDeg;
     double fuelUsedLbs() const { return fuelStartLbs - fuelEndLbs; }
 };

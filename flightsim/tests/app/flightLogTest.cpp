@@ -409,6 +409,10 @@ TEST_CASE("app: the score goes into the log entry, with the runway under the whe
     CHECK(e.arrRunway == "27");
     CHECK(e.touchdownFpm == doctest::Approx(500));
     CHECK_FALSE(e.tdDistFt);
+    CHECK_FALSE(e.tdOffsetM);
+    REQUIRE((e.tdIasKt && e.tdBankDeg));  // measured at any contact
+    CHECK(*e.tdIasKt == doctest::Approx(70));
+    CHECK(*e.tdBankDeg == doctest::Approx(1));
 
     e.tdDistFt = 5.0f;
     LandingScore crash;  // a crash that was not measured
@@ -418,4 +422,6 @@ TEST_CASE("app: the score goes into the log entry, with the runway under the whe
     CHECK(e.grade == 'F');
     CHECK(e.touchdownFpm == doctest::Approx(500));
     CHECK_FALSE(e.tdDistFt);
+    CHECK_FALSE(e.tdIasKt);
+    CHECK_FALSE(e.tdBankDeg);
 }

@@ -223,13 +223,13 @@ void applyLanding(FlightLogEntry& e, const LandingScore& l) {
     if (!l.measured) return;
     const LandingContact& c = l.contact;
     e.touchdownFpm = c.sinkFpm;
+    e.tdIasKt = c.iasKt;  // measured at any contact, the runway numbers only on a runway
+    e.tdBankDeg = c.bankDeg;
     if (!c.onRunway) return;
     e.arrAirport = c.airportIdent;
     e.arrRunway = c.runwayIdent;
     e.tdDistFt = c.distFt;
     e.tdOffsetM = c.offsetM;
-    e.tdIasKt = c.iasKt;
-    e.tdBankDeg = c.bankDeg;
 }
 
 // ---- CSV ------------------------------------------------------------------------------------------
