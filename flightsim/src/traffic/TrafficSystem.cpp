@@ -241,8 +241,8 @@ void TrafficSystem::giveWay(int slot, const PlayerView& player, double pathRiseF
 }
 
 // The one to give way to among the other traffic: every airborne airport aircraft, and with one of
-// those in the pool also enroute ones in a lower slot, so that of two only one moves. The one being avoided is kept while it conflicts,
-// and after that for as long as the way back takes.
+// those in the pool also enroute ones in a lower slot, so that of two only one moves. The one being
+// avoided is kept while it conflicts, and after that for as long as the way back takes.
 bool TrafficSystem::trafficToAvoid(int slot, double pathRiseFps, PlayerView& out) {
     Slot& s = slots_[static_cast<size_t>(slot)];
     // Among themselves only while there is airport traffic about; away from it they fly as before.

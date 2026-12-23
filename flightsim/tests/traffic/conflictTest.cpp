@@ -1078,7 +1078,7 @@ TEST_CASE("traffic: giving way and the alert allocate nothing and repeat exactly
     CHECK(allocations == 0);
 }
 
-// ---- A5: enroute traffic gives way to other traffic ----------------------------------------------
+// ---- A5: enroute traffic gives way to other traffic ---------------------------------------------
 
 namespace {
 
