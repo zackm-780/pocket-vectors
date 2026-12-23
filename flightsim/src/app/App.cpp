@@ -96,7 +96,8 @@ void printSummary(const Simulation& sim, double simulatedS) {
         s.crashed ? "CRASHED (" : "ok", s.crashed ? s.crashReason : "", s.crashed ? ")" : "");
 }
 
-int runHeadless(Simulation& sim, const CliOptions& opt, terrain::TerrainService* terrainSvc) {
+int runHeadless(Simulation& sim, const CliOptions& opt, terrain::TerrainService* terrainSvc,
+                const std::function<void(bool, bool)>& frame) {  // U1: FlightSession::frame
     const double durationS = opt.durationS > 0 ? opt.durationS : kDefaultHeadlessDurationS;
     const long steps = static_cast<long>(durationS * kSimHz + 0.5);
     GpwsMonitor gpws;  // X2
@@ -107,6 +108,7 @@ int runHeadless(Simulation& sim, const CliOptions& opt, terrain::TerrainService*
         for (GpwsEvent ev; gpws.consumeEvent(ev);)
             LOG_INFO("GPWS t=%.1f s: %s (agl %.0f ft)", sim.aircraft().simTimeS, ev.text,
                      sim.aircraft().altAglFt);
+        frame(false, gpws.warnings() != 0);  // U1
         // W1: integrate finished tiles and keep the load ring on the aircraft.
         if (terrainSvc) terrainSvc->update(sim.aircraft().latDeg, sim.aircraft().lonDeg);
         // I1: [scenario] end_agl_ft: stop on the way down (a coupled-approach demo ends before the
@@ -1039,9 +1041,15 @@ int App::run() {
     bool flightBegun = false;  // a menu-started flight exists (else the default one stays unsaved)
 
     // U2, U5: the flight log and the resume files (interactive runs only, like last_flight.ini).
-    FlightSession session(sim, navDb,
-                          {paths.conf("flightlog.csv"), paths.conf("flightlog_open.csv"),
-                           paths.conf("resume.ini"), paths.conf("resume_plan.fms")});
+    // U1: the session runs in every run (the landing score); the others write nothing, unless the
+    // dev hook FSIM_FLIGHT_LOG=<file> names a log for them.
+    FlightSession::Files files;
+    if (interactiveRun)
+        files = {paths.conf("flightlog.csv"), paths.conf("flightlog_open.csv"),
+                 paths.conf("resume.ini"), paths.conf("resume_plan.fms")};
+    else if (const char* env = std::getenv("FSIM_FLIGHT_LOG"))
+        files.log = env;
+    FlightSession session(sim, navDb, files);
     if (interactiveRun) session.recover();
     const auto rememberFlight = [&]() {  // P3
         Scenario last = sim.scenario();
@@ -1050,15 +1058,14 @@ int App::run() {
         settings.lastAircraft = last.aircraftId;
     };
     const auto flightBegins = [&]() {
-        if (!interactiveRun) return;
         session.started();
+        if (!interactiveRun) return;
         rememberFlight();  // U5: also here, because Select + Start can kill the game
     };
 
     FlightHooks hooks;
     hooks.loadResume = loadResumeFile;
-    if (interactiveRun)
-        hooks.frame = [&](bool paused, bool gpwsWarning) { session.frame(paused, gpwsWarning); };
+    hooks.frame = [&](bool paused, bool gpwsWarning) { session.frame(paused, gpwsWarning); };
     hooks.begin = [&](const Scenario& sc, std::string& err) {
         session.beforeStart();
         prepareGround(sc);
@@ -1074,10 +1081,10 @@ int App::run() {
         return true;
     };
     if (!startInMenu) flightBegins();  // --scenario / --resume start flying at once
-    const int rc = options_.headless ? runHeadless(sim, options_, terrainSvc.get())
+    const int rc = options_.headless ? runHeadless(sim, options_, terrainSvc.get(), hooks.frame)
                                      : runWindowed(sim, options_, paths, terrainSvc.get(), settings,
                                                    hooks, startInMenu);
-    if (interactiveRun) session.quit();
+    session.quit();
     if (rc == 0 && interactiveRun && (!startInMenu || flightBegun)) {  // P3: remember the flight
         rememberFlight();
         settings.save(paths.conf("settings.ini"));
