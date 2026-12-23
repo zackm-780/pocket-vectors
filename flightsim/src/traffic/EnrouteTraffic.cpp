@@ -431,7 +431,7 @@ void TrafficSystem::followRoute(int slot) {
     Slot& s = slots_[static_cast<size_t>(slot)];
     const TrafficAircraft& a = pool_[static_cast<size_t>(slot)];
     const double alongM = alongRouteM(s.route.originLatDeg, s.route.originLonDeg,
-                                      s.route.bearingTrueRad, {a.cur.latDeg, a.cur.lonDeg});
+                                      s.route.bearingTrueRad, {s.onPath.latDeg, s.onPath.lonDeg});
     const TrafficType& t = type(a.typeIndex);
     Look look;
     lookAhead(s.route, alongM, look);
@@ -442,15 +442,15 @@ void TrafficSystem::followRoute(int slot) {
         // counts), or the present one if that is faster.
         const double topFt = levelOver(s.cruiseAltFt, highestFt);
         const double gsKt =
-            std::max<double>(a.cur.gsKt, groundSpeedKt(t, topFt, a.cur.trackTrueRad));
-        const double dueFt = dueFloorFt(look.data(), kLookSamples, a.cur.altMslFt, s.cruiseAltFt,
+            std::max<double>(s.onPath.gsKt, groundSpeedKt(t, topFt, s.onPath.trackTrueRad));
+        const double dueFt = dueFloorFt(look.data(), kLookSamples, s.onPath.altMslFt, s.cruiseAltFt,
                                         climbFtPerNm(t, gsKt), climbLeadNm(gsKt));
         targetFt = levelOver(s.cruiseAltFt, dueFt);
     }
     if (targetFt <= s.cruiseAltFt && s.path.lengthM() - s.distM >= nmToM(kExtendNm)) return;
     TrafficPath next;
-    const bool climbing = a.cur.altMslFt < s.cruiseAltFt - 1.0;
-    if (!layRoute(s.route, t, a.cur, targetFt, climbing, next)) return;
+    const bool climbing = s.onPath.altMslFt < s.cruiseAltFt - 1.0;
+    if (!layRoute(s.route, t, s.onPath, targetFt, climbing, next)) return;
     s.path = next;
     s.distM = 0;
     s.cruiseAltFt = targetFt;

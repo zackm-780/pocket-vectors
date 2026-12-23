@@ -78,46 +78,12 @@ bool evictBefore(const TrafficAircraft& a, double aDistNm, const TrafficAircraft
     return ra == rb && aDistNm > bDistNm;
 }
 
-// In a flat frame on the player, both moving in straight lines: the times they are too close
-// sideways and the times they are too close in height, and whether the two overlap.
 bool clearOfPlayer(const TrafficPose& pose, const PlayerView& player, double horizonS) {
     // A margin for the curve of the earth and of the two tracks.
     constexpr double kMarginNm = 0.2;
-    const double radiusM = nmToM(kSeparationNm + kMarginNm);
-    const double distM = greatCircleDistM(player.latDeg, player.lonDeg, pose.latDeg, pose.lonDeg);
-    const double brgRad =
-        initialBearingTrueRad(player.latDeg, player.lonDeg, pose.latDeg, pose.lonDeg);
-    const double e = distM * std::sin(brgRad), n = distM * std::cos(brgRad);
-    const double gs = ktToMps(pose.gsKt), playerGs = ktToMps(player.gsKt);
-    const double we = gs * std::sin(pose.trackTrueRad) - playerGs * std::sin(player.trackTrueRad);
-    const double wn = gs * std::cos(pose.trackTrueRad) - playerGs * std::cos(player.trackTrueRad);
-
-    constexpr double kForeverS = 1e12;
-    double fromS = -kForeverS, toS = kForeverS;
-    const double a = we * we + wn * wn;
-    const double b = 2.0 * (e * we + n * wn);
-    const double c = e * e + n * n - radiusM * radiusM;
-    if (a < 1e-9) {
-        if (c >= 0) return true;
-    } else {
-        const double disc = b * b - 4.0 * a * c;
-        if (disc <= 0) return true;
-        fromS = (-b - std::sqrt(disc)) / (2.0 * a);
-        toS = (-b + std::sqrt(disc)) / (2.0 * a);
-    }
-
-    const double dzFt = pose.altMslFt - player.altMslFt;
-    const double wzFtps = -player.vsFpm / 60.0;  // the aircraft is level
-    if (std::fabs(wzFtps) < 1e-9) {
-        if (std::fabs(dzFt) >= kSeparationFt) return true;
-    } else {
-        const double t1 = (-kSeparationFt - dzFt) / wzFtps;
-        const double t2 = (kSeparationFt - dzFt) / wzFtps;
-        fromS = std::max(fromS, std::min(t1, t2));
-        toS = std::min(toS, std::max(t1, t2));
-    }
-    const bool conflict = fromS < toS && toS > 0 && fromS < horizonS;
-    return !conflict;
+    RelativeMotion m = relativeMotion(pose, player);
+    m.upFps = -player.vsFpm / 60.0;  // the aircraft is level
+    return !predict(m, kSeparationNm + kMarginNm, kSeparationFt, horizonS).conflict;
 }
 
 bool wouldBeSeen(const TrafficPose& pose, float wingspanM, const PlayerView& player) {
@@ -152,7 +118,8 @@ void TrafficSystem::configure(const TrafficOptions& options, const NavDatabase& 
     jetFields_.clear();
     otherFields_.clear();
     light_.made = jet_.made = false;
-    if (density_ != TrafficDensity::Off) listAirports();
+    // Also for placed aircraft alone: the alert asks whether the player is on a final.
+    if (enabled_) listAirports();
 }
 
 void TrafficSystem::reset(const PlayerView& player, std::uint32_t seed, double simTimeS) {
@@ -178,17 +145,19 @@ void TrafficSystem::tick(const PlayerView& player, double simTimeS) {
         if (!a.active()) continue;
         Slot& s = slots_[static_cast<size_t>(i)];
         a.prev = a.cur;
+        const double wasFt = s.onPath.altMslFt;
         if (a.placed) {
-            a.cur =
+            s.onPath =
                 placedPose(placed_[static_cast<size_t>(s.placement)], s.placedOnGround, simTimeS);
-            continue;
+        } else {
+            s.distM = std::min(s.distM + ktToMps(s.onPath.gsKt) * kTrafficTickS, s.path.lengthM());
+            s.onPath = s.path.sample(s.distM);
+            finishPose(s.onPath, type(a.typeIndex), a.state);
+            // Once a second each, spread over the ticks.
+            if (s.onRoute && (ticks_ + static_cast<std::uint32_t>(i)) % kTicksPerSecond == 0)
+                followRoute(i);
         }
-        s.distM = std::min(s.distM + ktToMps(a.cur.gsKt) * kTrafficTickS, s.path.lengthM());
-        a.cur = s.path.sample(s.distM);
-        finishPose(a.cur, type(a.typeIndex), a.state);
-        // Once a second each, spread over the ticks.
-        if (s.onRoute && (ticks_ + static_cast<std::uint32_t>(i)) % kTicksPerSecond == 0)
-            followRoute(i);
+        giveWay(i, player, (s.onPath.altMslFt - wasFt) / kTrafficTickS);
     }
 
     for (int i = 0; i < kMaxTraffic; ++i) {
@@ -223,6 +192,30 @@ int TrafficSystem::poolLimit() const {
 
 int TrafficSystem::enrouteLimit() const {
     return density_ == TrafficDensity::Light ? kMaxEnrouteLight : kMaxEnroute;
+}
+
+// Where the aircraft really is: on its path, or off it to stay out of the player's way.
+void TrafficSystem::giveWay(int slot, const PlayerView& player, double pathRiseFps) {
+    TrafficAircraft& a = pool_[static_cast<size_t>(slot)];
+    Slot& s = slots_[static_cast<size_t>(slot)];
+    const bool held = a.placed && placed_[static_cast<size_t>(s.placement)].at.hold;
+    if (!held) {
+        // Not while the player is on the ground: arrivals must get past one who holds short.
+        const bool may = !player.onGround && !s.onPath.onGround && a.state != TrafficState::Taxi &&
+                         a.state != TrafficState::Parked;
+        if (may || s.giveWay.active)
+            stepGiveWay(s.giveWay, s.onPath, pathRiseFps, type(a.typeIndex), player, may,
+                        *terrain_);
+    }
+    a.cur = s.giveWay.active ? displaced(s.onPath, s.giveWay, pathRiseFps) : s.onPath;
+}
+
+bool TrafficSystem::givingWay(int slot) const {
+    return slot >= 0 && slot < kMaxTraffic && slots_[static_cast<size_t>(slot)].giveWay.active;
+}
+
+bool TrafficSystem::playerOnFinal(const PlayerView& player) const {
+    return !player.onGround && playerFinals(player).count > 0;
 }
 
 TrafficPose TrafficSystem::pose(int slot, double alpha) const {
@@ -318,6 +311,7 @@ int TrafficSystem::activate(TrafficState state, int typeIndex, const TrafficPose
     a.state = state;
     a.placed = placed;
     a.prev = a.cur = pose;
+    slots_[static_cast<size_t>(i)].onPath = pose;
     ++counters_.created;
     post(TrafficEventKind::Created, a, TrafficState::None, simTimeS);
     if (!placed && state == TrafficState::Enroute) startWait(simTimeS);

@@ -10,6 +10,7 @@
 #include <memory>
 #include <vector>
 
+#include "traffic/Collision.h"
 #include "traffic/trafficFixture.h"
 
 using namespace fsim;
@@ -20,6 +21,37 @@ namespace {
 
 double secondsSince(std::chrono::steady_clock::time_point t) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
+}
+
+// A3: points the player at where the nearest aircraft will be, a minute or more from now, at its
+// height then, and holds that course: traffic that has to give way.
+void aimAtTraffic(Player& player, const TrafficSystem& system) {
+    const PlayerView& v = player.view;
+    const TrafficPose* best = nullptr;
+    double bestS = 180;
+    for (const TrafficAircraft& a : system.aircraft()) {
+        if (!a.active()) continue;
+        const RelativeMotion m = relativeMotion(a.cur, v);
+        const double ve = ktToMps(a.cur.gsKt) * std::sin(a.cur.trackTrueRad);
+        const double vn = ktToMps(a.cur.gsKt) * std::cos(a.cur.trackTrueRad);
+        double tS = 0;
+        for (int k = 0; k < 8; ++k)
+            tS = std::hypot(m.eastM + ve * tS, m.northM + vn * tS) / ktToMps(v.gsKt);
+        if (tS >= 60 && tS < bestS) {
+            best = &a.cur;
+            bestS = tS;
+        }
+    }
+    if (!best) return;
+    const RelativeMotion m = relativeMotion(*best, v);
+    const double east = m.eastM + ktToMps(best->gsKt) * std::sin(best->trackTrueRad) * bestS;
+    const double north = m.northM + ktToMps(best->gsKt) * std::cos(best->trackTrueRad) * bestS;
+    player.turnDegPerS = 0;
+    player.view.trackTrueRad = static_cast<float>(wrap2Pi(std::atan2(east, north)));
+    player.view.headingTrueRad = player.view.trackTrueRad;
+    player.view.vsFpm =
+        static_cast<float>(std::clamp(m.upFt / bestS * 60 + best->vsFpm, -2000.0, 2000.0));
+    player.ceilingFt = 1e9;
 }
 
 // A circle of 24 short legs around the middle of the country.
@@ -48,6 +80,12 @@ TEST_CASE("traffic: soak, four hours and five seeds") {
         if (nmBetween(a.latDeg, a.lonDeg, kLat0Deg, kLon0Deg) < 30) field = &a;
     REQUIRE(field != nullptr);
 
+    // A3: with the alert running, and the player in the biggest aircraft there is.
+    const AircraftShape shape = shippedTypes()[static_cast<size_t>(typeIndex("B747"))].shape;
+    TrafficAlert alert;
+    int hits = 0, gaveWay = 0;
+    std::array<std::uint32_t, kMaxTraffic> gaveWayId{};
+
     const auto start = std::chrono::steady_clock::now();
     for (std::uint32_t seed = 1; seed <= 5; ++seed) {
         CAPTURE(seed);
@@ -63,7 +101,23 @@ TEST_CASE("traffic: soak, four hours and five seeds") {
             default: player = flying(at(-520, 0), 1500, 90, 270);  // nothing out there
             }
             flight.reset(seed * 100 + part);
-            flight.run(1200);
+            alert.reset();
+            for (int tick = 0; tick < 12000; ++tick) {
+                if (part % 4 != 0 && part % 4 != 3 && tick % 1500 == 750)
+                    aimAtTraffic(player, *system);
+                const PlayerView last = player.view;
+                flight.run(kTrafficTickS);
+                alert.update(system->aircraft(), player.view,
+                             player.view.altAglFt < 400 && system->playerOnFinal(player.view),
+                             flight.simTimeS);
+                hits += playerHit(*system, shape, last, player.view).kind != HitKind::None;
+                for (int i = 0; i < kMaxTraffic; ++i) {
+                    const size_t k = static_cast<size_t>(i);
+                    if (!system->givingWay(i) || gaveWayId[k] == system->aircraft()[k].id) continue;
+                    gaveWayId[k] = system->aircraft()[k].id;
+                    ++gaveWay;
+                }
+            }
         }
         CHECK_MESSAGE(rules.broken == 0, rules.first);
         CHECK(rules.created > 20);
@@ -71,9 +125,13 @@ TEST_CASE("traffic: soak, four hours and five seeds") {
         CHECK(rules.ticks == 144000);
     }
     const double tookS = secondsSince(start);
-    char line[80];
-    std::snprintf(line, sizeof line, "soak: 20 h of sim time in %.2f s", tookS);
+    char line[120];
+    std::snprintf(line, sizeof line,
+                  "soak: 20 h of sim time in %.2f s; %d gave way, %u alerts, %d hits", tookS,
+                  gaveWay, alert.count(), hits);
     MESSAGE(line);
+    CHECK(hits == 0);
+    CHECK(gaveWay > 10);  // the aimed legs do meet traffic
     CHECK(tookS < 20);
 }
 
@@ -104,6 +162,44 @@ TEST_CASE("traffic: the cost of a tick with twelve aircraft") {
     MESSAGE(line);
     CHECK(aircraft > 10 * kTicks);
     CHECK(meanUs < 100);
+}
+
+TEST_CASE("traffic: the cost of a tick with aircraft giving way") {
+    const VectorNavDb db;
+    const FlatTerrain terrain;
+    // Twelve from all round, one every few seconds, at a player who hangs where their lines cross.
+    const Player player = flying(at(0, 0), 3000, 0, 0);
+    TrafficOptions options = normalOptions();
+    for (int i = 0; i < kMaxTraffic; ++i) {
+        const double bearingDeg = 30.0 * i, atS = 60 + 3.0 * i;
+        TrafficPlacement p;
+        p.typeId = "c172p";
+        destinationPoint(player.view.latDeg, player.view.lonDeg, degToRad(bearingDeg),
+                         ktToMps(100) * atS, p.latDeg, p.lonDeg);
+        p.altMslFt = 3000;
+        p.trackTrueDeg = wrap360(bearingDeg + 180);
+        p.gsKt = 100;
+        p.durationS = 3600;
+        options.placed.push_back(p);
+    }
+    auto system = std::make_unique<TrafficSystem>();
+    system->configure(options, db, terrain, shippedTypes());
+    system->reset(player.view, 1);
+    constexpr long kTicks = 1200;
+    long giving = 0;
+    double totalUs = 0;
+    for (long tick = 1; tick <= kTicks; ++tick) {
+        const auto start = std::chrono::steady_clock::now();
+        system->tick(player.view, static_cast<double>(tick) * kTrafficTickS);
+        totalUs += secondsSince(start) * 1e6;
+        for (int i = 0; i < kMaxTraffic; ++i) giving += system->givingWay(i) ? 1 : 0;
+    }
+    char line[100];
+    std::snprintf(line, sizeof line, "mean tick: %.2f us with %d aircraft, %.1f of them giving way",
+                  totalUs / kTicks, system->count(), static_cast<double>(giving) / kTicks);
+    MESSAGE(line);
+    CHECK(giving > 5 * kTicks);
+    CHECK(totalUs / kTicks < 100);
 }
 
 TEST_CASE("traffic: the longest tick with 15,000 airports") {
