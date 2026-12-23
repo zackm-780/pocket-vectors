@@ -8,15 +8,20 @@
 //   In flight (Pause button): Pause menu -> Resume / Flight plan / Restart / New flight / Settings /
 //                             Quit to menu / Quit / Help / Mini nav / Overlays
 //   After a landing / crash:  Debrief -> Fly it again / Continue / New flight / Quit to menu (U1)
+//   Challenges (U6):          Main -> Challenges -> a challenge or RANDOM LANDING; its debrief ->
+//                             Fly it again / Next challenge / Challenges / Quit to menu
 //
 // Screens (internal, see MenuScreens.cpp) are pushed and popped through deferred commands, so a
 // screen may request navigation from inside its own update().
 
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "app/Challenge.h"     // U6
 #include "app/LandingScore.h"  // U1
 #include "app/Scenario.h"
 #include "app/Settings.h"
@@ -52,7 +57,8 @@ enum class ScreenId {
     Procedure,   // N8: SID / STAR / transition lists
     FlightLog,   // U2: past flights (main menu)
     Conditions,  // U3: time, weather and wind of a new flight
-    Debrief      // U1: after a landing or a crash
+    Debrief,     // U1: after a landing or a crash
+    Challenges   // U6: the list of challenges (main menu)
 };
 const char* screenName(ScreenId id);
 
@@ -98,6 +104,11 @@ struct MenuEnv {
     std::string attributionPath;          // data/ATTRIBUTION.txt, optional
     double refLatDeg = 0, refLonDeg = 0;  // nearest-airport reference when no flight is active
     bool hasRef = false;
+    // U6: assets/challenges and conf/challenges.csv; empty = no challenges / no results. The
+    // ground under RANDOM LANDING's final; empty = not checked.
+    std::string challengeDir;
+    std::string challengeResultsPath;
+    GroundElevFn groundElevFt;
 };
 
 // What the pause menu may look at and change while a flight exists.
@@ -113,6 +124,7 @@ struct LandingDebrief {
     LandingScore landing;
     double flightS = 0;
     std::string aircraftId, crashReason;
+    std::optional<ChallengeDebrief> challenge{};  // U6: the flight was a challenge
 };
 
 class MenuSystem;
@@ -144,7 +156,8 @@ public:
     void openDebrief(const LandingDebrief& debrief);
     // Canned screens for screenshots and tests (documented in src/ui/README.md):
     //   main | setup | aircraft | airport[:TEXT] | runway[:ICAO] | start | conditions |
-    //   plan[:FILE] | approach[:FILE] | settings | pause | flightplan | confirm
+    //   plan[:FILE] | approach[:FILE] | settings | pause | flightplan | confirm |
+    //   challenges[:ID]
     // Returns false (with `error`) for an unknown spec.
     bool openCanned(const std::string& spec, std::string& error);
     void close();
@@ -190,6 +203,10 @@ public:
     // U1: QUICK FLIGHT: the c172p on a 6 NM final to KPDX 28L with its ILS, few clouds and a light
     // wind ahead (XTST 27 without that runway). setup() is left as it is.
     Scenario quickFlightScenario() const;
+    // U6: RANDOM LANDING: setup()'s aircraft on a 5 NM final to a runway long enough for it, within
+    // 150 NM of setup()'s airport, in SURPRISE ME conditions. The same for the same seed (the clock
+    // aside, which only REAL TIME NOW uses). Nullopt: no runway in range.
+    std::optional<Scenario> randomLandingScenario(std::uint32_t seed) const;
 
     // Last gamepad event, copied in by the app each frame for the Help button test.
     struct PadProbeView {

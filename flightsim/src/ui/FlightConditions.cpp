@@ -236,8 +236,10 @@ FlightConditions surpriseConditions(std::uint32_t seed, AircraftCategory categor
 
 world::CloudMode cloudModeForFlight(world::CloudMode setting, const Scenario& s) {
     if (setting == world::CloudMode::Off) return setting;
-    return conditionsFromScenario(s).weather == WeatherChoice::AsReported ? setting
-                                                                          : world::CloudMode::Auto;
+    // U6: a challenge's clouds are its own.
+    const bool own =
+        !s.challengeId.empty() || conditionsFromScenario(s).weather != WeatherChoice::AsReported;
+    return own ? world::CloudMode::Auto : setting;
 }
 
 // ---- text ------------------------------------------------------------------------------------------

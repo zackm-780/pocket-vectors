@@ -10,6 +10,7 @@
 #include "core/Paths.h"
 #include "core/SyntheticNavDb.h"
 #include "nav/FlightPlan.h"
+#include "sim/ProfileLoader.h"  // U6: RANDOM LANDING
 #include "ui/MenuScreens.h"
 
 namespace fsim {
@@ -35,6 +36,16 @@ private:
     std::function<void(MenuSystem&)> run_;
 };
 
+// U1: the start runway's ILS, when it has one.
+void selectIls(const MenuSystem& m, FlightSetup& f) {
+    for (const ApproachChoice& c : approachChoices(m.nav(), f.airportIdent, f.runwayIdent,
+                                                   m.env().navDir, m.approachProvider()))
+        if (c.kind == ApproachKind::Ils) {
+            f.setApproach(c.id);
+            return;
+        }
+}
+
 }  // namespace
 
 const char* screenName(ScreenId id) {
@@ -57,7 +68,8 @@ const char* screenName(ScreenId id) {
     case ScreenId::Confirm: return "confirm";
     case ScreenId::Help: return "help";
     case ScreenId::Procedure: return "procedure";
-    case ScreenId::Debrief: return "debrief";  // U1
+    case ScreenId::Debrief: return "debrief";        // U1
+    case ScreenId::Challenges: return "challenges";  // U6
     }
     return "?";
 }
@@ -132,18 +144,47 @@ Scenario MenuSystem::quickFlightScenario() const {  // U1
     f.airportIdent = haveHome ? "KPDX" : SyntheticNavDb::kIdent;
     f.runwayIdent = haveHome ? "28L" : "27";
     f.startType = StartType::Final6Nm;
-    for (const ApproachChoice& c :
-         approachChoices(*env_.nav, f.airportIdent, f.runwayIdent, env_.navDir, provider_))
-        if (c.kind == ApproachKind::Ils) {
-            f.setApproach(c.id);
-            break;
-        }
+    selectIls(*this, f);
     f.conditions.weather = WeatherChoice::Few;
     f.conditions.wind = WindChoice::Light;
     f.conditions.windFrom = WindFrom::Ahead;
     // No time choice, so the clock is not used.
     Scenario s = f.buildScenario("", *env_.nav, world::UtcTime{});
     s.quickFlight = true;
+    return s;
+}
+
+std::optional<Scenario> MenuSystem::randomLandingScenario(std::uint32_t seed) const {  // U6
+    const AircraftEntry* entry = aircraftEntry(setup_.aircraftId);
+    if (!entry) return std::nullopt;
+    AircraftProfile profile;
+    std::string error;
+    if (!loadAircraftProfile(Paths::join(env_.aircraftDir, entry->id + ".ini"), profile, error)) {
+        LOG_WARN("menu: %s", error.c_str());
+        return std::nullopt;
+    }
+    double latDeg = 0, lonDeg = 0;
+    if (const Airport* last = env_.nav->findAirport(setup_.airportIdent)) {
+        latDeg = last->latDeg;
+        lonDeg = last->lonDeg;
+    } else {
+        referencePosition(latDeg, lonDeg);
+    }
+    const LandingSite site = pickRandomLanding(*env_.nav, latDeg, lonDeg,
+                                               kRandomRunwayFactor * landingDistanceFt(profile),
+                                               setup_.airportIdent, env_.groundElevFt, seed);
+    if (!site.runway) return std::nullopt;
+    FlightSetup f;
+    f.aircraftId = entry->id;
+    f.airportIdent = site.airport->ident;
+    f.runwayIdent = site.runway->ident;
+    f.startType = StartType::Final6Nm;
+    selectIls(*this, f);
+    f.conditions = surpriseConditions(seed, entry->category, !f.approachId.empty());
+    world::UtcTime nowUtc;
+    world::parseUtc(formatUtcNow(), nowUtc);
+    Scenario s = f.buildScenario("", *env_.nav, nowUtc);
+    s.distanceNm = kRandomFinalNm;
     return s;
 }
 
@@ -453,12 +494,16 @@ bool MenuSystem::openCanned(const std::string& spec, std::string& error) {
     } else if (name == "help") {
         stack_.push_back(makeMainScreen(*this));
         stack_.push_back(makeHelpScreen(*this, arg));
+    } else if (name == "challenges") {  // U6: challenges:ID selects that one
+        stack_.push_back(makeMainScreen(*this));
+        stack_.push_back(makeChallengeScreen(*this, arg));
     } else {
         error = "unknown menu screen '" + name +
                 "' (main, setup, aircraft, airport[:TEXT], runway[:ICAO], start, conditions, "
                 "plan[:FILE], "
                 "approach[:FILE], settings, flightlog[:N], pause, flightplan[:newdest:ICAO], "
-                "directto:IDENT, newdest:ICAO, confirm, help[:PAGE]; plan:none = no plan)";
+                "directto:IDENT, newdest:ICAO, confirm, help[:PAGE], challenges[:ID]; "
+                "plan:none = no plan)";
         return false;
     }
     return true;

@@ -92,8 +92,8 @@ public:
         quick_ = m.quickFlightScenario();
         quickSummary_ = lastFlightSummary(quick_) + (quick_.approachId.empty() ? "" : "  ILS");
         if (haveLast_) items_.push_back(Item::Last);
-        for (const Item i :
-             {Item::Quick, Item::New, Item::Log, Item::Settings, Item::Help, Item::Quit})
+        for (const Item i : {Item::Quick, Item::New, Item::Challenges, Item::Log, Item::Settings,
+                             Item::Help, Item::Quit})
             items_.push_back(i);
         nav_ = ListNav(static_cast<int>(items_.size()), static_cast<int>(items_.size()));
     }
@@ -106,7 +106,8 @@ public:
         case Item::Last: start(m, last_); break;
         case Item::Quick: start(m, quick_); break;  // U1
         case Item::New: m.push(makeSetupScreen()); break;
-        case Item::Log: m.push(makeFlightLogScreen(m)); break;  // U2
+        case Item::Challenges: m.push(makeChallengeScreen(m)); break;  // U6
+        case Item::Log: m.push(makeFlightLogScreen(m)); break;         // U2
         case Item::Settings: m.push(makeSettingsScreen()); break;
         case Item::Help: m.push(makeHelpScreen(m, "")); break;
         case Item::Quit:
@@ -126,7 +127,7 @@ public:
         r.line(cx - 150, 152, cx + 150, 152, t.accent.withAlpha(0.6f));
         std::vector<ListRow> rows;
         for (const Item i : items_) rows.push_back({label(i), ""});
-        const float top = 172, rowH = 30;
+        const float top = 172, rowH = 28;  // U6: eight rows
         drawList(r, t, cx - 190, top, 380, rowH, nav_, rows);
         // Below the list, wherever it ends (1.3: the plan screens' text sat on their rows).
         const std::string* under = selected() == Item::Last    ? &summary_
@@ -139,13 +140,14 @@ public:
     }
 
 private:
-    enum class Item { Last, Quick, New, Log, Settings, Help, Quit };
+    enum class Item { Last, Quick, New, Challenges, Log, Settings, Help, Quit };
     Item selected() const { return items_[static_cast<size_t>(nav_.selected())]; }
     std::string label(Item i) const {
         switch (i) {
         case Item::Last: return label_;
         case Item::Quick: return "QUICK FLIGHT";
         case Item::New: return "NEW FLIGHT";
+        case Item::Challenges: return "CHALLENGES";  // U6
         case Item::Log: return "FLIGHT LOG";
         case Item::Settings: return "SETTINGS";
         case Item::Help: return "HELP";

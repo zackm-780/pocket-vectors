@@ -82,7 +82,7 @@ TEST_CASE("ui: main menu without a last flight starts on Quick flight, then New 
     CHECK(m.top() == ScreenId::Setup);
     tap(m, &MenuInput::back);
     CHECK(m.top() == ScreenId::Main);
-    tap(m, &MenuInput::down);  // U2: Flight log
+    tap(m, &MenuInput::down, 2);  // U2: Flight log (U6: under Challenges)
     tap(m, &MenuInput::accept);
     CHECK(m.top() == ScreenId::FlightLog);
     tap(m, &MenuInput::back);
@@ -150,7 +150,7 @@ TEST_CASE("ui: quit asks for confirmation") {
     MenuFixture mf("quit");
     MenuSystem& m = *mf.menu;
     m.openMain();
-    tap(m, &MenuInput::down, 5);  // Quit (row 6; U1: Quick flight is the first)
+    tap(m, &MenuInput::down, 6);  // Quit (row 7; U1: Quick flight is the first)
     CHECK(tap(m, &MenuInput::accept).action == MenuAction::None);
     CHECK(m.top() == ScreenId::Confirm);
     CHECK(tap(m, &MenuInput::accept).action == MenuAction::None);  // the default answer is NO
@@ -812,7 +812,9 @@ TEST_CASE("ui: canned screens open and draw inside the canvas; bad specs are rej
                              "help:buttons",
                              "help:howto",
                              "help:howto:ils",
-                             "help:about"}) {
+                             "help:about",
+                             "challenges",
+                             "challenges:first_landing"}) {
         INFO(spec);
         REQUIRE(m.openCanned(spec, err));
         CHECK(m.active());
@@ -843,7 +845,7 @@ TEST_CASE("ui: help opens from the main menu and from a canned page") {
     MenuFixture mf("help_nav");
     MenuSystem& m = *mf.menu;
     m.openMain();
-    tap(m, &MenuInput::down, 4);  // Help (cursor starts on Quick flight)
+    tap(m, &MenuInput::down, 5);  // Help (cursor starts on Quick flight)
     tap(m, &MenuInput::accept);
     CHECK(m.top() == ScreenId::Help);
     tap(m, &MenuInput::accept);  // Controls

@@ -83,8 +83,8 @@ constexpr float kSurpriseMaxPistonCrosswindKt = 15.0f;
 FlightConditions surpriseConditions(std::uint32_t seed, AircraftCategory category,
                                     bool approachLoaded);
 
-// The CLOUDS setting for this flight: a chosen WEATHER beats the setting's manual layer. OFF stays
-// off (it saves frames on the handheld).
+// The CLOUDS setting for this flight: a chosen WEATHER, or a challenge (U6), beats the setting's
+// manual layer. OFF stays off (it saves frames on the handheld).
 world::CloudMode cloudModeForFlight(world::CloudMode setting, const Scenario& s);
 
 // ---- text ------------------------------------------------------------------------------------------

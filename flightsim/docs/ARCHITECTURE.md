@@ -543,6 +543,7 @@ struct ActionState {
 | `--frames <n>` / `--screenshot <file.png>` | Render n frames, save a PNG, exit (works under Xvfb + Mesa llvmpipe) |
 | `--aircraft <id>`, `--data-dir <path>`, `--window WxH`, `--fullscreen`, `--show-fps` | Self-explanatory |
 | `FSIM_FLIGHT_LOG=<file>` (env, U1) | Headless and `--frames` runs, which write nothing else, append their flight log row to this file |
+| `FSIM_CHALLENGE_RESULTS=<file>` (env, U6) | Headless and `--frames` runs record a finished challenge in this file (interactive runs use `conf/challenges.csv`) |
 
 **Synthetic world (always available):** airport `XTST` at 40.0000 N, 100.0000 W, elevation
 2,000 ft, runway 09/27, 10,000 × 150 ft, true heading 090/270, ILS on both ends (synthesized), flat
@@ -563,6 +564,8 @@ altitude_ft = 0
 time_utc = 2026-06-21T18:00:00
 ; optional (U1, QUICK FLIGHT): route overlay and mini nav on for this flight only
 quick_flight = true
+; optional (U6): the flight is this challenge (DATA.md section 9)
+challenge = coast_breeze
 ; optional fuel (F6): full | auto (plan trip + 10 % + 45 min) | 40% | 9000 (lb); unset = as loaded
 fuel = full
 [wind]
