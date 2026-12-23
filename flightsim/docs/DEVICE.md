@@ -197,7 +197,7 @@ fps (1.2.0: 30), the chase orbit (1.2.0: dips to 20), and the `gpu` clock inside
 A second run with `perf_gpu_sync = true` shows which pass costs the GPU the most.
 
 **The traffic run (A2).** About 7 minutes. The result decides whether the limits in TRAFFIC.md
-section 4 need tuning before card A5: they do if traffic costs more than 2 ms a frame.
+section 4 need tuning before card A5b: they do if traffic costs more than 2 ms a frame.
 1. On the card, copy `flightsim/assets/scenarios/traffic_stress_xtst.ini` over
    `flightsim/conf/last_flight.ini`. Delete `flightsim/conf/resume.ini` if it is there, or the main
    menu offers that flight instead.
