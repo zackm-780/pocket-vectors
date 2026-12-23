@@ -631,6 +631,44 @@ TEST_CASE("airport flow: a touch and go stops when the player comes in from the 
     CHECK(seen >= 3);
 }
 
+// A jet that goes 90 s from now catches such a player only after that, and would have to get by.
+TEST_CASE("airport flow: no departure up behind a slower player who climbs out ahead") {
+    for (const bool levels : {false, true}) {  // or climbs now, and levels off at 2500 ft
+        int waiting = 0, gaveWay = 0, rolled = 0;
+        for (std::uint32_t seed = 1; seed <= 8; ++seed) {
+            World w;
+            w.start(seed);
+            int slot = -1;
+            for (int i = 0; i < 6000 && slot < 0; ++i) {
+                w.tick();
+                for (int k = 0; k < kMaxTraffic; ++k)
+                    if (w.flow.aircraft(k).id && w.flow.aircraft(k).phase == FlowPhase::HoldShort)
+                        slot = k;
+            }
+            if (slot < 0) continue;
+            ++waiting;
+            const std::uint32_t id = w.flow.aircraft(slot).id;
+            w.player = flying(w.runways.at(0, 4000, 0), 2000, 70, 90, levels ? 700 : 0);
+            if (levels) w.player.ceilingFt = 2500;
+            bool went = false, aside = false;
+            for (int i = 0; i < 1500 && w.system.slotOf(id) >= 0; ++i) {
+                w.tick();
+                const int at = w.system.slotOf(id);
+                if (at < 0) break;
+                const FlowPhase phase = w.flow.aircraft(at).phase;
+                went = went || phase == FlowPhase::Rolling;
+                aside = aside || (phase == FlowPhase::Outbound && w.system.givingWay(at));
+            }
+            rolled += went;
+            gaveWay += aside;
+        }
+        CAPTURE(levels);
+        CHECK(waiting >= 6);
+        CHECK(gaveWay == 0);
+        CHECK(rolled >= 2);  // it does not hold everybody
+    }
+}
+
 TEST_CASE("airport flow: held while lining up, it asks again before it goes") {
     int tried = 0;
     for (std::uint32_t seed = 1; seed <= 200 && tried < 5; ++seed) {

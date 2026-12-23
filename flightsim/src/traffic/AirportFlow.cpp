@@ -34,6 +34,9 @@ constexpr double kPlayerClearM = 150, kStoppedClearM = 60, kPlayerSpotM = 100;
 constexpr double kPlanSlackS = 15;  // on top of the book's numbers, for a plan
 constexpr double kDepartureGapS = 120;
 constexpr double kPlayerTrackS = 90, kOtherTrackS = 420;
+// For a plan from the runway: by the time it is off, a slower player ahead is where it is caught.
+constexpr double kPlayerAheadS = 240;
+constexpr int kNewTurnTries = 3;  // refused this often, a departure turns out another way
 // The player on the takeoff roll: the speed and climb to expect, and how fast it gets there.
 constexpr double kTakeoffKt = 65, kTakeoffFpm = 600, kTakeoffKtps = 3;
 // Approaches.
@@ -126,6 +129,7 @@ struct Plane : FlowAircraft {
     double noSinceS = -1;
     bool away = false;
     int tries = 0, best = -1, bestRoom = -1;
+    int refused = 0;  // departure paths that were not clear
     FlightTrack track, nextTrack;
 };
 
@@ -487,8 +491,9 @@ struct AirportFlow::Impl {
                 return kDepartureGapS;
         return kPlanSlackS;
     }
-    // How clear of everybody else a track stays: kClear when as clear as a plan has to be.
-    int room(const FlightTrack& t, const Plane* self) {
+    // How clear of everybody else a track stays: kClear when as clear as a plan has to be. playerS:
+    // how far along its line the player in the air is looked for.
+    int room(const FlightTrack& t, const Plane* self, double playerS = kPlayerTrackS) {
         int best = kClear;
         const auto against = [&](const FlightTrack& other) {
             while (best > 0) {
@@ -512,17 +517,23 @@ struct AirportFlow::Impl {
                 against(q.track);
             if (q.nextId != 0) against(q.nextTrack);
         }
-        if (!player().onGround || takingOff()) against(playerLine());
+        if (player().onGround) {
+            if (takingOff()) against(playerLine());
+        } else {
+            against(playerLine(playerS));
+            // So far ahead, one who climbs now may well have levelled off.
+            if (playerS > kPlayerTrackS && player().vsFpm > 0) against(playerLine(playerS, true));
+        }
         return best;
     }
     // Where the player is going if nothing changes; from the takeoff roll, up the runway and off.
-    const FlightTrack& playerLine() {
+    const FlightTrack& playerLine(double durationS = kPlayerTrackS, bool level = false) {
         TrafficPose p;
         p.latDeg = player().latDeg;
         p.lonDeg = player().lonDeg;
         p.altMslFt = player().altMslFt;
         p.gsKt = player().gsKt;
-        p.vsFpm = player().vsFpm;
+        p.vsFpm = level ? 0 : player().vsFpm;
         p.trackTrueRad = player().trackTrueRad;
         const RunwayEnd* roll = takingOff();
         if (roll) {  // as if it had been climbing all along; the fixes below the field are put on it
@@ -532,7 +543,7 @@ struct AirportFlow::Impl {
             p.altMslFt -= kTakeoffFpm / 60 * liftS;
             p.trackTrueRad = static_cast<float>(roll->courseTrueRad);
         }
-        line.straight(p, now, kPlayerTrackS);
+        line.straight(p, now, durationS);
         for (int i = 0; roll && i < line.count; ++i) {
             float& altFt = line.fixes[static_cast<std::size_t>(i)].altFt;
             altFt = std::max(altFt, static_cast<float>(player().altMslFt));
@@ -554,7 +565,8 @@ struct AirportFlow::Impl {
     }
 
     // A circuit from a liftoff liftM along the runway at liftS, with its landing and its slot.
-    bool planCircuit(Plane& p, double liftM, double liftS, double finalNm) {
+    bool planCircuit(Plane& p, double liftM, double liftS, double finalNm,
+                     double playerS = kPlayerTrackS) {
         Field& f = fieldOf(p);
         const FlowSite s = site(p);
         Landing l;
@@ -565,7 +577,7 @@ struct AirportFlow::Impl {
         const BookEntry e = finalEntry(p, key, l, nmToM(99));
         if (key == 0 || !slot(f, e, frontS(f, s.runway, &p))) return false;
         probe.followPath(scratch.path, 0, liftS, now);
-        if (room(probe, &p) < kClear || !f.book.add(e)) return false;
+        if (room(probe, &p, playerS) < kClear || !f.book.add(e)) return false;
         p.next = scratch;
         p.nextLand = l;
         p.nextId = key;
@@ -930,12 +942,23 @@ struct AirportFlow::Impl {
     bool tickOfSecond(const Plane& p) const {
         return (ticks + static_cast<std::uint32_t>(&p - planes.data())) % 10 == 0;
     }
+    // The departure path from a liftoff at liftM and liftS, left in scratch and probe: false when it
+    // is not clear.
+    bool clearDeparture(Plane& p, double liftM, double liftS, double playerS) {
+        if (!departurePath(site(p), liftM, p.turnDeg, magVarDeg(fieldOf(p)), scratch)) return false;
+        probe.followPath(scratch.path, 0, liftS, now);
+        if (room(probe, &p, playerS) == kClear) return true;
+        if (++p.refused >= kNewTurnTries) {
+            p.refused = 0;
+            p.turnDeg = p.turnDeg >= 90 ? -90 : p.turnDeg + 45;
+        }
+        return false;
+    }
     // After a hold on the way to the runway: may it still go, and what way out is there now?
     bool askAgain(Plane& p) {
         if (planned) return false;
         planned = true;
         Field& f = fieldOf(p);
-        const FlowSite s = site(p);
         const double leftS = p.move.durationS - p.moveS;
         const double rollS = leftS + takeoffS(p, p.takeoff);
         BookEntry e = entry(p.runway, p.typeIndex, p.bookId, RunwayRole::OnRunway);
@@ -943,15 +966,15 @@ struct AirportFlow::Impl {
         if (!f.book.mayTakeOff(e, now, rollS + kPlanSlackS).yes) return false;
         const double liftM = p.takeoff.alongM(p.takeoff.durationS);
         const double liftS = now + leftS + p.takeoff.durationS;
+        // One already on the runway has to get off it: no looking far ahead there.
+        const double playerS = offPavement(p) ? kPlayerAheadS : kPlayerTrackS;
         if (p.nextId != 0) {  // the circuit again, or none
             dropNext(p);
-            if (!planCircuit(p, liftM, liftS, 0)) p.laps = 0;
+            if (!planCircuit(p, liftM, liftS, 0, playerS)) p.laps = 0;
         }
         if (p.nextId == 0) {
             p.laps = 0;
-            if (!departurePath(s, liftM, p.turnDeg, magVarDeg(f), scratch)) return false;
-            probe.followPath(scratch.path, 0, liftS, now);
-            if (room(probe, &p) < kClear) return false;
+            if (!clearDeparture(p, liftM, liftS, playerS)) return false;
             p.path = scratch;
             p.track = probe;
         }
@@ -979,12 +1002,8 @@ struct AirportFlow::Impl {
         const double liftS = now + lu.durationS + roll.durationS;
         p.bookId = key;
         bool circuit = !s.type->jet() && f.active && patternAllowed() && rng.uniform() < 0.35;
-        circuit = circuit && planCircuit(p, liftM, liftS, 0);
-        if (!circuit) {
-            if (!departurePath(s, liftM, p.turnDeg, magVarDeg(f), scratch)) return;
-            probe.followPath(scratch.path, 0, liftS, now);
-            if (room(probe, &p) < kClear) return;
-        }
+        circuit = circuit && planCircuit(p, liftM, liftS, 0, kPlayerAheadS);
+        if (!circuit && !clearDeparture(p, liftM, liftS, kPlayerAheadS)) return;
         if (!(f.book.find(key) ? f.book.update(e) : f.book.add(e))) return dropNext(p);
         if (!circuit) {
             p.path = scratch;
