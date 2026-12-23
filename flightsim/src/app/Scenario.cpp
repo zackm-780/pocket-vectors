@@ -195,6 +195,7 @@ bool parseScenario(const std::string& iniText, Scenario& out, std::string& error
             return false;
         }
         placement.number = i;
+        placement.hold = ini.getBool("traffic", key + "_hold", false);  // A3
         s.traffic.placed.push_back(std::move(placement));
     }
 

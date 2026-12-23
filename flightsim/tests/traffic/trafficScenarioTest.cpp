@@ -48,8 +48,9 @@ TEST_CASE("traffic: the [traffic] section reads density, seed and placed aircraf
                               "seed = 7\n"
                               "ac1 = c172p, 45.60, -122.70, 2500, 90, 100, 270\n"
                               "ac3 = 737,-33.5,151.25,35000,360,450,12.5\n"
-                              "ac1_hold = 1\n"                  // a later card's key
-                              "runway_flow = KPDX, 28R, 4\n");  // another
+                              "ac1_hold = 1\n"
+                              "ac2_hold = 1\n"                  // there is no ac2
+                              "runway_flow = KPDX, 28R, 4\n");  // a later card's key
     CHECK(s.traffic.set);
     CHECK(s.traffic.density == TrafficDensity::Normal);
     CHECK(s.traffic.seed == 7u);
@@ -63,6 +64,8 @@ TEST_CASE("traffic: the [traffic] section reads density, seed and placed aircraf
     CHECK(a.gsKt == doctest::Approx(100));
     CHECK(a.durationS == doctest::Approx(270));
     CHECK(a.number == 1);
+    CHECK(a.hold);
+    CHECK_FALSE(s.traffic.placed[1].hold);
     CHECK(s.traffic.placed[1].number == 3);
     CHECK(s.traffic.placed[1].typeId == "737");
     CHECK(s.traffic.placed[1].durationS == doctest::Approx(12.5));
@@ -115,6 +118,7 @@ TEST_CASE("traffic: [traffic] round trips through scenarioToIni") {
                               "density = light\n"
                               "seed = 123456789\n"
                               "ac2 = c172p, 45.5887123, -122.5968765, 2500, 281.5, 100, 270\n"
+                              "ac2_hold = 1\n"
                               "ac12 = 737, -0.000123, 179.999999, 35000, 0, 0, 3600\n");
     const std::string ini = scenarioToIni(a);
     CHECK(has(ini, "[traffic]"));
@@ -134,7 +138,12 @@ TEST_CASE("traffic: [traffic] round trips through scenarioToIni") {
         CHECK(q.trackTrueDeg == p.trackTrueDeg);
         CHECK(q.gsKt == p.gsKt);
         CHECK(q.durationS == p.durationS);
+        CHECK(q.hold == p.hold);
     }
+    CHECK(b.traffic.placed[0].hold);
+    CHECK_FALSE(b.traffic.placed[1].hold);
+    CHECK(has(ini, "\nac2_hold = 1\n"));
+    CHECK_FALSE(has(ini, "ac12_hold"));
     CHECK(scenarioToIni(b) == ini);
 
     // Only what was chosen is written: an empty section stays empty.

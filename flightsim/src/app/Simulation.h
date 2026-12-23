@@ -23,6 +23,7 @@
 #include "nav/Navigator.h"  // N5
 #include "sim/FlightModel.h"
 #include "sim/SpeedbrakeArm.h"      // F10
+#include "traffic/Collision.h"      // A3
 #include "traffic/TrafficSystem.h"  // A1
 #include "world/Weather.h"          // X1
 
@@ -159,7 +160,9 @@ private:
     traffic::TrafficDensity trafficDefault_ = traffic::TrafficDensity::Off;
     traffic::TrafficDensity trafficDensity_ = traffic::TrafficDensity::Off;  // of this flight
     std::uint32_t trafficSeedDefault_ = 1, trafficSeed_ = 1;
-    int trafficSteps_ = 0;  // in which sim time advanced, since the last tick
+    int trafficSteps_ = 0;                // in which sim time advanced, since the last tick
+    traffic::AircraftShape playerShape_;  // A3
+    traffic::PlayerView lastPlayer_;      // A3: at the last traffic tick
     unsigned trafficResets_ = 0;
     double trafficTickMaxUs_ = 0;
 };

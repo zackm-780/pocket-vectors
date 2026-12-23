@@ -9,6 +9,7 @@
 #include "core/Log.h"
 #include "core/Units.h"
 #include "sim/ProfileLoader.h"
+#include "traffic/Collision.h"
 
 namespace fsim::traffic {
 namespace {
@@ -50,6 +51,7 @@ bool fillType(const Ini& ini, const AircraftProfile& p, TrafficType& t) {
         return false;
     }
     t.cruiseKt = std::clamp(t.cruiseKt, t.minKt, t.maxKt);
+    t.shape = aircraftShape(p);  // A3
     return true;
 }
 

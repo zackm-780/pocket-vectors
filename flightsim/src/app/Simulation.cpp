@@ -47,6 +47,7 @@ bool Simulation::init(const Scenario& scenario, const std::string& aircraftOverr
     const std::string profilePath =
         paths_.asset("assets/aircraft/" + scenario_.aircraftId + ".ini");
     if (!loadAircraftProfile(profilePath, profile_, error)) return false;
+    playerShape_ = traffic::aircraftShape(profile_);  // A3
     if (!resolveStart(scenario_, nav_, profile_, start_, error)) return false;
     if (resumed_) applyResumeStart(*resumed_, profile_, start_);  // U5
 
@@ -288,7 +289,8 @@ void Simulation::fillTraffic() {
     weather_.meanWindAt(world::Weather::kProfileTopFtAgl, options.wind.fromTrueDeg,
                         options.wind.kt);
     traffic_.configure(options, nav_, terrain_, trafficTypes_);
-    traffic_.reset(playerView(), trafficSeed_, model_.state().simTimeS);
+    lastPlayer_ = playerView();
+    traffic_.reset(lastPlayer_, trafficSeed_, model_.state().simTimeS);
     trafficSteps_ = 0;
     trafficTickMaxUs_ = 0;
     ++trafficResets_;
@@ -326,9 +328,19 @@ traffic::PlayerView Simulation::playerView() const {
 
 void Simulation::tickTraffic() {
     if (++trafficSteps_ < kStepsPerTrafficTick) return;
-    trafficSteps_ = 0;
     const auto start = std::chrono::steady_clock::now();
-    traffic_.tick(playerView(), model_.state().simTimeS);
+    const traffic::PlayerView player = playerView();
+    // A3: before the traffic moves: the picture showed it going from prev to cur while the player
+    // flew from the last tick to here. After a hit trafficSteps_ stays full, so trafficAlpha()
+    // stays 1: the end of the tick of the contact. The model ignores a hit right after a start.
+    const traffic::Hit hit = traffic::playerHit(traffic_, playerShape_, lastPlayer_, player);
+    if (hit.kind != traffic::HitKind::None) {
+        model_.crash(traffic::hitReason(hit.kind));
+        if (model_.state().crashed) return;
+    }
+    trafficSteps_ = 0;
+    lastPlayer_ = player;
+    traffic_.tick(player, model_.state().simTimeS);
     const std::chrono::duration<double, std::micro> took = std::chrono::steady_clock::now() - start;
     trafficTickMaxUs_ = std::max(trafficTickMaxUs_, took.count());
 }
