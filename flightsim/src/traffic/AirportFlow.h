@@ -19,7 +19,7 @@
 namespace fsim::traffic {
 
 constexpr int kMaxFlowFields = 4;  // airports remembered; at most 2 of them are active
-constexpr int kBookReasons = static_cast<int>(BookReason::Gap) + 1;
+constexpr int kBookReasons = static_cast<int>(BookReason::PlayerNear) + 1;
 // A book entry's id is the aircraft's, with or without this bit: a pattern aircraft has one entry
 // for the landing it is on and one for the next.
 constexpr std::uint32_t kLapBit = 0x80000000u;

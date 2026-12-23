@@ -61,8 +61,9 @@ constexpr Margin kMargins[kClear] = {{0.1, 100}, {0.3, 300}, {0.5, 500}, {kPlanS
 
 const char* reasonName(BookReason r) {
     static constexpr const char* kNames[kBookReasons] = {
-        "no reason",         "player on the runway", "player arriving", "player waiting",
-        "player taking off", "runway occupied",      "arrival close",   "too close behind"};
+        "no reason",      "player on the runway", "player arriving",
+        "player waiting", "player taking off",    "runway occupied",
+        "arrival close",  "too close behind",     "gave way to the player"};
     return kNames[static_cast<int>(r)];
 }
 
@@ -720,12 +721,7 @@ struct AirportFlow::Impl {
                 (near ? kOffNearM : kOffM) &&
             std::fabs(cur.altMslFt - p.pose.altMslFt) <= (near ? kOffNearFt : kOffFt))
             return;
-        // Design: the player is arriving, or else departing from a runway this one needs.
-        const Field& f = fieldOf(p);
-        const PlayerSeen& seen = f.intent.seen();
-        const bool departing =
-            seen.doing == PlayerDoing::Departing && f.runways.conflict(p.runway, seen.runway);
-        away(p, departing ? BookReason::PlayerDeparting : BookReason::PlayerArriving);
+        away(p, BookReason::PlayerNear);
     }
 
     // ---- motion ---------------------------------------------------------------------------------

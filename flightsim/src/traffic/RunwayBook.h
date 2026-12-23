@@ -36,7 +36,8 @@ enum class BookReason : std::uint8_t {
     PlayerDeparting,
     Occupied,
     ArrivalClose,
-    Gap
+    Gap,
+    PlayerNear  // gave way to the player and can't land from there; the book itself never answers it
 };
 
 struct BookAnswer {
