@@ -5,6 +5,7 @@
 #include <string>
 
 #include "SimFixture.h"
+#include "app/ResumeState.h"
 
 using namespace fsim;
 using namespace fsim::test;
@@ -253,4 +254,39 @@ TEST_CASE("sim: traffic placed aircraft stay when the setting goes off") {
     REQUIRE(f.sim.traffic().count() == 1);
     CHECK(f.sim.traffic().type(first(f.sim)->typeIndex).id == "737");
     CHECK(first(f.sim)->cur.latDeg < 40.3);  // where its line has taken it, not back at the start
+}
+
+TEST_CASE("sim: traffic placed by the scenario stays out of a resumed flight, not of a restart") {
+    const std::string text =
+        cruiseWith("[traffic]\nac1 = c172p, 40.02, -100.05, 4000, 90, 100, 30\n");
+    SimFixture f;
+    REQUIRE_MESSAGE(f.initText(text), f.error);
+    REQUIRE(f.sim.traffic().count() == 1);
+    f.run(40);
+    CHECK(f.sim.traffic().count() == 0);  // its time is up
+
+    Scenario resumed = f.sim.scenario();
+    std::string plan;
+    resumed.resume = captureResume(f.sim, "", plan);
+    REQUIRE_MESSAGE(f.sim.init(resumed, "", f.error), f.error);
+    REQUIRE(f.sim.resumedFrom() != nullptr);
+    CHECK_FALSE(f.sim.traffic().enabled());
+    CHECK(f.sim.traffic().count() == 0);
+    // Nor does the setting bring it back; only the traffic around it.
+    CHECK(f.sim.setTrafficDensity(TrafficDensity::Light));
+    REQUIRE(f.sim.traffic().count() > 0);
+    for (const traffic::TrafficAircraft& a : f.sim.traffic().aircraft()) CHECK_FALSE(a.placed);
+
+    // RESTART FLIGHT: the original start again.
+    REQUIRE_MESSAGE(f.sim.init(f.sim.scenario(), "", f.error), f.error);
+    CHECK(f.sim.resumedFrom() == nullptr);
+    int placed = 0;
+    for (const traffic::TrafficAircraft& a : f.sim.traffic().aircraft())
+        placed += a.active() && a.placed ? 1 : 0;
+    CHECK(placed == 1);
+
+    // A resume still refuses a scenario with an unknown type.
+    resumed.traffic.placed.front().typeId = "xyz";
+    CHECK_FALSE(f.sim.init(resumed, "", f.error));
+    CHECK(f.error == "[traffic] ac1: unknown aircraft type 'xyz'");
 }

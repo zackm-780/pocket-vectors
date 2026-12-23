@@ -277,7 +277,9 @@ bool Simulation::loadTraffic(std::string& why) {
 void Simulation::fillTraffic() {
     traffic::TrafficOptions options;
     options.density = trafficDensity_;
-    options.placed = scenario_.traffic.placed;
+    // Placed aircraft are scripted, like [inputs]: a resume leaves them out. Their clock is sim
+    // time, which starts again, so one whose time was up would come back.
+    if (!resumed_) options.placed = scenario_.traffic.placed;
     std::string why;
     if (options.density != traffic::TrafficDensity::Off && !loadTraffic(why)) {
         LOG_WARN("traffic: %s; no traffic", why.c_str());
