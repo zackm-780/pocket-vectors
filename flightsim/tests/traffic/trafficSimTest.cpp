@@ -98,7 +98,10 @@ TEST_CASE("sim: traffic ticks every 12th step, 10 Hz of sim time") {
 }
 
 TEST_CASE("sim: traffic is the same at 8x time and stands still while paused") {
-    const std::string text = cruiseWith("[traffic]\ndensity = normal\nseed = 3\n");
+    // Above the height at which XTST is in use: at 4x and faster no new aircraft appear at airports
+    // (A5), so near one the two would differ.
+    const std::string text =
+        "[scenario]\nstart = cruise\naltitude_ft = 13000\n[traffic]\ndensity = normal\nseed = 3\n";
     SimFixture slow, fast;
     REQUIRE_MESSAGE(slow.initText(text), slow.error);
     REQUIRE_MESSAGE(fast.initText(text), fast.error);

@@ -1,4 +1,4 @@
-Status: blocked (A5a merged; A2's device check done)
+Status: done (needs device test)
 # A5b: Airports in use: arrivals, departures, the pattern, and room for the player
 
 Phase 1.6 · Effort: high · Depends: A5a · Branch: `wp/A5b-airport-flow`
@@ -25,7 +25,8 @@ The first part of this work, what the player is doing and the runway book, is ca
 
 ## Owns
 
-New `src/traffic/AirportFlow.{h,cpp}` with its tests, `tests/traffic/trafficSoakTest.cpp`, new
+New `src/traffic/AirportFlow.{h,cpp}` and `src/traffic/FlowPaths.{h,cpp}` with their tests, new
+`tests/traffic/flowAcceptanceTest.cpp` and `flowChecker.h`, `tests/traffic/trafficSoakTest.cpp`, new
 `assets/scenarios/traffic_flow_xtst.ini`.
 
 **Also touches:** `src/traffic/TrafficSystem.*`, `src/app/Simulation.*` (pass the wind),

@@ -13,7 +13,12 @@ namespace fsim::traffic {
 
 constexpr double kNearNm = 0.3, kNearFt = 500;  // too close (TRAFFIC.md section 9)
 constexpr double kAlertS = 30, kGiveWayS = 45;  // how far ahead each looks
-constexpr double kQuietAglFt = 400;             // no alert below this on final
+// Between traffic, the 0.5 NM and 500 ft that are promised; with airport traffic a margin on top,
+// as that turns and climbs.
+constexpr double kBetweenNm = 0.5, kBetweenFt = kNearFt;
+constexpr double kAirportNm = 0.65, kAirportFt = 650;
+constexpr double kAirportS = 90;     // and looks further ahead: a jet going round is fast
+constexpr double kQuietAglFt = 400;  // no alert below this on final
 
 // The aircraft seen from the player, both going straight on, in a flat frame on the player.
 struct RelativeMotion {
@@ -73,13 +78,34 @@ struct GiveWay {
     double clearS = 0;                            // how long there has been no conflict
     double floorFt = 0;                           // the lowest height over the terrain ahead
     double floorAgeS = 0;                         // when that was looked up
+    double startFt = 0;                           // the height a climb began to give way at
+    bool holds = false;                           // and may go back down to
 };
+
+// The same moment with one of the two on the chord to where its path takes it, which shows a turn
+// before straight lines do. onPath: the aircraft giving way; other: the one given way to.
+struct Ahead {
+    TrafficPose onPath;
+    PlayerView other;
+};
+
+// What stepGiveWay acts on: the path, or the place off it, comes within nearNm and nearFt of
+// `other` in the next kGiveWayS. offPath: the aircraft, where it is, seen from `other`.
+bool nearConflict(const GiveWay& g, const TrafficPose& onPath, double pathRiseFps,
+                  const PlayerView& other, double nearNm = kNearNm,
+                  RelativeMotion* offPath = nullptr, double nearFt = kNearFt,
+                  const Ahead* ahead = nullptr,  // then whichever conflict starts first
+                  double horizonS = kGiveWayS);
 
 // One tick of kTrafficTickS for an aircraft whose path is at onPath and has just risen at
 // pathRiseFps: looks for a conflict, chooses where to go and moves the offset. !mayGiveWay (on the
-// ground, or the player is): only back to the path.
+// ground, or the player is): only back to the path. A5: "player" may be other traffic, with a wider
+// nearNm and nearFt; the pass and the sidestep grow with them.
 void stepGiveWay(GiveWay& g, const TrafficPose& onPath, double pathRiseFps, const TrafficType& type,
-                 const PlayerView& player, bool mayGiveWay, const TerrainQuery& terrain);
+                 const PlayerView& player, bool mayGiveWay, const TerrainQuery& terrain,
+                 double nearNm = kNearNm, double nearFt = kNearFt, const Ahead* ahead = nullptr,
+                 double horizonS = kGiveWayS,
+                 bool mayLevelOff = false);  // a climb may stop, also below the terrain floor
 
 // The pose off the path.
 TrafficPose displaced(const TrafficPose& onPath, const GiveWay& g, double pathRiseFps);

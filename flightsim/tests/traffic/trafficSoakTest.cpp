@@ -1,6 +1,7 @@
 // The soak every traffic card adds to (TRAFFIC.md section 13): hours of sim time, several seeds, a
 // player who does a bit of everything, and the rules of the bubble checked every tick. And the cost
-// of a tick.
+// of a tick. A5b: an airport at work for hours at XTST, checked by flowChecker.h (short in CI; all
+// of it with FSIM_LONG_TESTS=1).
 
 #include <doctest/doctest.h>
 
@@ -10,7 +11,9 @@
 #include <memory>
 #include <vector>
 
+#include "core/SyntheticNavDb.h"
 #include "traffic/Collision.h"
+#include "traffic/flowChecker.h"
 #include "traffic/trafficFixture.h"
 
 using namespace fsim;
@@ -238,4 +241,175 @@ TEST_CASE("traffic: the longest tick with 15,000 airports") {
     MESSAGE(line);
     CHECK(system->counters().created > 10);
     CHECK(longestUs < 20000);  // a loose bound: a shared machine may stall any one tick
+}
+
+// ---- A5b: the airport flow ----------------------------------------------------------------------
+
+namespace {
+
+using namespace fsim::traffic::accept;
+
+// What one half of a soak saw while the player was within 10 NM of the field.
+struct Rate {
+    double hours = 0;
+    unsigned landings = 0, takeoffs = 0;
+};
+
+void count(Harness& h, const PlayerView& player, const Airport& field, Rate& rate) {
+    const unsigned down = h.checker().stats().touchdowns, up = h.checker().stats().liftoffs;
+    h.tick(player);
+    if (nmBetween(player.latDeg, player.lonDeg, field.latDeg, field.lonDeg) > 10) return;
+    rate.hours += kTrafficTickS / 3600;
+    rate.landings += h.checker().stats().touchdowns - down;
+    rate.takeoffs += h.checker().stats().liftoffs - up;
+}
+
+}  // namespace
+
+TEST_CASE("traffic acceptance: soak at XTST") {
+    const SyntheticNavDb db;
+    const Airport& field = db.airport();
+    const FlatTerrain terrain{static_cast<float>(ftToM(field.elevFt))};
+    const int seeds = longTests() ? 5 : 1;
+    const double halfS = longTests() ? 3 * 3600 : 1800;
+    Tally tally;
+    const auto start = std::chrono::steady_clock::now();
+    const int only = envInt("FSIM_ACC_SEED", 0);
+    for (int seed = 1; seed <= seeds; ++seed) {
+        if (only != 0 && seed != only) continue;
+        TrafficRng rng(400 + static_cast<unsigned>(seed));
+        rng.next();
+        FlowConditions conditions;
+        conditions.surface.fromTrueDeg = static_cast<float>(rng.uniform(0, 360));
+        conditions.surface.kt = static_cast<float>(rng.uniform(0, 15));
+        Rate parked, away;
+        for (int half = 0; half < 2; ++half) {
+            Harness h(db, terrain, {&field});
+            h.configure(TrafficDensity::Normal, conditions);
+            Player player;
+            if (half == 0) {  // beside the runway, halfway along, 150 m off the centerline
+                LatLon at;
+                destinationPoint(field.latDeg, field.lonDeg, kPi, 150, at.latDeg, at.lonDeg);
+                player = flying(at, field.elevFt, 0, 90);
+                player.view.onGround = true;
+            } else {
+                player = flying({field.latDeg, field.lonDeg}, field.elevFt + 3000, 120,
+                                rng.uniform(0, 360));
+            }
+            h.trace(envInt("FSIM_ACC_TRACE", -1) == half);
+            h.reset(player.view, static_cast<std::uint32_t>(seed * 10 + half));
+            bool homeward = false;
+            for (long tick = 0; tick < std::lround(halfS / kTrafficTickS); ++tick) {
+                if (half == 1) {  // 20 NM out and back, over and over
+                    PlayerView& v = player.view;
+                    const double farNm = nmBetween(v.latDeg, v.lonDeg, field.latDeg, field.lonDeg);
+                    if (farNm > 20) homeward = true;
+                    if (homeward && farNm < 1) homeward = false;
+                    player.turnDegPerS = 0;
+                    if (homeward) {
+                        const double off = wrapPi(
+                            initialBearingTrueRad(v.latDeg, v.lonDeg, field.latDeg, field.lonDeg) -
+                            v.trackTrueRad);
+                        player.turnDegPerS = std::clamp(radToDeg(off), -3.0, 3.0);
+                    }
+                    player.step();
+                    v.altAglFt = static_cast<float>(v.altMslFt - field.elevFt);
+                }
+                count(h, player.view, field, half == 0 ? parked : away);
+            }
+            tally.take(h.checker(),
+                       "seed " + std::to_string(seed) + (half == 0 ? " parked" : " out and back"),
+                       h.flow().totals());
+        }
+        // Each half by itself: the player is within 10 NM all through it, or comes and goes.
+        const double landings = parked.landings / parked.hours,
+                     takeoffs = parked.takeoffs / parked.hours;
+        const double awayLandings = away.landings / away.hours;
+        const double awayTakeoffs = away.takeoffs / away.hours;
+        char line[240];
+        std::snprintf(line, sizeof line,
+                      "soak seed %d, landings/takeoffs an hour within 10 NM: parked %.1f/%.1f in "
+                      "%.2f h, out and back %.1f/%.1f in %.2f h",
+                      seed, landings, takeoffs, parked.hours, awayLandings, awayTakeoffs,
+                      away.hours);
+        MESSAGE(line);
+        CHECK(landings >= 6);
+        CHECK(takeoffs >= 6);
+        CHECK(awayLandings >= 6);
+        CHECK(awayTakeoffs >= 6);
+    }
+    MESSAGE("soak took " << secondsSince(start) << " s; " << tally.summary());
+    for (int i = 0; i < kRules; ++i) {
+        const Tally::Row& r = tally.rows[static_cast<size_t>(i)];
+        const std::string text =
+            r.episodes == 0 ? std::string(ruleName(static_cast<Rule>(i))) : Tally::line(i, r);
+        CHECK_MESSAGE(r.episodes == 0, text);
+    }
+}
+
+TEST_CASE("traffic acceptance: the cost of a tick with the flow and twelve aircraft") {
+    // A large airport and, 9 NM on, the towered one the player is bound for.
+    VectorNavDb db;
+    db.add("BIG", at(0, 0), AirportType::Large);
+    db.add("DEST", at(9, 0), AirportType::Medium);
+    db.airports[1].ops.towerCall = "DEST";
+    db.airports[1].ops.towerHours = "24";
+    for (Airport& a : db.airports) a.elevFt = 500;
+    addRunwayAt(db.airports[0], 0, 533, 100, 10000, "10L", "28R");
+    addRunwayAt(db.airports[0], 0, -533, 100, 8000, "10R", "28L");
+    addRunwayAt(db.airports[1], 0, 0, 40, 7000, "04", "22");
+    addRunwayAt(db.airports[1], 250, -150, 130, 5000, "13", "31");
+    const FlatTerrain terrain{static_cast<float>(ftToM(500))};
+    const int c172 = typeIndex("c172p");
+
+    double bestMeanUs = 1e9, bestMaxUs = 0, meanPool = 0, meanFlow = 0;
+    constexpr long kTicks = 6000;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        auto system = std::make_unique<TrafficSystem>();
+        auto flow = std::make_unique<AirportFlow>();
+        system->configure(normalOptions(), db, terrain, shippedTypes());
+        flow->configure(TrafficDensity::Normal, {}, nullptr, db, terrain);
+        Player player = circling();
+        system->reset(player.view, 1);
+        flow->reset(*system, {player.view, 0.0, 1, &db.airports[1]}, 1);
+        double totalUs = 0, maxUs = 0;
+        long pool = 0, ofFlow = 0;
+        for (long tick = 1; tick <= kTicks; ++tick) {
+            // Made up to twelve with aircraft high above, going round.
+            while (system->count() < kMaxTraffic) {
+                const int i = system->count();
+                if (system->add(TrafficState::Pattern, c172,
+                                ringPath(5 + 0.3 * i, 9000 + 500 * i, shippedTypes()[c172]), 0,
+                                static_cast<double>(tick) * kTrafficTickS) == 0)
+                    break;
+            }
+            player.step();
+            const double t = static_cast<double>(tick) * kTrafficTickS;
+            const auto start = std::chrono::steady_clock::now();
+            flow->tick(*system, {player.view, t, 1, &db.airports[1]});
+            system->tick(player.view, t);
+            const double us = secondsSince(start) * 1e6;
+            totalUs += us;
+            maxUs = std::max(maxUs, us);
+            pool += system->count();
+            for (int i = 0; i < kMaxTraffic; ++i) ofFlow += flow->aircraft(i).id != 0 ? 1 : 0;
+        }
+        if (totalUs / kTicks < bestMeanUs) {
+            bestMeanUs = totalUs / kTicks;
+            bestMaxUs = maxUs;
+        }
+        meanPool = static_cast<double>(pool) / kTicks;
+        meanFlow = static_cast<double>(ofFlow) / kTicks;
+    }
+    char line[200];
+    std::snprintf(line, sizeof line,
+                  "flow and system tick, best of 3: mean %.2f us, max %.0f us, %.1f aircraft of "
+                  "which %.1f the flow's",
+                  bestMeanUs, bestMaxUs, meanPool, meanFlow);
+    MESSAGE(line);
+    CHECK(meanPool > 11);
+    CHECK(meanFlow > 2);
+#ifdef __OPTIMIZE__
+    CHECK(bestMeanUs < 40);
+#endif
 }

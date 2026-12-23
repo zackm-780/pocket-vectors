@@ -11,6 +11,7 @@
 #include "core/ControlInputs.h"
 #include "core/NavDatabase.h"
 #include "sim/FlightModel.h"
+#include "traffic/AirportFlow.h"   // A5
 #include "traffic/TrafficTypes.h"  // A1
 #include "world/CloudsLogic.h"     // W7
 #include "world/Weather.h"         // X1
@@ -65,6 +66,9 @@ struct Scenario {
     // true track, kt, seconds"; A3: acN_hold = 1 for one that never gives way to the player.
     // Without the section a headless run has no traffic.
     traffic::TrafficSetup traffic;
+    // A5: [traffic] runway_flow = "<airport> <runway> <arrivals 0..4>" (commas work too): that
+    // airport is in use, on that runway for the first 10 minutes, with arrivals waiting on final.
+    std::optional<traffic::FlowRequest> runwayFlow;
     std::vector<ScriptEvent> inputs;  // sorted by time
 
     // N5: optional navigation setup. `plan` is an .fms file (resolved like --scenario paths),

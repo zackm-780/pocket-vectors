@@ -14,6 +14,7 @@
 #include "nav/Procedures.h"       // N4
 #include "sim/FuelPlan.h"         // F6
 #include "sim/ProfileLoader.h"
+#include "world/Atmosphere.h"  // A5: parseUtc
 
 namespace fsim {
 namespace {
@@ -296,6 +297,7 @@ void Simulation::fillTraffic() {
     traffic_.configure(options, nav_, terrain_, trafficTypes_, callsigns_);
     lastPlayer_ = playerView();
     traffic_.reset(lastPlayer_, trafficSeed_, model_.state().simTimeS);
+    fillFlow();
     trafficAlert_.reset();  // A3
     trafficSteps_ = 0;
     hitAlpha_ = -1;
@@ -304,6 +306,40 @@ void Simulation::fillTraffic() {
     if (traffic_.enabled())
         LOG_INFO("traffic: %s, seed %u, %zu placed", traffic::trafficDensityName(options.density),
                  static_cast<unsigned>(trafficSeed_), options.placed.size());
+}
+
+// A5: the weather that decides the runway and the pattern, and the clock of tower and night.
+void Simulation::fillFlow() {
+    traffic::FlowConditions c;
+    weather_.meanWindAt(33, c.surface.fromTrueDeg, c.surface.kt);
+    const world::WeatherConditions& wc = weather_.conditions();
+    if (wc.hasVisibility) c.visibilityM = wc.visibilityM;
+    if (haveMetar_) {
+        c.ceilingFt = metar_.ceilingFt;
+    } else {
+        for (const world::CloudLayerSpec& l : scenario_.clouds.layers)
+            if ((l.cover == world::CloudCover::Broken || l.cover == world::CloudCover::Overcast) &&
+                (c.ceilingFt < 0 || l.baseAglFt < c.ceilingFt))
+                c.ceilingFt = l.baseAglFt;
+    }
+    world::UtcTime utc;
+    if (world::parseUtc(scenario_.timeUtc, utc)) c.startUtc = utc;
+    const traffic::FlowRequest* request = scenario_.runwayFlow ? &*scenario_.runwayFlow : nullptr;
+    const traffic::TrafficDensity density =
+        traffic_.enabled() ? trafficDensity_ : traffic::TrafficDensity::Off;
+    flow_.configure(density, c, request, nav_, terrain_);
+    flowDestIdent_.clear();
+    flowDest_ = nullptr;
+    flow_.reset(traffic_, flowInputs(lastPlayer_), trafficSeed_);
+}
+
+traffic::FlowInputs Simulation::flowInputs(const traffic::PlayerView& player) {
+    const std::string& ident = navigator_.plan().destIdent;
+    if (ident != flowDestIdent_) {
+        flowDestIdent_ = ident;
+        flowDest_ = ident.empty() ? nullptr : nav_.findAirport(ident);
+    }
+    return {player, model_.state().simTimeS, timeScale_, flowDest_};
 }
 
 bool Simulation::setTrafficDensity(traffic::TrafficDensity density) {
@@ -355,6 +391,7 @@ void Simulation::tickTraffic() {
     if (step < kStepsPerTrafficTick) return;
     trafficSteps_ = 0;
     const auto start = std::chrono::steady_clock::now();
+    flow_.tick(traffic_, flowInputs(player));  // A5: it drives what traffic_ then moves
     traffic_.tick(player, model_.state().simTimeS);
     // A3: the alert, from where the traffic is now. Finding the player's final goes over the
     // runways nearby, so it is only asked where it can quiet the alert.

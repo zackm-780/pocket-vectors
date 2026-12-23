@@ -1077,3 +1077,140 @@ TEST_CASE("traffic: giving way and the alert allocate nothing and repeat exactly
     CHECK(alert.count() == 1);
     CHECK(allocations == 0);
 }
+
+// ---- A5: enroute traffic gives way to other traffic ---------------------------------------------
+
+namespace {
+
+// Level flight through (0, 0) at time meetS.
+struct Line {
+    LatLon from;
+    double altFt = 0, trackDeg = 0, gsKt = 0;
+
+    Line(double atAltFt, double track, double iasKt, double meetS)
+        : altFt(atAltFt), trackDeg(track), gsKt(tasKtFromIas(iasKt, atAltFt)) {
+        from = away(at(0, 0), trackDeg + 180, ktToMps(gsKt) * meetS);
+        trackDeg = radToDeg(initialBearingTrueRad(from.latDeg, from.lonDeg, kLat0Deg, kLon0Deg));
+    }
+    TrafficPose pose(double tS) const {
+        TrafficPose p;
+        const LatLon at = away(from, trackDeg, ktToMps(gsKt) * tS);
+        p.latDeg = at.latDeg;
+        p.lonDeg = at.lonDeg;
+        p.altMslFt = altFt;
+        p.trackTrueRad = p.headingTrueRad = static_cast<float>(degToRad(trackDeg));
+        p.gsKt = static_cast<float>(gsKt);
+        return p;
+    }
+    // The same as a path, for add().
+    TrafficPath path(const TrafficType& t, double iasKt, double durS) const {
+        const LatLon to = away(from, trackDeg, ktToMps(gsKt) * durS);
+        std::array<TrafficPathPoint, 2> pts{};
+        pts[0] = {from.latDeg, from.lonDeg, altFt, static_cast<float>(iasKt)};
+        pts[1] = {to.latDeg, to.lonDeg, altFt, static_cast<float>(iasKt)};
+        TrafficPath path;
+        REQUIRE(path.build(pts.data(), 2, t, {}));
+        return path;
+    }
+};
+
+// As max(sideways / radiusNm, height / heightFt): >= 1 is kept apart.
+double apart(const TrafficPose& a, const TrafficPose& b, double radiusNm, double heightFt) {
+    return std::max(nmBetween(a.latDeg, a.lonDeg, b.latDeg, b.lonDeg) / radiusNm,
+                    std::fabs(a.altMslFt - b.altMslFt) / heightFt);
+}
+
+}  // namespace
+
+TEST_CASE("traffic: an enroute aircraft gives way to an airport one, which stays where driven") {
+    World world;
+    TrafficRng rng(5);
+    const Player player = flying(at(0, -8), 20000, 0, 0);  // near enough to keep them
+    int near = 0, close = 0, gaveWay = 0;
+    double worst = 1e9;
+    constexpr int kRuns = 200;
+    for (int i = 0; i < kRuns; ++i) {
+        const int ti = i % static_cast<int>(shippedTypes().size());
+        const TrafficType& t = shippedTypes()[static_cast<size_t>(ti)];
+        const double altFt = rng.uniform(3000, 9000), meetS = rng.uniform(70, 110);
+        const double trackDeg = rng.uniform(0, 360);
+        const double iasKt = rng.uniform(t.minKt, t.cruiseKt);
+        const Line mine(altFt, trackDeg, iasKt, meetS);
+        const Line theirs(altFt + rng.uniform(-200, 200), trackDeg + rng.uniform(40, 320),
+                          rng.uniform(80, 210), meetS);
+        world.start({}, player.view);
+        const std::uint32_t id =
+            world.system->add(TrafficState::Enroute, ti, mine.path(t, iasKt, meetS + 60), 0, 0);
+        const std::uint32_t other =
+            world.system->addDriven(TrafficState::Arrival, typeIndex("737"), theirs.pose(0), 0);
+        REQUIRE(id != 0);
+        REQUIRE(other != 0);
+        double closest = 1e9, tight = 1e9;
+        bool moved = false;
+        while (world.tS < meetS + 30) {
+            const TrafficPose next = theirs.pose(world.tS + kTrafficTickS);
+            world.system->drive(other, next, true);
+            world.step(player.view);
+            REQUIRE(samePose(world.ac(1).cur, next));
+            moved = moved || world.system->givingWay(0);
+            closest = std::min(closest, apart(world.ac(0).cur, world.ac(1).cur, 0.5, 500));
+            tight = std::min(tight, apart(world.ac(0).cur, world.ac(1).cur, 0.25, 300));
+        }
+        gaveWay += moved ? 1 : 0;
+        near += closest < 1 ? 1 : 0;
+        close += tight < 1 ? 1 : 0;
+        worst = std::min(worst, closest);
+    }
+    char line[160];
+    std::snprintf(line, sizeof line,
+                  "%d encounters: gave way %d, inside 0.5 NM and 500 ft %d, inside 0.25 NM and "
+                  "300 ft %d, smallest share %.2f",
+                  kRuns, gaveWay, near, close, worst);
+    MESSAGE(line);
+    CHECK(gaveWay >= kRuns * 9 / 10);
+    CHECK(near <= kRuns / 10);  // as with the player: 45 s is short for a light aircraft
+    CHECK(close == 0);
+}
+
+TEST_CASE("traffic: of two enroute aircraft the one in the higher slot moves, near an airport") {
+    World world;
+    const Player player = flying(at(0, -8), 20000, 0, 0);
+    const int ti = typeIndex("c182");
+    const TrafficType& t = shippedTypes()[static_cast<size_t>(ti)];
+    const Line east(5500, 90, 130, 90), west(5500, 270, 130, 90);
+    const TrafficPath first = east.path(t, 130, 300);
+    for (const bool airport : {true, false}) {
+        CAPTURE(airport);
+        world.start({}, player.view);
+        world.tS = 0;
+        REQUIRE(world.system->add(TrafficState::Enroute, ti, first, 0, 0) != 0);
+        REQUIRE(world.system->add(TrafficState::Enroute, ti, west.path(t, 130, 300), 0, 0) != 0);
+        // Any airport aircraft, far from both.
+        TrafficPose other;
+        other.latDeg = at(0, 7).latDeg;
+        other.lonDeg = at(0, 7).lonDeg;
+        other.altMslFt = 1000;
+        if (airport) REQUIRE(world.system->addDriven(TrafficState::Departure, ti, other, 0) != 0);
+        bool moved = false;
+        double closest = 1e9, alongM = 0;
+        std::size_t allocations = 0;
+        while (world.tS < 180) {
+            const double gsKt = world.ac(0).cur.gsKt;
+            const std::size_t before = fsim::test::allocationCount();
+            world.step(player.view);
+            allocations += fsim::test::allocationCount() - before;
+            alongM += ktToMps(gsKt) * kTrafficTickS;
+            const TrafficPose onPath = first.sample(alongM);
+            REQUIRE(world.ac(0).cur.latDeg == onPath.latDeg);
+            REQUIRE(world.ac(0).cur.lonDeg == onPath.lonDeg);
+            REQUIRE(world.ac(0).cur.altMslFt == onPath.altMslFt);
+            moved = moved || world.system->givingWay(1);
+            closest = std::min(closest, apart(world.ac(0).cur, world.ac(1).cur, 0.5, 500));
+        }
+        CHECK(moved == airport);
+        CHECK_FALSE(world.system->givingWay(0));
+        CHECK_FALSE(world.system->givingWay(1));  // back on its path
+        CHECK((closest >= 1) == airport);
+        CHECK(allocations == 0);
+    }
+}

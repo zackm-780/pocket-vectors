@@ -1141,3 +1141,202 @@ TEST_CASE("traffic: nothing is allocated after configure") {
     CHECK(fsim::test::allocationCount() > after);
     delete v;
 }
+
+// ---- A5: driven aircraft ------------------------------------------------------------------------
+
+namespace {
+
+TrafficPose flyingPose(const LatLon& at, double altFt, double trackDeg, double gsKt) {
+    TrafficPose p;
+    p.latDeg = at.latDeg;
+    p.lonDeg = at.lonDeg;
+    p.altMslFt = altFt;
+    p.trackTrueRad = p.headingTrueRad = static_cast<float>(degToRad(trackDeg));
+    p.gsKt = static_cast<float>(gsKt);
+    p.gearDown = true;
+    return p;
+}
+
+// One tick further along its track.
+TrafficPose onward(TrafficPose p) {
+    destinationPoint(p.latDeg, p.lonDeg, p.trackTrueRad, ktToMps(p.gsKt) * kTrafficTickS, p.latDeg,
+                     p.lonDeg);
+    p.altMslFt += p.vsFpm / 60.0 * kTrafficTickS;
+    return p;
+}
+
+bool exactly(const TrafficPose& a, const TrafficPose& b) {
+    return a.latDeg == b.latDeg && a.lonDeg == b.lonDeg && a.altMslFt == b.altMslFt &&
+           a.trackTrueRad == b.trackTrueRad && a.headingTrueRad == b.headingTrueRad &&
+           a.gsKt == b.gsKt && a.vsFpm == b.vsFpm && a.gearDown == b.gearDown &&
+           a.onGround == b.onGround;
+}
+
+// No airports, so no traffic of its own.
+struct Empty {
+    VectorNavDb db;
+    FlatTerrain terrain;
+    std::unique_ptr<TrafficSystem> system = std::make_unique<TrafficSystem>();
+    Player player = flying(at(0, 0), 3000, 100, 90);
+    double tS = 0;
+    long ticks = 0;
+
+    explicit Empty(TrafficDensity density = TrafficDensity::Normal) {
+        system->configure(normalOptions(density), db, terrain, shippedTypes());
+        system->reset(player.view, 1);
+    }
+    void step() {
+        player.step();
+        tS = static_cast<double>(++ticks) * kTrafficTickS;
+        system->tick(player.view, tS);
+    }
+    const TrafficAircraft& ac(int i = 0) const {
+        return system->aircraft()[static_cast<size_t>(i)];
+    }
+};
+
+}  // namespace
+
+TEST_CASE("traffic: a driven aircraft goes where it is driven, however far, until removed") {
+    Empty w;
+    TrafficPose p = flyingPose(at(0, 14), 6000, 0, 200);
+    const std::uint32_t id =
+        w.system->addDriven(TrafficState::Departure, typeIndex("737"), p, w.tS);
+    REQUIRE(id != 0);
+    CHECK(w.system->slotOf(id) == 0);
+    std::size_t allocations = 0;
+    for (int i = 0; i < 600; ++i) {  // past 17 NM
+        const TrafficPose last = p;
+        p = onward(p);
+        const std::size_t before = fsim::test::allocationCount();
+        w.system->drive(id, p, true);
+        w.step();
+        allocations += fsim::test::allocationCount() - before;
+        REQUIRE(exactly(w.ac().cur, p));
+        REQUIRE(exactly(w.ac().prev, last));
+    }
+    CHECK(allocations == 0);
+    CHECK(nmBetween(p.latDeg, p.lonDeg, w.player.view.latDeg, w.player.view.lonDeg) > 16);
+    CHECK(w.system->removeDriven(id, w.tS));
+    CHECK(w.system->slotOf(id) == -1);
+    CHECK(w.system->count() == 0);
+    CHECK_FALSE(w.system->removeDriven(id, w.tS));
+
+    std::uint32_t cursor = 0;
+    TrafficEvent e, lastEvent;
+    int events = 0;
+    for (; w.system->nextEvent(cursor, e); ++events) lastEvent = e;
+    CHECK(events == 2);
+    CHECK(lastEvent.kind == TrafficEventKind::Removed);
+    CHECK(lastEvent.id == id);
+}
+
+TEST_CASE("traffic: driven aircraft fill the pool, and make room like any other") {
+    Empty w(TrafficDensity::Light);
+    const int type = typeIndex("c172p");
+    CHECK(w.system->addDriven(TrafficState::None, type, {}, 0) == 0);
+    CHECK(w.system->addDriven(TrafficState::Pattern, 99, {}, 0) == 0);
+    std::array<std::uint32_t, kMaxTrafficLight> ids{};
+    for (int i = 0; i < kMaxTrafficLight; ++i)
+        ids[static_cast<size_t>(i)] = w.system->addDriven(
+            TrafficState::Departure, type, flyingPose(at(0, 6 + i), 3000, 0, 100), 0);
+    CHECK(ids.back() != 0);
+    CHECK(w.system->addDriven(TrafficState::Departure, type, {}, 0) == 0);
+    CHECK(w.system->makeRoom(w.player.view, 0));
+    CHECK(w.system->slotOf(ids.back()) == -1);  // the farthest
+    CHECK(w.system->count() == kMaxTrafficLight - 1);
+}
+
+TEST_CASE("traffic: a driven aircraft gives way only when it may, and its offset can be taken") {
+    Empty w;
+    // Head on, level with the player, 5 NM ahead.
+    TrafficPose p = flyingPose(at(5, 0), 3000, 270, 100);
+    const std::uint32_t id = w.system->addDriven(TrafficState::Arrival, typeIndex("c172p"), p, 0);
+    for (int i = 0; i < 300; ++i) {
+        p = onward(p);
+        w.system->drive(id, p, false);
+        w.step();
+        REQUIRE(exactly(w.ac().cur, p));
+    }
+    TrafficPose actual = p;
+    CHECK_FALSE(w.system->takeOffset(id, actual));
+    for (int i = 0; i < 200; ++i) {
+        p = onward(p);
+        w.system->drive(id, p, true);
+        w.step();
+    }
+    REQUIRE(w.system->givingWay(0));
+    CHECK_FALSE(exactly(w.ac().cur, p));
+    REQUIRE(w.system->takeOffset(id, actual));
+    CHECK(exactly(actual, w.ac().cur));
+    CHECK_FALSE(w.system->givingWay(0));
+    // From where it really is, without a jump.
+    p = onward(actual);
+    w.system->drive(id, p, false);
+    w.step();
+    CHECK(exactly(w.ac().cur, p));
+    CHECK(exactly(w.ac().prev, actual));
+}
+
+TEST_CASE("traffic: a driven aircraft joins the enroute traffic without a jump") {
+    Empty w;
+    const TrafficType& t = shippedTypes()[static_cast<size_t>(typeIndex("c172p"))];
+    TrafficPose p = flyingPose(at(0, 6), 2500, 30, tasKtFromIas(t.cruiseKt, 2500));
+    const std::uint32_t id = w.system->addDriven(TrafficState::Departure, typeIndex("c172p"), p, 0);
+    w.system->drive(id, p, true);
+    w.step();
+    CHECK_FALSE(w.system->joinEnroute(id + 1, 5500, w.tS));
+    REQUIRE(w.system->joinEnroute(id, 5500, w.tS));
+    CHECK(w.ac().state == TrafficState::Enroute);
+    CHECK_FALSE(w.system->removeDriven(id, w.tS));
+    CHECK_FALSE(w.system->joinEnroute(id, 5500, w.tS));
+    double topFt = 0;
+    TrafficPose last = w.ac().cur;
+    while (w.system->slotOf(id) == 0 && w.tS < 900) {
+        w.step();
+        if (w.system->slotOf(id) != 0) break;
+        const TrafficPose now = w.ac().cur;
+        const double movedM = greatCircleDistM(last.latDeg, last.lonDeg, now.latDeg, now.lonDeg);
+        REQUIRE(movedM <= ktToMps(std::max(last.gsKt, now.gsKt)) * kTrafficTickS + 1.0);
+        REQUIRE(movedM >= ktToMps(std::min(last.gsKt, now.gsKt)) * kTrafficTickS - 1.0);
+        REQUIRE(std::fabs(now.altMslFt - last.altMslFt) <= t.climbFpm / 600.0 + 0.01);
+        topFt = std::max(topFt, now.altMslFt);
+        last = now;
+    }
+    CHECK(topFt == doctest::Approx(5500));
+    CHECK(w.system->slotOf(id) == -1);  // the 15 NM rule holds again
+
+    // No room among the enroute aircraft: it stays driven.
+    Empty full(TrafficDensity::Light);
+    for (int i = 0; i < kMaxEnrouteLight; ++i)
+        REQUIRE(full.system->add(TrafficState::Enroute, typeIndex("c172p"),
+                                 shortPath(at(0, 3 + 2 * i)), 0, 0) != 0);
+    const std::uint32_t other =
+        full.system->addDriven(TrafficState::Departure, typeIndex("c172p"), p, 0);
+    CHECK_FALSE(full.system->joinEnroute(other, 5500, 0));
+    CHECK(full.system->removeDriven(other, 0));
+}
+
+TEST_CASE("traffic: the airports near a place, nearest first") {
+    World world;
+    const LatLon here = at(3, -4);
+    std::vector<std::pair<double, const Airport*>> all;
+    for (const Airport& a : world.db.airports) {
+        const double d = nmBetween(here.latDeg, here.lonDeg, a.latDeg, a.lonDeg);
+        if (d <= 50) all.push_back({d, &a});
+    }
+    std::sort(all.begin(), all.end());
+    REQUIRE(all.size() > 5);
+    std::array<const Airport*, TrafficSystem::kMaxNearFields> out{};
+    const std::size_t before = fsim::test::allocationCount();
+    const int n = world.system->fieldsNear(here.latDeg, here.lonDeg, 50, out.data(), 32);
+    const std::size_t allocations = fsim::test::allocationCount() - before;
+    CHECK(allocations == 0);
+    REQUIRE(n == static_cast<int>(all.size()));
+    for (int i = 0; i < n; ++i)
+        CHECK(out[static_cast<size_t>(i)]->ident == all[static_cast<size_t>(i)].second->ident);
+    CHECK(world.system->fieldsNear(here.latDeg, here.lonDeg, 50, out.data(), 3) == 3);
+    for (int i = 0; i < 3; ++i)
+        CHECK(out[static_cast<size_t>(i)]->ident == all[static_cast<size_t>(i)].second->ident);
+    CHECK(world.system->fieldsNear(here.latDeg, here.lonDeg, 50, out.data(), 0) == 0);
+}
