@@ -6,6 +6,7 @@
 #include <cstdint>
 
 #include "core/NavTypes.h"
+#include "traffic/TrafficTypes.h"
 #include "world/TaxiwayGeometry.h"
 
 namespace fsim::traffic {
@@ -51,6 +52,46 @@ private:
     world::LocalFrame frame_;
     std::array<RunwayEnd, kMaxRunwayEnds> ends_{};
     int count_ = 0;
+};
+
+enum class PlayerDoing : std::uint8_t {
+    Passing,
+    OnRunway,
+    Holding,
+    Departing,
+    Arriving,
+    InPattern
+};
+
+struct PlayerSeen {
+    PlayerDoing doing = PlayerDoing::Passing;
+    int runway = -1;    // OnRunway, Departing, Arriving: always; Holding: beside which, else -1
+    double etaS = 0;    // Arriving: sim time over the threshold
+    double sinceS = 0;  // sim time this doing on this runway began
+};
+
+// What the player is seen doing, from the radar's point of view, with 3 s of persistence.
+class PlayerIntent {
+public:
+    void reset() { *this = PlayerIntent(); }
+    void update(const FieldRunways& runways, const PlayerView& player, double simTimeS);
+    const PlayerSeen& seen() const { return seen_; }
+    int lastRunway() const { return lastRunway_; }  // last left into the air, -1: none
+    double leftRunwayS() const { return lastLeftS_; }
+
+private:
+    PlayerSeen read(const FieldRunways& runways, const PlayerView& player, double simTimeS);
+
+    PlayerSeen seen_, raw_;  // accepted, and the reading of the last update
+    bool started_ = false;
+    int touch_ = -1, left_ = -1, lastRunway_ = -1;  // on or low along: now, and for 1 s or more
+    double touchFromS_ = 0, leftS_ = 0, lastLeftS_ = 0;
+    struct Speed {
+        double timeS = -1e9;
+        float gsKt = 0;
+    };
+    std::array<Speed, 16> speeds_{};  // ground speeds of the last updates, a ring
+    unsigned next_ = 0;
 };
 
 }  // namespace fsim::traffic
