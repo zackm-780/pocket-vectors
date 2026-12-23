@@ -19,6 +19,9 @@ constexpr double kSweepStepM = 0.5;         // of relative movement
 constexpr int kMaxSweepSteps = 256;
 constexpr int kCapsules = 2;  // fuselage, wing
 constexpr int kEnds = 2 * kCapsules;
+// Farther off than this an aircraft cannot be touched in this tick: the two largest shapes reach
+// 65 m together and both move under 100 m in a tick at any speed of the game.
+constexpr double kOutOfReachM = 1000;
 
 using Ends = std::array<Vec3d, kEnds>;  // fuselage tail, nose; wing left, right
 
@@ -127,7 +130,8 @@ bool capsulesTouch(const Capsule& a, const Capsule& b) {
 }
 
 bool sweptHit(const TrafficPose& prevA, const TrafficPose& curA, const TrafficPose& prevB,
-              const TrafficPose& curB, const AircraftShape& shapeA, const AircraftShape& shapeB) {
+              const TrafficPose& curB, const AircraftShape& shapeA, const AircraftShape& shapeB,
+              double* atShare) {
     // East / north / up metres from A's reference point, which the frame moves with.
     const double mPerDeg = kEarthRadiusM * kRadPerDeg;
     const double mPerDegEast = mPerDeg * std::cos(degToRad(curA.latDeg));
@@ -165,7 +169,9 @@ bool sweptHit(const TrafficPose& prevA, const TrafficPose& curA, const TrafficPo
             for (size_t j = 0; j < kCapsules; ++j) {
                 const Capsule b{lerp(b0[2 * j], b1[2 * j], t),
                                 lerp(b0[2 * j + 1], b1[2 * j + 1], t), radiusB[j]};
-                if (capsulesTouch(a, b)) return true;
+                if (!capsulesTouch(a, b)) continue;
+                if (atShare) *atShare = t;
+                return true;
             }
         }
     }
@@ -198,16 +204,29 @@ TrafficPose poseOf(const PlayerView& p) {
 }
 
 Hit playerHit(const TrafficSystem& traffic, const AircraftShape& playerShape,
-              const PlayerView& prev, const PlayerView& cur) {
+              const PlayerView& prev, const PlayerView& cur, double fromAlpha, double toAlpha) {
     const TrafficPose from = poseOf(prev), to = poseOf(cur);
+    const double mPerDeg = kEarthRadiusM * kRadPerDeg;
+    const double mPerDegEast = mPerDeg * std::cos(degToRad(cur.latDeg));
     for (int i = 0; i < kMaxTraffic; ++i) {
         const TrafficAircraft& a = traffic.aircraft()[static_cast<size_t>(i)];
-        if (!a.active() ||
-            !sweptHit(from, to, a.prev, a.cur, playerShape, traffic.type(a.typeIndex).shape))
+        if (!a.active()) continue;
+        // Most aircraft are miles away. With the player on the ground the height may not count.
+        const double northM = (a.cur.latDeg - cur.latDeg) * mPerDeg;
+        if (std::fabs(northM) > kOutOfReachM) continue;
+        if (!cur.onGround && std::fabs(ftToM(a.cur.altMslFt - cur.altMslFt)) > kOutOfReachM)
             continue;
-        if (a.state == TrafficState::Parked) return {HitKind::Parked, i};
+        const double eastM = wrap180(a.cur.lonDeg - cur.lonDeg) * mPerDegEast;
+        if (northM * northM + eastM * eastM > kOutOfReachM * kOutOfReachM) continue;
+        double share = 0;
+        if (!sweptHit(from, to, traffic.pose(i, fromAlpha), traffic.pose(i, toAlpha), playerShape,
+                      traffic.type(a.typeIndex).shape, &share))
+            continue;
+        share = fromAlpha + (toAlpha - fromAlpha) * share;
+        if (a.state == TrafficState::Parked) return {HitKind::Parked, i, share};
         // A landing aircraft that runs into the player on the runway is no midair either.
-        return {a.cur.onGround || cur.onGround ? HitKind::OnGround : HitKind::Midair, i};
+        const bool onGround = a.cur.onGround || cur.onGround;
+        return {onGround ? HitKind::OnGround : HitKind::Midair, i, share};
     }
     return {};
 }

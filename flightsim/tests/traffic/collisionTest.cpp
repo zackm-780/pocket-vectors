@@ -192,6 +192,13 @@ std::string oncomingFromWest(const Simulation& sim, double aheadM, double altFt)
     return line;
 }
 
+// How far ahead of the player (heading west) the first aircraft is drawn, along the track.
+double drawnAheadM(const Simulation& sim) {
+    const TrafficPose p = sim.traffic().pose(0, sim.trafficAlpha());
+    const AircraftState& s = sim.aircraft();
+    return wrap180(s.lonDeg - p.lonDeg) * kMPerDeg * std::cos(degToRad(s.latDeg));
+}
+
 }  // namespace
 
 TEST_CASE("traffic: collision capsules touch up to the sum of their radii") {
@@ -353,6 +360,29 @@ TEST_CASE("traffic: collision no tunnelling for any pair of types") {
     CHECK(runs == 100 * (6 * kPhases + 3 * 5));
 }
 
+TEST_CASE("traffic: collision says how far along the way the two first touch") {
+    const AircraftShape& s = shapeOf("c172p");
+    // Head-on, nose to nose: the capsules end 0.45 lengths ahead of the fuselage's middle.
+    const double contactM = 2 * (s.midXM + 0.45 * s.lengthM);
+    const double moveM = ktToMps(900) * kTrafficTickS;    // of closing in the tick
+    const double substep = 1.0 / std::ceil(moveM / 0.5);  // at most 0.5 m each
+    const TrafficPose a = poseAt(0, 0, 0);
+    auto ahead = [](double m) { return poseAt(0, m, 0, 180); };
+    for (const double share : {0.02, 0.25, 0.5, 0.77, 0.98}) {
+        const double fromM = contactM + share * moveM;
+        double at = -1;
+        REQUIRE(sweptHit(a, a, ahead(fromM), ahead(fromM - moveM), s, s, &at));
+        CHECK_MESSAGE(at >= share - 1e-6, share);
+        CHECK_MESSAGE(at <= share + substep + 1e-6, share);
+    }
+    double at = -1;
+    REQUIRE(sweptHit(a, a, ahead(contactM - 0.1), ahead(contactM - 0.1 - moveM), s, s, &at));
+    CHECK(at == 0);  // touching from the start
+    at = -1;
+    CHECK_FALSE(sweptHit(a, a, ahead(contactM + moveM + 1), ahead(contactM + 1), s, s, &at));
+    CHECK(at == -1);  // no hit: left alone
+}
+
 TEST_CASE("traffic: collision across the antimeridian and at 60 north") {
     const AircraftShape& s = shapeOf("c172p");
     const double reach = 2 * wingReach(s);
@@ -414,10 +444,80 @@ TEST_CASE("traffic: collision tells parked, on the ground and midair apart") {
     clear.latDeg += 50 / kMPerDeg;
     CHECK(f.hit(clear).kind == HitKind::None);
     CHECK(f.hit(clear).slot == -1);
+    // atShare counts in the traffic tick: here the player touches from the start of its part.
+    const PlayerView on = playerOn(f.pose(parked), true);
+    CHECK(f.hit(on).atShare == 0);
+    CHECK(playerHit(f.system, shapeOf("c172p"), on, on, 0.25, 0.5).atShare == 0.25);
 
     CHECK(std::string(hitReason(HitKind::Midair)) == "midair collision");
     CHECK(std::string(hitReason(HitKind::OnGround)) == "hit traffic on the ground");
     CHECK(std::string(hitReason(HitKind::Parked)) == "hit a parked aircraft");
+}
+
+TEST_CASE("traffic: collision skipping the far ones changes no result") {
+    VectorNavDb db;
+    FlatTerrain terrain{0};
+    TrafficSystem system;
+    system.configure(normalOptions(TrafficDensity::Off), db, terrain, shippedTypes());
+    const TrafficType& big = shippedTypes()[static_cast<size_t>(typeIndex("B747"))];
+    const AircraftShape& shape = big.shape;
+    auto put = [&](TrafficState state, const LatLon& where, double altFt) {
+        REQUIRE(system.add(state, typeIndex("B747"), pathFrom(where, altFt, big), 0, 0));
+    };
+    // Parked and flying, on the antimeridian and far north.
+    put(TrafficState::Parked, at(0, 0), 0);
+    put(TrafficState::Enroute, at(20, 0), 5000);
+    put(TrafficState::Enroute, {0, -179.9999}, 5000);
+    put(TrafficState::Parked, {0, 100}, 0);
+    put(TrafficState::Enroute, {78, 15}, 5000);
+
+    // What playerHit does, without leaving anything out.
+    auto plain = [&](const PlayerView& prev, const PlayerView& cur) {
+        for (int i = 0; i < kMaxTraffic; ++i) {
+            const TrafficAircraft& a = system.aircraft()[static_cast<size_t>(i)];
+            if (a.active() && sweptHit(poseOf(prev), poseOf(cur), a.prev, a.cur, shape, big.shape))
+                return i;
+        }
+        return -1;
+    };
+    int compared = 0, different = 0, hits = 0, sweptPast = 0, groundFarBelow = 0;
+    for (int slot = 0; slot < 5; ++slot) {
+        const TrafficPose there = system.aircraft()[static_cast<size_t>(slot)].cur;
+        for (const double offM : {0.0, 20.0, 45.0, 80.0, 300.0, 990.0, 1010.0, 5000.0}) {
+            for (int bearing = 0; bearing < 360; bearing += 45) {
+                for (const double upM : {0.0, 8.0, 40.0, 1500.0, -1500.0}) {
+                    for (const bool onGround : {false, true}) {
+                        const TrafficPose off = poseAt(offM * std::sin(degToRad(bearing)),
+                                                       offM * std::cos(degToRad(bearing)), 0, 0,
+                                                       there.latDeg, there.lonDeg);
+                        PlayerView cur = playerOn(off, onGround);
+                        cur.altMslFt = there.altMslFt + mToFt(upM);
+                        // Standing still, or having come from on top of the aircraft (far faster
+                        // than anything flies, so that the bound has to be a wide one).
+                        PlayerView prev = cur;
+                        const bool moved = offM > 0 && offM <= 300;
+                        if (moved) {
+                            prev.latDeg = there.latDeg;
+                            prev.lonDeg = there.lonDeg;
+                        }
+                        const int expected = plain(prev, cur);
+                        const Hit h = playerHit(system, shape, prev, cur);
+                        ++compared;
+                        different += h.slot != expected ? 1 : 0;
+                        if (expected < 0) continue;
+                        ++hits;
+                        sweptPast += moved && offM >= 300 ? 1 : 0;
+                        groundFarBelow += onGround && upM == 1500.0 ? 1 : 0;
+                    }
+                }
+            }
+        }
+    }
+    CHECK(compared == 5 * 8 * 8 * 5 * 2);
+    CHECK(different == 0);
+    CHECK(hits > 100);
+    CHECK(sweptPast > 0);       // hits with the player 300 m past by the end of the tick
+    CHECK(groundFarBelow > 0);  // on the ground the height does not count, however large
 }
 
 TEST_CASE("traffic: collision test allocates nothing") {
@@ -497,14 +597,18 @@ TEST_CASE("sim: collision head-on ends the flight and the picture stands still")
     const traffic::TrafficAircraft* a = placedOne(f.sim);
     REQUIRE(a != nullptr);
     const traffic::TrafficAircraft then = *a;
-    CHECK(f.sim.trafficAlpha() == 1);
+    // Within the step of the contact: the flight started on a traffic tick.
+    const double alpha = f.sim.trafficAlpha();
+    const long stepInTick = (std::lround(atS * kSimHz) - 1) % 12 + 1;
+    CHECK(alpha >= (stepInTick - 1) / 12.0 - 1e-9);
+    CHECK(alpha <= stepInTick / 12.0 + 1e-9);
     const double drawnM = drawnDistanceM(f.sim);
-    std::printf("midair: crash at %.3f s, %.2f m between the reference points as drawn\n", atS,
-                drawnM);
-    CHECK(drawnM < 8);  // nose to nose, or inside each other by less than a tick's movement
+    std::printf("midair: crash at %.3f s, alpha %.3f, %.2f m between the reference points\n", atS,
+                alpha, drawnM);
+    CHECK(drawnM < 8);  // nose to nose
     f.run(5);
     f.sim.advance(1.0 / 60);
-    CHECK(f.sim.trafficAlpha() == 1);
+    CHECK(f.sim.trafficAlpha() == alpha);
     CHECK(a->id == then.id);
     CHECK(a->prev.lonDeg == then.prev.lonDeg);
     CHECK(a->cur.lonDeg == then.cur.lonDeg);
@@ -518,6 +622,29 @@ TEST_CASE("sim: collision head-on ends the flight and the picture stands still")
     formatWarning(text, sizeof text, WarningId::Crash, f.sim.aircraft());
     CHECK(std::string(text) == "CRASH: midair collision");
     std::printf("midair: log outcome '%s', HUD '%s'\n", outcome.c_str(), text);
+}
+
+TEST_CASE("sim: collision the other aircraft is still ahead in the crash picture") {
+    SimFixture f;
+    Scenario scenario;
+    REQUIRE_MESSAGE(
+        loadScenario(f.paths.asset("assets/scenarios/traffic_midair_xtst.ini"), scenario, f.error),
+        f.error);
+    const double startLonDeg = scenario.traffic.placed.at(0).lonDeg;
+    const double mPerDegLon = kMPerDeg * std::cos(degToRad(scenario.traffic.placed.at(0).latDeg));
+    // ac1 starts 0 to 10 m further along its track: the contact falls elsewhere in the tick.
+    for (int shiftM = 0; shiftM <= 10; ++shiftM) {
+        scenario.traffic.placed.at(0).lonDeg = startLonDeg + shiftM / mPerDegLon;
+        REQUIRE_MESSAGE(f.sim.init(scenario, "", f.error), f.error);
+        for (int i = 0; i < 90 * kSimHz && !f.sim.aircraft().crashed; ++i) f.sim.stepOnce();
+        REQUIRE(f.sim.aircraft().crashed);
+        const double aheadM = drawnAheadM(f.sim);
+        std::printf("phase +%2d m: crash at %.3f s, alpha %.3f, drawn %.2f m ahead\n", shiftM,
+                    f.sim.aircraft().simTimeS, f.sim.trafficAlpha(), aheadM);
+        // In front of the eye, or nothing of it is drawn (TrafficDrawList).
+        CHECK_MESSAGE(aheadM > f.sim.aircraft().eyeBodyM[0], shiftM);
+        CHECK_MESSAGE(aheadM <= 2 * shapeOf("c172p").lengthM, shiftM);
+    }
 }
 
 TEST_CASE("sim: collision a near miss is one") {

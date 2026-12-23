@@ -165,7 +165,8 @@ private:
     std::uint32_t trafficSeedDefault_ = 1, trafficSeed_ = 1;
     int trafficSteps_ = 0;                // in which sim time advanced, since the last tick
     traffic::AircraftShape playerShape_;  // A3
-    traffic::PlayerView lastPlayer_;      // A3: at the last traffic tick
+    traffic::PlayerView lastPlayer_;      // A3: at the last step, for the hit test
+    double hitAlpha_ = -1;                // A3: trafficAlpha() after a collision, < 0: none
     traffic::TrafficAlert trafficAlert_;  // A3
     unsigned trafficResets_ = 0;
     double trafficTickMaxUs_ = 0;

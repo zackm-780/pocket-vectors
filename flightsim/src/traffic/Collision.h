@@ -26,23 +26,27 @@ struct Capsule {
 bool capsulesTouch(const Capsule& a, const Capsule& b);
 
 // Whether aircraft A and B touch while each goes from its prev pose to its cur pose. Both on the
-// ground (cur): their height difference is ignored. No allocation.
+// ground (cur): their height difference is ignored. On a hit, atShare gets how far along that way
+// (0..1, to a substep) they first touch. No allocation.
 bool sweptHit(const TrafficPose& prevA, const TrafficPose& curA, const TrafficPose& prevB,
-              const TrafficPose& curB, const AircraftShape& shapeA, const AircraftShape& shapeB);
+              const TrafficPose& curB, const AircraftShape& shapeA, const AircraftShape& shapeB,
+              double* atShare = nullptr);
 
 enum class HitKind : std::uint8_t { None, Midair, OnGround, Parked };
 const char* hitReason(HitKind k);  // the crash reason
 
 struct Hit {
     HitKind kind = HitKind::None;
-    int slot = -1;  // in TrafficSystem::aircraft()
+    int slot = -1;       // in TrafficSystem::aircraft()
+    double atShare = 0;  // of the traffic tick: TrafficSystem::pose(slot, atShare) is the contact
 };
 
 TrafficPose poseOf(const PlayerView& p);
 
-// The first aircraft of the pool the player touches between prev and cur, against that aircraft
-// from its prev to its cur pose.
+// The first aircraft of the pool the player touches going from prev to cur, while that aircraft
+// goes from pose(slot, fromAlpha) to pose(slot, toAlpha): the same part of the tick.
 Hit playerHit(const TrafficSystem& traffic, const AircraftShape& playerShape,
-              const PlayerView& prev, const PlayerView& cur);
+              const PlayerView& prev, const PlayerView& cur, double fromAlpha = 0,
+              double toAlpha = 1);
 
 }  // namespace fsim::traffic

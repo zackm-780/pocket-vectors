@@ -238,14 +238,14 @@ until the player has left it or been still for 60 s.
 - **Shape:** two capsules for each aircraft, one along the fuselage and one along the wing, from the
   span and length (`ExternalModelInfo`), at 90 % of the real size, so that what looks like a near
   miss is a near miss. The tail fin has none.
-- **Test:** at 10 Hz, a sphere check first; only for pairs that could touch before the next tick,
-  the capsules are swept from the last pose to this one in steps of at most 0.5 m of relative
-  movement (up to 256). Closing at 900 kt is 46 m per tick, so without the sweep two aircraft would
-  pass through each other. When both are on the ground, the height difference doesn't count.
+- **Test:** a sphere check first; only for pairs that could touch on the way, the capsules are swept
+  from the last pose to this one in steps of at most 0.5 m of relative movement (up to 256). Closing
+  at 900 kt is 46 m per traffic tick, so without the sweep two aircraft would pass through each
+  other. When both are on the ground, the height difference doesn't count.
 - **What was drawn is what is tested.** The picture shows traffic between its last two poses, one
-  tick behind sim time. So the test runs before the pool moves on: the player over the last tick
-  against each aircraft from its previous pose to its present one. After a hit the picture stops at
-  the end of that tick, at most 0.1 s past the contact.
+  tick behind sim time. So every sim step, the player's movement in that step is tested against each
+  aircraft over the same part of the way between those poses. After a hit the picture stops at the
+  contact: the other aircraft where it touched, the player at most one sim step past that point.
 - **Result:** the player crashes (`FlightModel::crash(reason)`), with the reason `midair collision`,
   `hit traffic on the ground` (when either is on the ground), or `hit a parked aircraft`. The HUD,
   the audio and the flight log already handle a crash. The other aircraft stops there.

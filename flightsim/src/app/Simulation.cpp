@@ -293,6 +293,7 @@ void Simulation::fillTraffic() {
     traffic_.reset(lastPlayer_, trafficSeed_, model_.state().simTimeS);
     trafficAlert_.reset();  // A3
     trafficSteps_ = 0;
+    hitAlpha_ = -1;
     trafficTickMaxUs_ = 0;
     ++trafficResets_;
     if (traffic_.enabled())
@@ -328,19 +329,27 @@ traffic::PlayerView Simulation::playerView() const {
 }
 
 void Simulation::tickTraffic() {
-    if (++trafficSteps_ < kStepsPerTrafficTick) return;
-    const auto start = std::chrono::steady_clock::now();
+    const int step = ++trafficSteps_;
     const traffic::PlayerView player = playerView();
-    // A3: before the traffic moves: the picture showed it going from prev to cur while the player
-    // flew from the last tick to here. After a hit trafficSteps_ stays full, so trafficAlpha()
-    // stays 1: the end of the tick of the contact. The model ignores a hit right after a start.
-    const traffic::Hit hit = traffic::playerHit(traffic_, playerShape_, lastPlayer_, player);
-    if (hit.kind != traffic::HitKind::None) {
-        model_.crash(traffic::hitReason(hit.kind));
-        if (model_.state().crashed) return;
+    // A3: what is on the screen in this step: the player from the last step to here, the traffic
+    // that much further from prev to cur. A hit ends the flight there, and the picture stays at
+    // the contact. The model ignores a hit right after a start.
+    if (!model_.state().crashed) {
+        const traffic::Hit hit = traffic::playerHit(traffic_, playerShape_, lastPlayer_, player,
+                                                    double(step - 1) / kStepsPerTrafficTick,
+                                                    double(step) / kStepsPerTrafficTick);
+        if (hit.kind != traffic::HitKind::None) {
+            model_.crash(traffic::hitReason(hit.kind));
+            if (model_.state().crashed) {
+                hitAlpha_ = hit.atShare;
+                return;
+            }
+        }
     }
-    trafficSteps_ = 0;
     lastPlayer_ = player;
+    if (step < kStepsPerTrafficTick) return;
+    trafficSteps_ = 0;
+    const auto start = std::chrono::steady_clock::now();
     traffic_.tick(player, model_.state().simTimeS);
     // A3: the alert, from where the traffic is now. Finding the player's final goes over the
     // runways nearby, so it is only asked where it can quiet the alert.
@@ -351,6 +360,7 @@ void Simulation::tickTraffic() {
 }
 
 double Simulation::trafficAlpha() const {
+    if (hitAlpha_ >= 0) return hitAlpha_;  // A3
     // After a crash sim time stands still, and so does the picture.
     const double share = model_.state().crashed ? 0.0 : accumulatorS_ / kSimDtS;
     return std::clamp((trafficSteps_ + share) / kStepsPerTrafficTick, 0.0, 1.0);
