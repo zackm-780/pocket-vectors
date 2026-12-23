@@ -32,6 +32,9 @@ constexpr double kMaxSideMps = 60, kSideSpeedFrac = 0.4;
 constexpr double kRollRateRps = degToRad(15);
 constexpr double kMaxBankRad = degToRad(25);
 constexpr double kFloorClearFt = 1000, kFloorAheadS = 90, kFloorPeriodS = 1.0;
+constexpr double kStayFt = 300;  // below, for a climb to end there
+constexpr double kEaseFt = 60;   // under where it began: a climb takes this long to stop
+constexpr double kTakingOffFpm = 200;
 constexpr int kFloorSamples = 12;
 constexpr double kMPerDeg = kEarthRadiusM * kRadPerDeg;
 
@@ -68,7 +71,9 @@ void hold(GiveWay& g, double trackRad) {
 }
 
 // A sidestep to pass kSideNm away, as far as moving across the path can do that.
-void chooseSide(GiveWay& g, const TrafficPose& onPath, const RelativeMotion& m, double widerNm) {
+// behind: the side to pass behind one that crosses faster than a sidestep goes, 0 for none.
+void chooseSide(GiveWay& g, const TrafficPose& onPath, const RelativeMotion& m, double widerNm,
+                double behind) {
     const double nE = std::cos(onPath.trackTrueRad), nN = -std::sin(onPath.trackTrueRad);
     const double speed = std::hypot(m.eastMps, m.northMps);
     double missM = 0;  // at the closest point, along the direction a step to the right moves it
@@ -86,7 +91,10 @@ void chooseSide(GiveWay& g, const TrafficPose& onPath, const RelativeMotion& m, 
         missM = ((m.eastM + m.eastMps * tS) * kE + (m.northM + m.northMps * tS) * kN) / gain;
     }
     // A side once taken is kept.
-    const double side = g.wantRightM != 0 ? std::copysign(1.0, g.wantRightM) : missM < -10 ? -1 : 1;
+    const double side = g.wantRightM != 0 ? std::copysign(1.0, g.wantRightM)
+                        : behind != 0     ? behind
+                        : missM < -10     ? -1
+                                          : 1;
     const double needM = nmToM(kSideNm + widerNm) - side * missM;
     if (needM <= 0) return;
     const double maxM = nmToM(kMaxSideNm + widerNm);
@@ -97,7 +105,7 @@ void chooseSide(GiveWay& g, const TrafficPose& onPath, const RelativeMotion& m, 
 
 // Up or down, whichever misses by more by the time they pass, and aside when that is not enough.
 void chooseTargets(GiveWay& g, const TrafficPose& onPath, const RelativeMotion& m,
-                   const Rates& rates, double widerNm, double nearFt) {
+                   const Rates& rates, double widerNm, double nearFt, double behind) {
     const double clearFt = kClearFt + (nearFt - kNearFt);
     const Encounter pass = predict(m, kClearNm + widerNm, 1e9, kLookS);
     const double inS = pass.startS, outS = std::min(pass.endS, pass.startS + kPassS);
@@ -107,8 +115,10 @@ void chooseTargets(GiveWay& g, const TrafficPose& onPath, const RelativeMotion& 
         return;
     }
     const double roomUpFt = std::max(0.0, kMaxChangeFt - g.upFt);
-    const double roomDownFt =
-        std::max(0.0, std::min(kMaxChangeFt + g.upFt, onPath.altMslFt + g.upFt - g.floorFt));
+    // Stopping a climb gains on the path for as long as that goes on.
+    const double risingFt = g.startFt > 1e8 ? 0 : std::max(0.0, m.upFps) * inS;
+    const double roomDownFt = std::max(
+        0.0, std::min(kMaxChangeFt + g.upFt, onPath.altMslFt + g.upFt - g.floorFt + risingFt));
     const auto gainFt = [](double tS, double fps, double roomFt) {
         return std::min(roomFt, fps * std::max(0.0, tS - kReactS));
     };
@@ -120,7 +130,11 @@ void chooseTargets(GiveWay& g, const TrafficPose& onPath, const RelativeMotion& 
     // rather than through the player's height for a bigger miss that a faster rate would give.
     const double scoreUp = std::min(missUpFt, clearFt) + (g.wantUpFt > 0 ? kBiasFt : 0);
     const double scoreDown = std::min(missDownFt, clearFt) + (g.wantUpFt < 0 ? kBiasFt : 0);
-    const bool up = std::fabs(scoreUp - scoreDown) < 1 ? inFt + outFt >= 0 : scoreUp > scoreDown;
+    // One that climbs toward the other from well below only has to stop, which it surely can; how
+    // long its path goes on climbing, the straight lines above do not know.
+    const bool stay = g.startFt < 1e8 && m.upFps > 0 && m.upFt <= -kStayFt;
+    const bool up =
+        !stay && (std::fabs(scoreUp - scoreDown) < 1 ? inFt + outFt >= 0 : scoreUp > scoreDown);
     if (up) {
         const double wantFt =
             std::clamp(g.upFt + clearFt - std::min(inFt, outFt), kMinChangeFt, kMaxChangeFt);
@@ -131,7 +145,7 @@ void chooseTargets(GiveWay& g, const TrafficPose& onPath, const RelativeMotion& 
         wantFt = std::max(wantFt, g.upFt - roomDownFt);
         g.wantUpFt = std::min(wantFt, g.wantUpFt);
     }
-    if (std::max(missUpFt, missDownFt) < nearFt) chooseSide(g, onPath, m, widerNm);
+    if (std::max(missUpFt, missDownFt) < nearFt) chooseSide(g, onPath, m, widerNm, behind);
 }
 
 // Back to the path, but only while the way there is clear of the player.
@@ -337,18 +351,18 @@ void TrafficAlert::update(const std::array<TrafficAircraft, kMaxTraffic>& pool,
 
 bool nearConflict(const GiveWay& g, const TrafficPose& onPath, double pathRiseFps,
                   const PlayerView& other, double nearNm, RelativeMotion* offPath, double nearFt,
-                  const Ahead* ahead) {
+                  const Ahead* ahead, double horizonS) {
     // The motion off the path, and when the path or the place off it first conflicts.
     const auto look = [&](const TrafficPose& pose, double riseFps, const PlayerView& them,
                           RelativeMotion& m, double& startS) {
         m = relativeMotion(pose, them);
         m.upFps = riseFps - them.vsFpm / 60.0;  // what the path really does
-        const Encounter path = predict(m, nearNm, nearFt, kGiveWayS);
+        const Encounter path = predict(m, nearNm, nearFt, horizonS);
         m.eastM += g.eastM;
         m.northM += g.northM;
         m.upFt += g.upFt;
-        const Encounter off = g.active ? predict(m, nearNm, nearFt, kGiveWayS) : Encounter{};
-        startS = kGiveWayS;
+        const Encounter off = g.active ? predict(m, nearNm, nearFt, horizonS) : Encounter{};
+        startS = horizonS;
         if (path.conflict) startS = path.startS;
         if (off.conflict) startS = std::min(startS, off.startS);
         return path.conflict || off.conflict;
@@ -371,25 +385,40 @@ bool nearConflict(const GiveWay& g, const TrafficPose& onPath, double pathRiseFp
 
 void stepGiveWay(GiveWay& g, const TrafficPose& onPath, double pathRiseFps, const TrafficType& type,
                  const PlayerView& player, bool mayGiveWay, const TerrainQuery& terrain,
-                 double nearNm, double nearFt, const Ahead* ahead) {
+                 double nearNm, double nearFt, const Ahead* ahead, double horizonS,
+                 bool mayLevelOff) {
     constexpr double dt = kTrafficTickS;
     const double widerNm = nearNm - kNearNm;  // exactly 0 for the player
     RelativeMotion m;
-    const bool bad =
-        mayGiveWay && nearConflict(g, onPath, pathRiseFps, player, nearNm, &m, nearFt, ahead);
+    const bool bad = mayGiveWay && nearConflict(g, onPath, pathRiseFps, player, nearNm, &m, nearFt,
+                                                ahead, horizonS);
     if (!g.active && !bad) return;
 
     const Rates rates{std::max(0.0, type.climbFpm / 60.0 - pathRiseFps),
                       std::max(0.0, type.descentFpm / 60.0 + pathRiseFps)};
     g.floorAgeS += dt;
+    const bool climbs = pathRiseFps > 1 || (ahead && ahead->onPath.vsFpm > 200);
+    if (!g.active) g.startFt = mayLevelOff && climbs ? onPath.altMslFt - kEaseFt : 1e9;
     if (!g.active || g.floorAgeS >= kFloorPeriodS - 1e-6) {
-        g.floorFt = floorFt(onPath, terrain);
+        g.floorFt = std::min(floorFt(onPath, terrain), g.startFt);
         g.floorAgeS = 0;
     }
     g.active = true;
     if (bad) {
         g.clearS = 0;
-        chooseTargets(g, onPath, m, rates, widerNm, nearFt);
+        Rates left = rates;  // no climb to add where the path is about to climb itself
+        if (mayLevelOff && ahead) {
+            const double comingFps = ahead->onPath.vsFpm / 60.0 - pathRiseFps;
+            left.upFps = std::max(0.0, rates.upFps - std::max(0.0, comingFps));
+        }
+        // The other's speed across the path, to the right. One that climbs up from below is taking
+        // off and still speeds up: it gets there sooner than its speed says.
+        const double acrossMps =
+            ktToMps(player.gsKt) * std::sin(player.trackTrueRad - onPath.trackTrueRad);
+        const bool outrun = player.vsFpm > kTakingOffFpm && player.altMslFt < onPath.altMslFt &&
+                            std::fabs(acrossMps) > kSideSpeedFrac * ktToMps(onPath.gsKt);
+        const double behind = mayLevelOff && outrun ? std::copysign(1.0, -acrossMps) : 0.0;
+        chooseTargets(g, onPath, m, left, widerNm, nearFt, behind);
     } else {
         g.clearS += dt;
         if (g.clearS >= kHoldS)

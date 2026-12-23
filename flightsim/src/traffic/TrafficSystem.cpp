@@ -24,14 +24,15 @@ constexpr double kGearDownFt = 1000.0;
 constexpr double kShortLegM = 100.0;  // nearer the start, a great circle's track is its first one
 // Enroute aircraft give way to other traffic as to the player, only wider (Conflict.h).
 struct Margin {
-    double nm, ft;
+    double nm, ft, aheadS;
 };
 Margin marginTo(const TrafficAircraft& other) {
-    if (other.state == TrafficState::Enroute) return {kBetweenNm, kBetweenFt};
-    return {kAirportNm, kAirportFt};
+    if (other.state == TrafficState::Enroute) return {kBetweenNm, kBetweenFt, kGiveWayS};
+    return {kAirportNm, kAirportFt, kAirportS};
 }
 constexpr std::uint32_t kAvoidLookTicks = 5;  // a new one is looked for this often
 constexpr double kTurnRad = degToRad(5);      // a path that turns less ahead counts as straight
+constexpr double kClimbFpm = 400;
 
 double distNm(const TrafficPose& pose, const PlayerView& player) {
     return mToNm(greatCircleDistM(player.latDeg, player.lonDeg, pose.latDeg, pose.lonDeg));
@@ -58,17 +59,22 @@ PlayerView seenAs(const TrafficPose& p) {
 }
 
 // `pose` with the track, speed and climb of the chord to where its path takes it. False (pose as it
-// is) without a turn ahead: then straight lines say as much.
-bool onChord(const TrafficPose& pose, const TrafficPose& ahead, double aheadS, TrafficPose& out) {
+// is) without a turn ahead: then straight lines say as much. For other traffic a change of climb
+// counts too.
+bool onChord(const TrafficPose& pose, const TrafficPose& ahead, double aheadS, TrafficPose& out,
+             bool climbs = false) {
     out = pose;
-    if (aheadS <= 0 || std::fabs(wrapPi(ahead.trackTrueRad - pose.trackTrueRad)) < kTurnRad)
+    if (aheadS <= 0) return false;
+    const double vsFpm = (ahead.altMslFt - pose.altMslFt) / aheadS * 60.0;
+    if (std::fabs(wrapPi(ahead.trackTrueRad - pose.trackTrueRad)) < kTurnRad &&
+        !(climbs && std::fabs(vsFpm - pose.vsFpm) > kClimbFpm))
         return false;
     const double chordM = greatCircleDistM(pose.latDeg, pose.lonDeg, ahead.latDeg, ahead.lonDeg);
     out.trackTrueRad =
         compassRad(initialBearingTrueRad(pose.latDeg, pose.lonDeg, ahead.latDeg, ahead.lonDeg));
     out.headingTrueRad = out.trackTrueRad;
     out.gsKt = static_cast<float>(mpsToKt(chordM / aheadS));
-    out.vsFpm = static_cast<float>((ahead.altMslFt - pose.altMslFt) / aheadS * 60.0);
+    out.vsFpm = static_cast<float>(vsFpm);
     return true;
 }
 
@@ -248,19 +254,19 @@ void TrafficSystem::giveWay(int slot, const PlayerView& player, double pathRiseF
         const bool may = !player.onGround && !s.onPath.onGround && a.state != TrafficState::Taxi &&
                          a.state != TrafficState::Parked && (!s.driven || s.mayGiveWay);
         PlayerView other;
-        double nearNm = kBetweenNm, nearFt = kBetweenFt;
+        double nearNm = kBetweenNm, nearFt = kBetweenFt, aheadS = kGiveWayS;
         const bool enroute = a.state == TrafficState::Enroute && !a.placed && !s.driven;
         Ahead ahead;
         bool turning = s.driven && onChord(s.onPath, s.ahead, s.aheadS, ahead.onPath);
         ahead.other = player;
         if (enroute && !s.onPath.onGround &&
-            trafficToAvoid(slot, pathRiseFps, other, nearNm, nearFt, ahead, turning) &&
+            trafficToAvoid(slot, pathRiseFps, other, nearNm, nearFt, aheadS, ahead, turning) &&
             !(may && nearConflict(s.giveWay, s.onPath, pathRiseFps, player))) {
             stepGiveWay(s.giveWay, s.onPath, pathRiseFps, type(a.typeIndex), other, true, *terrain_,
-                        nearNm, nearFt, turning ? &ahead : nullptr);
+                        nearNm, nearFt, turning ? &ahead : nullptr, aheadS);
         } else if (may || s.giveWay.active) {
             stepGiveWay(s.giveWay, s.onPath, pathRiseFps, type(a.typeIndex), player, may, *terrain_,
-                        kNearNm, kNearFt, turning ? &ahead : nullptr);
+                        kNearNm, kNearFt, turning ? &ahead : nullptr, kGiveWayS, s.driven);
         }
         if (!s.giveWay.active) s.avoidId = 0;
     }
@@ -271,7 +277,7 @@ void TrafficSystem::giveWay(int slot, const PlayerView& player, double pathRiseF
 // those in the pool also enroute ones in a lower slot, so that of two only one moves. The one being
 // avoided is kept while it conflicts, and after that for as long as the way back takes.
 bool TrafficSystem::trafficToAvoid(int slot, double pathRiseFps, PlayerView& out, double& nearNm,
-                                   double& nearFt, Ahead& ahead, bool& turning) {
+                                   double& nearFt, double& aheadS, Ahead& ahead, bool& turning) {
     Slot& s = slots_[static_cast<size_t>(slot)];
     // Among themselves only while there is airport traffic about; away from it they fly as before.
     const bool airport = std::any_of(pool_.begin(), pool_.end(), [](const TrafficAircraft& b) {
@@ -286,7 +292,8 @@ bool TrafficSystem::trafficToAvoid(int slot, double pathRiseFps, PlayerView& out
     const auto turns = [&](int i, Ahead& out) {
         const Slot& b = slots_[static_cast<size_t>(i)];
         TrafficPose chord;
-        if (!b.driven || !onChord(pool_[static_cast<size_t>(i)].cur, b.ahead, b.aheadS, chord))
+        if (!b.driven ||
+            !onChord(pool_[static_cast<size_t>(i)].cur, b.ahead, b.aheadS, chord, true))
             return false;
         out = {s.onPath, seenAs(chord)};
         return true;
@@ -298,13 +305,14 @@ bool TrafficSystem::trafficToAvoid(int slot, double pathRiseFps, PlayerView& out
         out = seenAs(b.cur);
         nearNm = marginTo(b).nm;
         nearFt = marginTo(b).ft;
+        aheadS = marginTo(b).aheadS;
         turning = turns(kept, ahead);
         if (nearConflict(s.giveWay, s.onPath, pathRiseFps, out, nearNm, nullptr, nearFt,
-                         turning ? &ahead : nullptr))
+                         turning ? &ahead : nullptr, aheadS))
             return true;
     }
     if ((ticks_ + static_cast<std::uint32_t>(slot)) % kAvoidLookTicks == 0) {
-        double soonestS = 2 * kGiveWayS;
+        double soonestS = 2 * kAirportS;
         std::uint32_t found = 0;
         for (int i = 0; i < kMaxTraffic; ++i) {
             if (!counts(i)) continue;
@@ -315,17 +323,18 @@ bool TrafficSystem::trafficToAvoid(int slot, double pathRiseFps, PlayerView& out
             Ahead there;
             const bool curving = turns(i, there);
             if (!nearConflict(s.giveWay, s.onPath, pathRiseFps, view, margin.nm, &off, margin.ft,
-                              curving ? &there : nullptr))
+                              curving ? &there : nullptr, margin.aheadS))
                 continue;
             // One that only the path conflicts with, not the place off it, comes last.
-            const Encounter e = predict(off, margin.nm, margin.ft, kGiveWayS);
-            const double startS = e.conflict ? e.startS : kGiveWayS;
+            const Encounter e = predict(off, margin.nm, margin.ft, margin.aheadS);
+            const double startS = e.conflict ? e.startS : margin.aheadS;
             if (startS < soonestS) {
                 soonestS = startS;
                 found = b.id;
                 out = view;
                 nearNm = margin.nm;
                 nearFt = margin.ft;
+                aheadS = margin.aheadS;
                 turning = curving;
                 ahead = there;
             }

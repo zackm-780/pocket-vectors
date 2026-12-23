@@ -33,7 +33,7 @@ constexpr double kMakeMinS = 20, kMakeMaxS = 60, kRetryS = 2;
 constexpr double kPlayerClearM = 150, kStoppedClearM = 60, kPlayerSpotM = 100;
 constexpr double kPlanSlackS = 15;  // on top of the book's numbers, for a plan
 constexpr double kDepartureGapS = 120;
-constexpr double kPlayerTrackS = 90, kOtherTrackS = 180;
+constexpr double kPlayerTrackS = 90, kOtherTrackS = 420;
 // Approaches.
 constexpr double kDecisionFt = 300, kBreakOffFt = 500, kLandsFt = 100, kWatchFt = 400;
 constexpr double kNoLastsS = 2, kSlowFromNm = 4, kLongestFinalNm = 8;

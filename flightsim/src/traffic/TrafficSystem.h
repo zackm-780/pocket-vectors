@@ -201,7 +201,7 @@ private:
     void giveWay(int slot, const PlayerView& player, double pathRiseFps);
     bool inConflict(int slot) const;
     bool trafficToAvoid(int slot, double pathRiseFps, PlayerView& out, double& nearNm,
-                        double& nearFt, Ahead& ahead, bool& turning);
+                        double& nearFt, double& aheadS, Ahead& ahead, bool& turning);
     TrafficPose placedPose(const Placed& p, bool onGround, double simTimeS) const;
     void finishPose(TrafficPose& pose, const TrafficType& type, TrafficState state) const;
 

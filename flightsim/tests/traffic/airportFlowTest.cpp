@@ -126,6 +126,7 @@ struct World {
     Script script;
     bool checkPlayer = false;  // the player is scripted: keep clear of it
     std::vector<PlayerView> past;
+    std::vector<std::uint32_t> poppedBy;  // next to whom the script put the player
     double stableS = 0, lastAlongM = 0, thereS = 0;
     int crossings = 0;
 
@@ -245,6 +246,10 @@ struct World {
         for (int i = 0; i < kMaxTraffic; ++i) {
             const TrafficAircraft& a = system.aircraft()[static_cast<size_t>(i)];
             if (flow.aircraft(i).id == 0) continue;
+            // Not one the player appeared next to: no flight ends up there.
+            if (past.size() == 1 && nmBetween(a.cur.latDeg, a.cur.lonDeg, v.latDeg, v.lonDeg) < 1)
+                poppedBy.push_back(a.id);
+            if (std::find(poppedBy.begin(), poppedBy.end(), a.id) != poppedBy.end()) continue;
             const RunwayPos p = runways.position(0, a.cur.latDeg, a.cur.lonDeg);
             const bool onRunway = a.cur.onGround && std::fabs(p.rightM) < runways[0].halfWidthM &&
                                   p.alongM > -5 && p.alongM < runways[0].endM;
