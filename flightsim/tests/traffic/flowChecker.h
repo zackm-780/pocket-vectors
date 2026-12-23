@@ -15,6 +15,7 @@
 #include <memory>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 #include "core/Geo.h"
@@ -34,30 +35,28 @@ enum class Rule {
     Underground,     //
     Touchdown,       // off the centerline or the touchdown zone
     Stuck,           //
-    Leftovers,       // more than two stopped at a field
+    Leftovers,       // more than 4 stopped at a field, or more than 2 for over 3 minutes
+    TaxiBack,        // near a standing player, on a pavement, or not to the hold short point
     SeenPopping,     // appeared or vanished while it would be seen
     Jump,            //
     RunwayTaken,     // nobody lines up or lands with the player on the runway (TRAFFIC.md 7)
     AtThreshold,     // somebody on the runway when a stable player crosses the threshold
     GoAroundReason,  // none, or not true
     SilentGoAround,  // climbed away from a landing without counting it
+    BrokeOffReason,  // an approach broken off with no true reason (once the totals say why)
     Count
 };
 constexpr int kRules = static_cast<int>(Rule::Count);
 inline const char* ruleName(Rule r) {
-    static constexpr const char* kNames[kRules] = {"too close to the player",
-                                                   "two on one runway",
-                                                   "traffic too close to traffic",
-                                                   "underground",
-                                                   "touchdown off the mark",
-                                                   "stuck",
-                                                   "more than 2 stopped at a field",
-                                                   "appeared or vanished in view",
-                                                   "jump",
-                                                   "took the player's runway",
-                                                   "runway not clear at the threshold",
-                                                   "go-around without a true reason",
-                                                   "go-around not counted"};
+    static constexpr const char* kNames[kRules] = {
+        "too close to the player",         "two on one runway",
+        "traffic too close to traffic",    "underground",
+        "touchdown off the mark",          "stuck",
+        "leftovers stopped at a field",    "taxiing back wrongly",
+        "appeared or vanished in view",    "jump",
+        "took the player's runway",        "runway not clear at the threshold",
+        "go-around without a true reason", "go-around not counted",
+        "broken off without a true reason"};
     return kNames[static_cast<int>(r)];
 }
 
@@ -67,6 +66,44 @@ constexpr double kOwnDoingS = 20;
 constexpr double kAheadM = 6000 * 0.3048;
 constexpr double kStableS = 60;
 constexpr double kAimM = 300;  // of the player's 3 degree path, past the threshold
+// The player coming onto a runway an aircraft is committed to (below kLateFt on approach, or on it):
+// their closeness for kLateS after is counted apart.
+constexpr double kLateFt = 300, kLateS = 60;
+// Stopped at a field: never more than kStoppedMost, nor kLongMost for over kLongStoppedS.
+constexpr int kStoppedMost = 4, kLongMost = 2;
+constexpr double kLongStoppedS = 180;
+// Taxiing back to depart again. The phase comes after Outbound, the last one before it.
+constexpr FlowPhase kTaxiingBack =
+    static_cast<FlowPhase>(static_cast<int>(FlowPhase::Outbound) + 1);
+constexpr double kTaxiClearM = 100;  // from a player who has stood for kStandsS
+constexpr double kStandsS = 5;
+constexpr double kHoldOffM = 90;     // from the runway's edge (TRAFFIC.md 7: holding short)
+constexpr double kHoldAlongM = 200;  // from the start of the pavement
+
+// ---- FlowTotals::brokenOff: one count today, an array by BookReason soon -------------------------
+
+using ByReason = std::array<unsigned, kBookReasons>;
+inline void addBrokenOff(unsigned& to, unsigned n) {
+    to += n;
+}
+inline void addBrokenOff(ByReason& to, const ByReason& n) {
+    for (size_t i = 0; i < to.size(); ++i) to[i] += n[i];
+}
+inline unsigned brokenOffCount(unsigned n) {
+    return n;
+}
+inline unsigned brokenOffCount(const ByReason& n) {
+    unsigned sum = 0;
+    for (const unsigned v : n) sum += v;
+    return sum;
+}
+// Into a snapshot: by reason when the totals say it, else only the count.
+inline void readBrokenOff(unsigned n, ByReason&, unsigned& plain) {
+    plain = n;
+}
+inline void readBrokenOff(const ByReason& n, ByReason& by, unsigned&) {
+    by = n;
+}
 
 // ---- what the checker sees ----------------------------------------------------------------------
 
@@ -86,7 +123,8 @@ struct Snapshot {
     PlayerView player;
     std::array<Craft, kMaxTraffic> craft{};
     std::array<unsigned, kBookReasons> goArounds{};  // FlowTotals::goArounds
-    unsigned brokenOff = 0;
+    unsigned brokenOff = 0;                          // broken off with no reason told
+    ByReason brokenOffBy{};                          // broken off, by BookReason
 };
 
 struct Finding {
@@ -98,8 +136,10 @@ struct Finding {
 
 struct Stats {
     unsigned touchdowns = 0, liftoffs = 0, stableCrossings = 0, goAroundsSeen = 0;
-    unsigned besideRunway = 0;  // too close as written, but the player stands beside the runway
-    unsigned passedInto = 0;    // too close, and the player's own move (not the traffic's doing)
+    // Too close as written, but counted apart and not failed:
+    Finding besideRunway;     // the player stands beside the runway
+    Finding enteredLate;      // the player came onto a runway the aircraft was committed to
+    unsigned passedInto = 0;  // too close, and the player's own move (not the traffic's doing)
     int mostFlow = 0, mostPool = 0;
     double worstAirNm = 99;        // least distance between two airborne within 500 ft
     double closestPlayerNm = 99;   // least distance to the player within 300 ft, airborne/runway
@@ -184,8 +224,11 @@ public:
         flags_.assign(fields_.size(), {});
         mem_ = {};
         goArounds_ = s.goArounds;
-        brokenOff_ = s.brokenOff;
+        brokenOff_ = brokenOffSum(s);
+        brokenOffBy_ = s.brokenOffBy;
+        stillSinceS_ = -1;
         ++tick_;
+        now_ = s.simTimeS;
         look(s.player, s.simTimeS);
         for (int i = 0; i < kMaxTraffic; ++i) remember(i, s.craft[static_cast<size_t>(i)], s);
         last_ = s;
@@ -196,9 +239,10 @@ public:
         now_ = s.simTimeS;
         const double dtS = std::max(0.0, s.simTimeS - last_.simTimeS);
         look(s.player, s.simTimeS);
+        standing(s.player);
         popping(s);
         int flowCount = 0, poolCount = 0;
-        std::array<int, 64> stopped{};
+        std::array<int, 64> stopped{}, longStopped{};
         for (int i = 0; i < kMaxTraffic; ++i) {
             const Craft& c = s.craft[static_cast<size_t>(i)];
             if (c.id == 0) {
@@ -217,23 +261,22 @@ public:
             }
             occupy(m, c);
             underground(c);
-            tooClose(c);
+            enteredLate(m, c);
+            tooClose(m, c);
             runwayTaken(m, c);
             if (same) {
                 stuck(m, c, s, dtS);
                 silentGoAround(m, c, s);
+                taxiBack(m, c, s);
             }
-            if (c.flow && c.phase == FlowPhase::Stopped && c.airport >= 0 && c.airport < 64 &&
-                ++stopped[static_cast<size_t>(c.airport)] > 2)
-                add(Rule::Leftovers, c.airport, 0, stopped[static_cast<size_t>(c.airport)],
-                    "%d stopped at %s, the latest id %u", stopped[static_cast<size_t>(c.airport)],
-                    ident(c.airport), c.id);
+            leftovers(m, c, stopped, longStopped);
         }
         stats_.mostFlow = std::max(stats_.mostFlow, flowCount);
         stats_.mostPool = std::max(stats_.mostPool, poolCount);
         pairs(s);
         thresholds(s);
         goArounds(s);
+        brokenOffs(s);
         for (int i = 0; i < kMaxTraffic; ++i) {
             const Craft& c = s.craft[static_cast<size_t>(i)];
             Mem& m = mem_[static_cast<size_t>(i)];
@@ -248,7 +291,8 @@ public:
             m.flow = c.flow;
         }
         goArounds_ = s.goArounds;
-        brokenOff_ = s.brokenOff;
+        brokenOff_ = brokenOffSum(s);
+        brokenOffBy_ = s.brokenOffBy;
         last_ = s;
     }
 
@@ -268,6 +312,9 @@ private:
         // stuck
         double anchorLat = 0, anchorLon = 0, anchorS = 0, holdFreeS = 0, unseenS = 0;
         // go-around watch
+        double lateUntilS = -1e9;   // close to a player who came onto its runway: apart till then
+        double stoppedSinceS = -1;  // in phase Stopped since
+        double playerM = -1;        // distance to the player a tick ago
         bool armed = false;
         double lowFt = 0, seenS = -1;
         int armedGoArounds = 0;
@@ -277,6 +324,8 @@ private:
     struct Flag {
         double onSinceS = -1, onS = -1e9, besideS = -1e9, arrivingS = -1e9, etaS = 0;
         double departingS = -1e9, touchS = -1e9;
+        bool conflictingOn = false;  // the player is on a pavement that conflicts with this one
+        bool cameOn = false;         // and came onto it this tick
         double stableSinceS = -1, alongM = 1e9;
         float minGsKt = 0, maxGsKt = 0;
     };
@@ -307,8 +356,13 @@ private:
     template <class... Args>
     void add(Rule rule, long long a, long long b, double severity, const char* format,
              Args... args) {
-        Finding& f = findings_[static_cast<size_t>(rule)];
-        const auto key = std::make_tuple(static_cast<int>(rule), a, b);
+        addTo(findings_[static_cast<size_t>(rule)], static_cast<int>(rule), a, b, severity, format,
+              args...);
+    }
+    template <class... Args>
+    void addTo(Finding& f, int kind, long long a, long long b, double severity, const char* format,
+               Args... args) {
+        const auto key = std::make_tuple(kind, a, b);
         const auto it = open_.find(key);
         const bool fresh = it == open_.end() || tick_ - it->second > 1;
         open_[key] = tick_;
@@ -340,11 +394,22 @@ private:
         for (size_t a = 0; a < fields_.size(); ++a) {
             const Field& f = fields_[a];
             if (distNm(p.latDeg, p.lonDeg, f.airport->latDeg, f.airport->lonDeg) > 25) {
-                for (Flag& g : flags_[a]) g.onSinceS = g.stableSinceS = -1;
+                for (Flag& g : flags_[a]) {
+                    g.onSinceS = g.stableSinceS = -1;
+                    g.conflictingOn = g.cameOn = false;
+                }
                 continue;
             }
             for (int r = 0; r < f.rw.count(); ++r)
                 lookAt(f, r, flags_[a][size_t(r)], p, t, gsBefore);
+            for (int r = 0; r < f.rw.count(); ++r) {
+                bool on = false;
+                for (int other = 0; other < f.rw.count(); ++other)
+                    on = on || (f.conflict(r, other) && flags_[a][size_t(other)].onS == t);
+                Flag& g = flags_[a][size_t(r)];
+                g.cameOn = on && !g.conflictingOn;
+                g.conflictingOn = on;
+            }
         }
     }
 
@@ -449,6 +514,7 @@ private:
         m.anchorLat = c.pose.latDeg;
         m.anchorLon = c.pose.lonDeg;
         m.anchorS = s.simTimeS;
+        if (c.flow && c.phase == FlowPhase::Stopped) m.stoppedSinceS = s.simTimeS;
         occupy(m, c);
         m.wasMask = m.mask;
         m.wasAirport = m.occAirport;
@@ -608,7 +674,20 @@ private:
         return false;
     }
 
-    void tooClose(const Craft& c) {
+    // Committed to its runway at the moment the player comes onto it: on approach below 300 ft
+    // above the threshold, or on the runway.
+    void enteredLate(Mem& m, const Craft& c) {
+        if (!c.flow || c.airport < 0 || c.runway < 0 || !had(last_, c.id)) return;
+        const Field& f = fields_[static_cast<size_t>(c.airport)];
+        if (!flags_[static_cast<size_t>(c.airport)][static_cast<size_t>(c.runway)].cameOn) return;
+        const bool approach = (c.phase == FlowPhase::Approach || c.phase == FlowPhase::Landing) &&
+                              !c.pose.onGround &&
+                              c.pose.altMslFt - f.rw[c.runway].thrElevFt < kLateFt;
+        const bool onIt = m.occAirport == c.airport && (m.mask >> c.runway & 1u) != 0;
+        if (approach || onIt) m.lateUntilS = now_ + kLateS;
+    }
+
+    void tooClose(const Mem& m, const Craft& c) {
         const PlayerView& p = history_.back().view;
         const TrafficPose& q = c.pose;
         const double upFt = std::fabs(q.altMslFt - p.altMslFt);
@@ -636,15 +715,83 @@ private:
         held.lonDeg = lonDeg;
         const bool beside =
             (p.onGround && !onAnyRunway(poseOf(p), 10)) || (was.onGround && !onAnyRunway(held, 10));
-        if (beside && atRunway(q)) {
-            if (open_.emplace(std::make_tuple(-2, c.id, 0LL), tick_).second) ++stats_.besideRunway;
+        // A player who is on a runway now does not stand beside one, whatever the old line says.
+        const bool apartBeside =
+            beside && atRunway(q) && !(p.onGround && onAnyRunway(poseOf(p), 10));
+        const bool late = !apartBeside && now_ <= m.lateUntilS + 1e-6;
+        Finding& into = apartBeside ? stats_.besideRunway
+                        : late      ? stats_.enteredLate
+                                    : findings_[static_cast<size_t>(Rule::TooClose)];
+        const int kind = apartBeside ? -2 : late ? -3 : static_cast<int>(Rule::TooClose);
+        addTo(into, kind, c.id, 0, -dNm,
+              "t=%.1f %.3f NM and %.0f ft from the player (%s, %.0f kt, %.0f ft msl, on a runway "
+              "for %.0f s): %s",
+              now_, dNm, upFt, p.onGround ? "on the ground" : "airborne",
+              static_cast<double>(p.gsKt), p.altMslFt, onRunwayForS(), describe(c).c_str());
+    }
+
+    void standing(const PlayerView& p) {
+        if (!p.onGround || p.gsKt > 0.5f)
+            stillSinceS_ = -1;
+        else if (stillSinceS_ < 0)
+            stillSinceS_ = now_;
+    }
+
+    void leftovers(Mem& m, const Craft& c, std::array<int, 64>& stopped,
+                   std::array<int, 64>& longStopped) {
+        if (!c.flow || c.phase != FlowPhase::Stopped) {
+            m.stoppedSinceS = -1;
             return;
         }
-        add(Rule::TooClose, c.id, 0, -dNm,
-            "t=%.1f %.3f NM and %.0f ft from the player (%s, %.0f kt, %.0f ft msl, on a runway for "
-            "%.0f s): %s",
-            now_, dNm, upFt, p.onGround ? "on the ground" : "airborne", static_cast<double>(p.gsKt),
-            p.altMslFt, onRunwayForS(), describe(c).c_str());
+        if (m.stoppedSinceS < 0) m.stoppedSinceS = now_;
+        if (c.airport < 0 || c.airport >= 64) return;
+        const size_t a = static_cast<size_t>(c.airport);
+        if (++stopped[a] > kStoppedMost)
+            add(Rule::Leftovers, c.airport, 0, stopped[a],
+                "t=%.1f %d stopped at %s, the latest id %u", now_, stopped[a], ident(c.airport),
+                c.id);
+        if (now_ - m.stoppedSinceS > kLongStoppedS + 1e-6 && ++longStopped[a] > kLongMost)
+            add(Rule::Leftovers, c.airport, 1, longStopped[a],
+                "t=%.1f %d stopped at %s for over 3 minutes, the latest id %u for %.0f s", now_,
+                longStopped[a], ident(c.airport), c.id, now_ - m.stoppedSinceS);
+    }
+
+    void taxiBack(Mem& m, const Craft& c, const Snapshot& s) {
+        const TrafficPose& q = c.pose;
+        const double playerM =
+            greatCircleDistM(s.player.latDeg, s.player.lonDeg, q.latDeg, q.lonDeg);
+        const double beforeM = m.playerM;
+        m.playerM = playerM;
+        if (!c.flow) return;
+        if (c.phase == kTaxiingBack) {
+            // Coming nearer: one that starts inside and leaves is doing what it should.
+            if (stillSinceS_ >= 0 && now_ - stillSinceS_ >= kStandsS && playerM < kTaxiClearM &&
+                beforeM >= 0 && playerM < beforeM - 0.01)
+                add(Rule::TaxiBack, c.id, 0, -playerM,
+                    "t=%.1f taxied to %.0f m from the standing player: %s", now_, playerM,
+                    describe(c).c_str());
+            if (onAnyRunway(q, 0))
+                add(Rule::TaxiBack, c.id, 1, 1, "t=%.1f on a pavement while taxiing back: %s", now_,
+                    describe(c).c_str());
+            return;
+        }
+        if (m.phase != kTaxiingBack) return;
+        bool atHold = false;
+        double alongM = 0, rightM = 0;
+        if ((c.phase == FlowPhase::HoldShort || c.phase == FlowPhase::LiningUp) && c.airport >= 0 &&
+            c.runway >= 0) {
+            const Field& f = fields_[static_cast<size_t>(c.airport)];
+            const RunwayEnd& e = f.rw[c.runway];
+            const RunwayPos pos = f.rw.position(c.runway, q.latDeg, q.lonDeg);
+            alongM = pos.alongM - e.startM;
+            rightM = std::fabs(pos.rightM) - e.halfWidthM;
+            atHold = rightM > 0 && rightM <= kHoldOffM && std::fabs(alongM) <= kHoldAlongM;
+        }
+        if (!atHold)
+            add(Rule::TaxiBack, c.id, 2, 1,
+                "t=%.1f ended taxiing back %.0f m along from the start and %.0f m off the edge, "
+                "not at a hold short point: %s",
+                now_, alongM, rightM, describe(c).c_str());
     }
     static TrafficPose poseOf(const PlayerView& p) {
         TrafficPose q;
@@ -800,7 +947,7 @@ private:
         for (const unsigned n : s.goArounds) total += n;
         if (m.seenS >= 0 && now_ - m.seenS >= 20) {
             if (c.goArounds == m.armedGoArounds && total == m.armedTotal &&
-                s.brokenOff == m.armedBrokenOff)
+                brokenOffSum(s) == m.armedBrokenOff)
                 add(Rule::SilentGoAround, c.id, 0, 1,
                     "t=%.1f climbed away from a landing, nothing counted: %s", m.seenS,
                     describe(c).c_str());
@@ -879,6 +1026,43 @@ private:
             add(Rule::GoAroundReason, static_cast<long long>(tick_), 99, 99,
                 "t=%.1f an aircraft counts a go-around that the totals do not (%u, %u)", now_, own,
                 counted);
+    }
+
+    static unsigned brokenOffSum(const Snapshot& s) {
+        return s.brokenOff + brokenOffCount(s.brokenOffBy);
+    }
+
+    // Each approach broken off has a reason that is true, by the same look as for a go-around. Whose
+    // it was: those that left their approach for Outbound this tick; else any that was on approach.
+    void brokenOffs(const Snapshot& s) {
+        for (int why = 0; why < kBookReasons; ++why) {
+            const size_t w = static_cast<size_t>(why);
+            for (unsigned n = brokenOffBy_[w]; n < s.brokenOffBy[w]; ++n) {
+                std::vector<int> who, onApproach;
+                for (int i = 0; i < kMaxTraffic; ++i) {
+                    const Craft& c = s.craft[static_cast<size_t>(i)];
+                    const Mem& m = mem_[static_cast<size_t>(i)];
+                    if (c.id == 0 || m.id != c.id || !m.flow || m.phase != FlowPhase::Approach)
+                        continue;
+                    onApproach.push_back(i);
+                    if (c.phase == FlowPhase::Outbound) who.push_back(i);
+                }
+                if (who.empty()) who = onApproach;
+                bool isTrue = false;
+                std::string names;
+                for (const int i : who) {
+                    const Mem& m = mem_[static_cast<size_t>(i)];
+                    isTrue = isTrue ||
+                             reasonHolds(static_cast<BookReason>(why), i, m.airport, m.runway, s);
+                    names += describe(s.craft[static_cast<size_t>(i)]) + " on " +
+                             runwayName(m.airport, m.runway) + "; ";
+                }
+                if (!isTrue)
+                    add(Rule::BrokeOffReason, static_cast<long long>(tick_), why, why,
+                        "t=%.1f broken off for '%s', not true of %s", now_, reasonName(why),
+                        names.empty() ? "anybody" : names.c_str());
+            }
+        }
     }
 
 public:
@@ -962,7 +1146,9 @@ private:
     std::vector<int> crossed_;  // runways a stable player crossed this tick
     Snapshot last_;
     std::array<unsigned, kBookReasons> goArounds_{};
-    unsigned brokenOff_ = 0;
+    unsigned brokenOff_ = 0;  // all reasons together
+    ByReason brokenOffBy_{};
+    double stillSinceS_ = -1;  // the player stands on the ground since
     std::array<Finding, kRules> findings_{};
     std::map<std::tuple<int, long long, long long>, long> open_;
     long tick_ = 0;
@@ -1038,7 +1224,7 @@ public:
                 c.airport = indexOf(flow_->field(f.field));
         }
         s.goArounds = flow_->totals().goArounds;
-        s.brokenOff = flow_->totals().brokenOff;
+        readBrokenOff(flow_->totals().brokenOff, s.brokenOffBy, s.brokenOff);
         return s;
     }
 
@@ -1141,7 +1327,8 @@ struct Tally {
         sum.liftoffs += s.liftoffs;
         sum.stableCrossings += s.stableCrossings;
         sum.goAroundsSeen += s.goAroundsSeen;
-        sum.besideRunway += s.besideRunway;
+        merge(sum.besideRunway, s.besideRunway, replay);
+        merge(sum.enteredLate, s.enteredLate, replay);
         sum.passedInto += s.passedInto;
         sum.mostFlow = std::max(sum.mostFlow, s.mostFlow);
         sum.mostPool = std::max(sum.mostPool, s.mostPool);
@@ -1151,9 +1338,21 @@ struct Tally {
         totals.landings += t.landings;
         totals.takeoffs += t.takeoffs;
         totals.touchAndGoes += t.touchAndGoes;
-        totals.brokenOff += t.brokenOff;
+        addBrokenOff(totals.brokenOff, t.brokenOff);
         totals.rejected += t.rejected;
         for (size_t i = 0; i < totals.goArounds.size(); ++i) totals.goArounds[i] += t.goArounds[i];
+    }
+
+    static void merge(Finding& to, const Finding& f, const std::string& replay) {
+        to.episodes += f.episodes;
+        if (f.episodes == 0 || f.worst <= to.worst) return;
+        to.worst = f.worst;
+        to.worstText = replay + ": " + f.worstText;
+    }
+    static std::string apart(const char* name, const Finding& f) {
+        std::string line =
+            std::string("\n  ") + name + " (not failed): " + std::to_string(f.episodes);
+        return f.episodes == 0 ? line : line + ", worst " + f.worstText;
     }
 
     std::string summary() const {
@@ -1162,12 +1361,12 @@ struct Tally {
             text, sizeof text,
             "%d runs: %u touchdowns, %u liftoffs, %u stable crossings, %u go-arounds, %u broken "
             "off; at most %d of the flow (%d in the pool); closest in the air %.2f NM, to the "
-            "player %.2f NM; too close by the player's move %u, beside the runway %u; longest free "
-            "hold short %.0f s",
+            "player %.2f NM; too close by the player's move %u; longest free hold short %.0f s",
             runs, sum.touchdowns, sum.liftoffs, sum.stableCrossings, totals.goAroundCount(),
-            totals.brokenOff, sum.mostFlow, sum.mostPool, sum.worstAirNm, sum.closestPlayerNm,
-            sum.passedInto, sum.besideRunway, sum.longestHoldShortS);
-        return text;
+            brokenOffCount(totals.brokenOff), sum.mostFlow, sum.mostPool, sum.worstAirNm,
+            sum.closestPlayerNm, sum.passedInto, sum.longestHoldShortS);
+        return text + apart("beside the runway", sum.besideRunway) +
+               apart("entered late", sum.enteredLate);
     }
     static std::string line(int rule, const Row& r) {
         char head[160];

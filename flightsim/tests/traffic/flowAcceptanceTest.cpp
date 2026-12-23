@@ -7,7 +7,12 @@
 //   FSIM_ACC_RUN=17 FSIM_ACC_TRACE=1 ./flightsim_tests -tc="traffic acceptance: player runs"
 // A soak (FSIM_ACC_TRACE: which half, 0 parked, 1 out and back):
 //   FSIM_LONG_TESTS=1 FSIM_ACC_SEED=2 FSIM_ACC_TRACE=0 ./flightsim_tests -tc="traffic acceptance: soak*"
-// All 300 runs: FSIM_LONG_TESTS=1. A real pack (its data directory, with nav/ and terrain/):
+//
+// The long set (all 300 player runs, the soak's 5 seeds of 6 hours):
+//   FSIM_LONG_TESTS=1 ./flightsim_tests -tc="traffic acceptance:*"
+// A real pack, local only (its data directory, with nav/ and terrain/; FSIM_ACC_WIND=0..2 for one
+// wind). A pack without nav/airport_ops.csv has no towers: KPDX and KOTH have one in reality, so
+// also run a copy of its nav/ with that file added (DATA.md 5.11), outside git.
 //   FSIM_PACK=<dir> ./flightsim_tests -tc="traffic acceptance: the real pack" -ns
 
 #include <doctest/doctest.h>
@@ -150,7 +155,8 @@ TEST_CASE("traffic acceptance: the checker sees traffic too close to the player"
         k.put(0, 0, 1000, 0, 0, 40, FlowPhase::Landing);
         k.step(3);
         CHECK(k.count(Rule::TooClose) == 0);
-        CHECK(k.checker.stats().besideRunway == 1);
+        CHECK(k.checker.stats().besideRunway.episodes == 1);
+        CHECK(k.checker.stats().besideRunway.worstText.find("NM") != std::string::npos);
     }
     {  // on the runway it counts
         Scene k;
@@ -318,11 +324,121 @@ TEST_CASE("traffic acceptance: the checker sees traffic stuck and leftovers") {
         k.step(6200);
         CHECK(k.checker.stats().longestHoldShortS == 0);
     }
-    for (const int stopped : {2, 3}) {
+    struct Case {
+        int old, fresh;  // stopped for seconds, and only just
+        double seconds;
+        unsigned found;
+    };
+    for (const Case c : {Case{4, 0, 10, 0}, Case{5, 0, 10, 1}, Case{3, 0, 170, 0},
+                         Case{3, 0, 190, 1}, Case{2, 0, 190, 0}, Case{2, 2, 190, 0}}) {
+        CAPTURE(c.old);
+        CAPTURE(c.fresh);
+        CAPTURE(c.seconds);
         Scene k;
-        for (int i = 0; i < stopped; ++i) k.put(i, 0, 500 + 200 * i, 120, 0, 0, FlowPhase::Stopped);
+        for (int i = 0; i < c.old; ++i) k.put(i, 0, 500 + 200 * i, 120, 0, 0, FlowPhase::Stopped);
+        k.step(static_cast<int>(c.seconds / kTrafficTickS));
+        for (int i = c.old; i < c.old + c.fresh; ++i)
+            k.put(i, 0, 500 + 200 * i, 120, 0, 0, FlowPhase::Stopped);
         k.step(3);
-        CHECK(k.count(Rule::Leftovers) == (stopped > 2 ? 1u : 0u));
+        CHECK(k.count(Rule::Leftovers) == c.found);
+    }
+}
+
+TEST_CASE("traffic acceptance: the checker counts apart a runway entered late") {
+    struct Case {
+        double upFt;  // of the aircraft when the player comes onto the runway, 0: rolling on it
+        double closeAfterS;
+        bool createdAfter;
+        unsigned late, failed;
+    };
+    for (const Case c :
+         {Case{290, 30, false, 1, 0}, Case{310, 30, false, 0, 1}, Case{0, 30, false, 1, 0},
+          Case{290, 59, false, 1, 0}, Case{290, 61, false, 0, 1}, Case{290, 30, true, 0, 1},
+          Case{310, 10, false, 0, 1}}) {
+        CAPTURE(c.upFt);
+        CAPTURE(c.closeAfterS);
+        CAPTURE(c.createdAfter);
+        const bool rolling = c.upFt == 0;
+        const FlowPhase phase = rolling ? FlowPhase::Rolling : FlowPhase::Approach;
+        Scene k;
+        k.player(0, 500, 80, 0, 0);
+        if (!c.createdAfter) k.put(0, 0, rolling ? 2500 : -1500, 0, c.upFt, 0, phase);
+        k.step(3);
+        k.player(0, 500, 0, 0, 0);
+        k.step(static_cast<int>(std::lround(c.closeAfterS / kTrafficTickS)));  // the first is t0
+        k.put(0, 0, 700, 0, rolling ? 0 : 100, 0, phase);
+        k.step();
+        CHECK(k.checker.stats().enteredLate.episodes == c.late);
+        CHECK(k.count(Rule::TooClose) == c.failed);
+    }
+}
+
+TEST_CASE("traffic acceptance: the checker sees traffic taxiing back wrongly") {
+    struct Pass {
+        double fromM, playerRightM, playerKt;
+        unsigned found;
+    };
+    // Along the runway at 80 m from its centerline, past a player further out.
+    for (const Pass c : {Pass{-200, 150, 0, 1}, Pass{-200, 190, 0, 0}, Pass{-200, 150, 5, 0},
+                         Pass{0, 150, 0, 0}}) {
+        CAPTURE(c.fromM);
+        CAPTURE(c.playerRightM);
+        CAPTURE(c.playerKt);
+        Scene k;
+        k.player(0, 500, c.playerRightM, 0, c.playerKt);
+        for (int i = 0; i <= 400; ++i) {
+            k.put(0, 0, 500 + c.fromM + 0.5 * i, 80, 0, 10, kTaxiingBack);
+            k.step();
+        }
+        CHECK(k.count(Rule::TaxiBack) == c.found);
+    }
+    {  // across its pavement
+        Scene k;
+        k.put(0, 0, 500, 0, 0, 10, kTaxiingBack);
+        k.step(3);
+        CHECK(k.count(Rule::TaxiBack) == 1);
+    }
+    struct End {
+        double alongM, offM;
+        FlowPhase phase;
+        unsigned found;
+    };
+    for (const End c :
+         {End{20, 60, FlowPhase::HoldShort, 0}, End{20, 60, FlowPhase::LiningUp, 0},
+          End{1500, 60, FlowPhase::HoldShort, 1}, End{20, 200, FlowPhase::HoldShort, 1},
+          End{20, 60, FlowPhase::Stopped, 1}}) {
+        CAPTURE(c.alongM);
+        CAPTURE(c.offM);
+        CAPTURE(static_cast<int>(c.phase));
+        Scene k;
+        const double rightM = k.rw[0].halfWidthM + c.offM;
+        k.put(0, 0, c.alongM, rightM, 0, 0, kTaxiingBack);
+        k.step(3);
+        k.put(0, 0, c.alongM, rightM, 0, 0, c.phase);
+        k.step(3);
+        CHECK(k.count(Rule::TaxiBack) == c.found);
+    }
+}
+
+TEST_CASE("traffic acceptance: the checker sees an approach broken off without a true reason") {
+    struct Case {
+        BookReason why;
+        bool playerThere;
+        unsigned found;
+    };
+    for (const Case c :
+         {Case{BookReason::PlayerOnRunway, true, 0}, Case{BookReason::PlayerOnRunway, false, 1},
+          Case{BookReason::None, true, 1}}) {
+        CAPTURE(static_cast<int>(c.why));
+        CAPTURE(c.playerThere);
+        Scene k;
+        if (c.playerThere) k.player(0, 500, 0, 0, 0);
+        k.put(0, 0, -5000, 0, 800, 70);
+        k.step(3);
+        k.s.craft[0].phase = FlowPhase::Outbound;
+        ++k.s.brokenOffBy[static_cast<size_t>(c.why)];
+        k.step();
+        CHECK(k.count(Rule::BrokeOffReason) == c.found);
     }
 }
 
@@ -1067,20 +1183,21 @@ TEST_CASE("traffic acceptance: the real pack" * doctest::skip()) {
             }
             const FlowTotals& t = h.flow().totals();
             const Stats& stats = h.checker().stats();
-            std::string line = std::string(site.ident) + " wind " +
-                               std::to_string(static_cast<int>(wind.fromTrueDeg)) + "/" +
-                               std::to_string(static_cast<int>(wind.kt)) + ": landings " +
-                               std::to_string(t.landings) + ", takeoffs " +
-                               std::to_string(t.takeoffs) + ", touch and goes " +
-                               std::to_string(t.touchAndGoes) +
-                               " (seen: " + std::to_string(stats.touchdowns) + " touchdowns, " +
-                               std::to_string(stats.liftoffs) + " liftoffs), go-arounds " +
-                               std::to_string(t.goAroundCount());
+            std::string line =
+                std::string("pack ") + dir +
+                (ap->ops.towerCall.empty() ? " (no tower) " : " (tower) ") + site.ident + " wind " +
+                std::to_string(static_cast<int>(wind.fromTrueDeg)) + "/" +
+                std::to_string(static_cast<int>(wind.kt)) + ": landings " +
+                std::to_string(t.landings) + ", takeoffs " + std::to_string(t.takeoffs) +
+                ", touch and goes " + std::to_string(t.touchAndGoes) +
+                " (seen: " + std::to_string(stats.touchdowns) + " touchdowns, " +
+                std::to_string(stats.liftoffs) + " liftoffs), go-arounds " +
+                std::to_string(t.goAroundCount());
             for (int why = 0; why < kBookReasons; ++why)
                 if (t.goArounds[static_cast<size_t>(why)] != 0)
                     line += std::string(" [") + FlowChecker::reasonName(why) + " " +
                             std::to_string(t.goArounds[static_cast<size_t>(why)]) + "]";
-            line += ", broken off " + std::to_string(t.brokenOff) + ", in use";
+            line += ", broken off " + std::to_string(brokenOffCount(t.brokenOff)) + ", in use";
             for (const std::string& r : inUse) line += " " + r;
             line += ", flown";
             for (const std::string& r : used) line += " [" + r + "]";
