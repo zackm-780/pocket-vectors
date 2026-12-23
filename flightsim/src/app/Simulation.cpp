@@ -268,9 +268,14 @@ bool Simulation::initTraffic(std::string& error) {
 }
 
 bool Simulation::loadTraffic(std::string& why) {
-    return !trafficTypes_.empty() ||
-           traffic::loadTrafficTypes(paths_.asset("assets/traffic/types.ini"),
-                                     paths_.asset("assets/aircraft"), trafficTypes_, why);
+    if (!trafficTypes_.empty()) return true;
+    if (!traffic::loadTrafficTypes(paths_.asset("assets/traffic/types.ini"),
+                                   paths_.asset("assets/aircraft"), trafficTypes_, why))
+        return false;
+    std::string missing;  // A4: never fails the flight
+    if (!callsigns_.loadFile(paths_.asset("assets/traffic/callsigns.ini"), missing))
+        LOG_WARN("traffic: %s; plain registrations", missing.c_str());
+    return true;
 }
 
 // A jump: configures the traffic for this flight and fills the pool around the player. With
@@ -288,7 +293,7 @@ void Simulation::fillTraffic() {
     }
     weather_.meanWindAt(world::Weather::kProfileTopFtAgl, options.wind.fromTrueDeg,
                         options.wind.kt);
-    traffic_.configure(options, nav_, terrain_, trafficTypes_);
+    traffic_.configure(options, nav_, terrain_, trafficTypes_, callsigns_);
     lastPlayer_ = playerView();
     traffic_.reset(lastPlayer_, trafficSeed_, model_.state().simTimeS);
     trafficAlert_.reset();  // A3

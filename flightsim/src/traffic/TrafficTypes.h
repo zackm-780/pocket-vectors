@@ -145,10 +145,12 @@ enum class TrafficState : std::uint8_t {
 constexpr int kTrafficStateCount = 7;
 const char* trafficStateName(TrafficState s);
 
+constexpr int kCallSignLen = 24;  // with the NUL; "FRONTIER FLIGHT 4999" (Callsigns.h)
+
 struct TrafficAircraft {
     std::uint32_t id = 0;  // 0 = empty slot; never reused, not even after a reset
     int typeIndex = 0;     // TrafficSystem::type
-    char callSign[12] = {0};
+    char callSign[kCallSignLen] = {0};
     TrafficState state = TrafficState::None;
     bool placed = false;           // from the scenario: ignores the rings, never evicted
     bool airportInactive = false;  // its airport is no longer active (A5)

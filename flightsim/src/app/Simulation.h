@@ -160,6 +160,7 @@ private:
     // A1
     traffic::TrafficSystem traffic_;
     std::vector<traffic::TrafficType> trafficTypes_;
+    traffic::Callsigns callsigns_;  // A4: loaded with the types
     traffic::TrafficDensity trafficDefault_ = traffic::TrafficDensity::Off;
     traffic::TrafficDensity trafficDensity_ = traffic::TrafficDensity::Off;  // of this flight
     std::uint32_t trafficSeedDefault_ = 1, trafficSeed_ = 1;

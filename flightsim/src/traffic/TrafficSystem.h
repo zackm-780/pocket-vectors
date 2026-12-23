@@ -10,6 +10,7 @@
 
 #include "core/NavDatabase.h"
 #include "core/TerrainQuery.h"
+#include "traffic/Callsigns.h"
 #include "traffic/Conflict.h"
 #include "traffic/TrafficPath.h"
 #include "traffic/TrafficTypes.h"
@@ -52,9 +53,11 @@ class TrafficSystem {
 public:
     // Takes what it needs from the database and the types; the only place that allocates. `nav` and
     // `terrain` must outlive this object. Density Off without placed aircraft: enabled() is false
-    // and tick() does nothing. Empties the pool (with Removed events): call reset() next.
+    // and tick() does nothing. Empties the pool (with Removed events): call reset() next. Without
+    // call signs every aircraft gets a plain registration.
     void configure(const TrafficOptions& options, const NavDatabase& nav,
-                   const TerrainQuery& terrain, const std::vector<TrafficType>& types);
+                   const TerrainQuery& terrain, const std::vector<TrafficType>& types,
+                   const Callsigns& callsigns = {});
     bool enabled() const { return enabled_; }
 
     // A jump (NEW FLIGHT, RESTART, RESUME, a changed setting): empties the pool and fills it again
@@ -196,6 +199,7 @@ private:
     const NavDatabase* nav_ = nullptr;
     const TerrainQuery* terrain_ = nullptr;
     std::vector<TrafficType> types_;
+    Callsigns callsigns_;  // A4: bound to types_
     std::vector<Placed> placed_;
     std::vector<Field> lightFields_, jetFields_;  // sorted by latitude
     // Runways light traffic does not use, which the player may: only their finals are kept free.
