@@ -110,6 +110,29 @@ bool sameAircraft(const TrafficAircraft& a, const TrafficAircraft& b) {
            samePose(a.prev, b.prev) && samePose(a.cur, b.cur) && a.pinnedUntilS == b.pinnedUntilS;
 }
 
+// A player standing on the field's first runway, then one on a 4 NM final of it: many jumps, and
+// nothing may be put where they are about to be.
+void checkRunwayStaysClear(World& w, const Airport& field) {
+    const Runway& runway = field.runways.front();
+    const Player onRunway = parkedAt(field);
+    LatLon fix;
+    destinationPoint(runway.thrLatDeg, runway.thrLonDeg, degToRad(runway.headingTrueDeg + 180.0),
+                     nmToM(4), fix.latDeg, fix.lonDeg);
+    const Player onFinal = flying(fix, runway.thrElevFt + mToFt(nmToM(4) * std::tan(degToRad(3))),
+                                  70, runway.headingTrueDeg, -370);
+
+    for (const Player& player : {onRunway, onFinal}) {
+        CAPTURE(player.view.onGround);
+        Rules rules(*w.system, w.db, w.terrain);
+        for (std::uint32_t seed = 0; seed < 200; ++seed) {
+            w.system->reset(player.view, seed);
+            rules.afterReset(player.view);
+        }
+        CHECK_MESSAGE(rules.broken == 0, rules.first);
+        CHECK(rules.created > 400);
+    }
+}
+
 }  // namespace
 
 TEST_CASE("traffic: the eviction order") {
@@ -325,24 +348,15 @@ TEST_CASE("traffic: filling after a jump") {
 
 TEST_CASE("traffic: nobody on the player's runway or final after a jump") {
     World w;
-    const Airport& field = fieldNear(w.db, 3500);
-    const Runway& runway = field.runways.front();
-    Player onRunway = parkedAt(field);
-    LatLon fix;
-    destinationPoint(runway.thrLatDeg, runway.thrLonDeg, degToRad(runway.headingTrueDeg + 180.0),
-                     nmToM(4), fix.latDeg, fix.lonDeg);
-    const Player onFinal = flying(fix, runway.thrElevFt + mToFt(nmToM(4) * std::tan(degToRad(3))),
-                                  70, runway.headingTrueDeg, -370);
+    checkRunwayStaysClear(w, fieldNear(w.db, 3500));
+}
 
-    for (const Player& player : {onRunway, onFinal}) {
-        Rules rules(*w.system, w.db, w.terrain);
-        for (std::uint32_t seed = 0; seed < 200; ++seed) {
-            w.system->reset(player.view, seed);
-            rules.afterReset(player.view);
-        }
-        CHECK_MESSAGE(rules.broken == 0, rules.first);
-        CHECK(rules.created > 400);
-    }
+TEST_CASE("traffic: nobody on the runway or final of a strip too short for traffic") {
+    World w;
+    w.db.add("S15", at(14, 14));
+    addRunway(w.db.airports.back(), 240, 1500, false);
+    w.system->configure(normalOptions(), w.db, w.terrain, shippedTypes());
+    checkRunwayStaysClear(w, w.db.airports.back());
 }
 
 TEST_CASE("traffic: the same seed gives the same traffic") {

@@ -114,21 +114,23 @@ double glideFt(double beforeThresholdM) {
 void TrafficSystem::listAirports() {
     const std::vector<const Airport*> all = nav_->airportsInBox(-90, -180, 90, 180);
     for (const Airport* a : all) {
-        if (a->type == AirportType::Seaplane || a->runways.empty()) continue;
-        // XTST is merged into real packs, where it is not a place anyone flies to.
-        if (all.size() > 1 && a->ident == SyntheticNavDb::kIdent) continue;
+        if (a->runways.empty()) continue;
         Field f{a->latDeg, a->lonDeg, 0, 0, a};
         for (const Runway& r : a->runways) {
             f.longestFt = std::max(f.longestFt, r.lengthFt);
             if (r.hard) f.longestHardFt = std::max(f.longestHardFt, r.lengthFt);
         }
+        // No traffic flies to a seaplane base, nor to XTST where it is merged into a real pack.
+        const bool noTraffic = a->type == AirportType::Seaplane ||
+                               (all.size() > 1 && a->ident == SyntheticNavDb::kIdent);
         bool light = false, jet = false;
         for (const TrafficType& t : types_) {
-            if (!suits(t, f.longestFt, f.longestHardFt)) continue;
+            if (noTraffic || !suits(t, f.longestFt, f.longestHardFt)) continue;
             (t.jet() ? jet : light) = true;
         }
         if (light) lightFields_.push_back(f);
         if (jet && f.longestHardFt > 0) jetFields_.push_back(f);
+        if (!light) otherFields_.push_back(f);
     }
     const auto byLatitude = [](const Field& a, const Field& b) {
         if (a.latDeg != b.latDeg) return a.latDeg < b.latDeg;
@@ -136,6 +138,7 @@ void TrafficSystem::listAirports() {
     };
     std::sort(lightFields_.begin(), lightFields_.end(), byLatitude);
     std::sort(jetFields_.begin(), jetFields_.end(), byLatitude);
+    std::sort(otherFields_.begin(), otherFields_.end(), byLatitude);
 }
 
 // A random kMaxCandidates of the airports within radiusNm (reservoir sampling), so that a dense
@@ -385,12 +388,19 @@ void TrafficSystem::followRoute(int slot) {
 // The runway the player stands on (both directions), or the ones they are about to land on.
 TrafficSystem::Finals TrafficSystem::playerFinals(const PlayerView& player) const {
     Finals out;
+    addFinals(lightFields_, player, out);
+    addFinals(otherFields_, player, out);
+    return out;
+}
+
+void TrafficSystem::addFinals(const std::vector<Field>& fields, const PlayerView& player,
+                              Finals& out) const {
     const LatLon here{player.latDeg, player.lonDeg};
     const double latSpanDeg = kFinalSearchNm / kNmPerDeg;
     const auto first =
-        std::lower_bound(lightFields_.begin(), lightFields_.end(), player.latDeg - latSpanDeg,
+        std::lower_bound(fields.begin(), fields.end(), player.latDeg - latSpanDeg,
                          [](const Field& f, double latDeg) { return f.latDeg < latDeg; });
-    for (auto f = first; f != lightFields_.end() && f->latDeg <= player.latDeg + latSpanDeg; ++f) {
+    for (auto f = first; f != fields.end() && f->latDeg <= player.latDeg + latSpanDeg; ++f) {
         if (distM(here, {f->latDeg, f->lonDeg}) > nmToM(kFinalSearchNm)) continue;
         for (const Runway& r : f->airport->runways) {
             bool uses = false;
@@ -413,7 +423,6 @@ TrafficSystem::Finals TrafficSystem::playerFinals(const PlayerView& player) cons
             if (uses && out.count < kMaxFinals) out.runways[static_cast<size_t>(out.count++)] = &r;
         }
     }
-    return out;
 }
 
 // Near other traffic, or near where an aircraft has just left (it would seem to come back).

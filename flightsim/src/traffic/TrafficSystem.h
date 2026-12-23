@@ -174,6 +174,7 @@ private:
     float highestTerrainFt(const Route& route, double fromM, double reachNm, double stepNm) const;
     double groundSpeedKt(const TrafficType& type, double altMslFt, double trackTrueRad) const;
     Finals playerFinals(const PlayerView& player) const;
+    void addFinals(const std::vector<Field>& fields, const PlayerView& player, Finals& out) const;
     bool crowded(double latDeg, double lonDeg, double altMslFt, double simTimeS) const;
 
     bool enabled_ = false;
@@ -184,6 +185,8 @@ private:
     std::vector<TrafficType> types_;
     std::vector<Placed> placed_;
     std::vector<Field> lightFields_, jetFields_;  // sorted by latitude
+    // Runways light traffic does not use, which the player may: only their finals are kept free.
+    std::vector<Field> otherFields_;  // sorted by latitude
 
     std::array<TrafficAircraft, kMaxTraffic> pool_{};
     std::array<Slot, kMaxTraffic> slots_{};

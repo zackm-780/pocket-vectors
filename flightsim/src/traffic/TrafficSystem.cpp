@@ -148,6 +148,7 @@ void TrafficSystem::configure(const TrafficOptions& options, const NavDatabase& 
     enabled_ = density_ != TrafficDensity::Off || !placed_.empty();
     lightFields_.clear();
     jetFields_.clear();
+    otherFields_.clear();
     light_.made = jet_.made = false;
     if (density_ != TrafficDensity::Off) listAirports();
 }
