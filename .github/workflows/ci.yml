@@ -16,6 +16,9 @@ jobs:
       - name: OSM taxiway extraction (offline fixtures)
         working-directory: flightsim/tools/nav
         run: python3 -m unittest -v tests.test_osm_taxiways
+      - name: FAA obstacle extraction (offline fixtures)
+        working-directory: flightsim/tools/nav
+        run: python3 -m unittest -v tests.test_faa_obstacles
 
   desktop:
     runs-on: ubuntu-24.04
