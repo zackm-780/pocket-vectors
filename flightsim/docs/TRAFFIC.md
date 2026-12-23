@@ -40,9 +40,10 @@ New module `src/traffic/`: logic only, no GL, no SDL, no JSBSim. Drawing is in `
 
 | Part | Card | What it does |
 |---|---|---|
-| `TrafficTypes.h` | A1 | `TrafficAircraft`, `TrafficPose`, `PlayerView`, `TrafficOptions`, the constants below |
+| `TrafficTypes.{h,cpp}` | A1 | `TrafficAircraft`, `TrafficPose`, `PlayerView`, `TrafficOptions`, the constants, the type list |
 | `TrafficPath.*` | A1 | A path of legs with fly-by arcs; position, track, height, bank and pitch at a distance along it |
 | `TrafficSystem.*` | A1 | The pool, the bubble (section 5), the 10 Hz tick, the events |
+| `EnrouteTraffic.cpp` | A1 | Enroute traffic: its routes, heights and paths |
 | `TrafficRenderer.*` in `src/world/` | A2 | Models, dots and lights (section 4) |
 | `Collision.*`, `Conflict.*` | A3 | The hit test, the alert, traffic avoiding the player (sections 8, 9) |
 | `Callsigns.*`, `AirportOps.*` | A4 | Call signs (section 11), tower, hours, frequencies, pattern |
@@ -56,9 +57,9 @@ has crashed (sim time stops there), and keeps up with time acceleration (U4) wit
 The renderer interpolates between the last two poses, so 10 Hz looks smooth.
 
 `PlayerView` is the only thing traffic knows about the player: latitude, longitude, height MSL and
-AGL, ground speed, vertical speed, true track and heading, pitch, roll, on the ground or not,
-wingspan and length, and which airports are the nearest and the plan's destination (to decide where
-to put traffic, never to guess what the player will do).
+AGL, ground speed, vertical speed, true track and heading, pitch, roll, on the ground or not, and
+wingspan. Length arrives with A3. The nearest airport and the plan's destination arrive with A5 (to
+decide where to put traffic, never to guess what the player will do).
 
 Traffic aircraft are **kinematic**: they follow a path with sensible speeds, climb rates and bank
 angles. They do not run JSBSim. One JSBSim aircraft costs 84–94 µs per step on the device, 120 times
@@ -104,10 +105,34 @@ At cruise the player covers 15 NM in 2 minutes, so an aircraft going the other w
 cruise gets one or two crossing or opposite aircraft at a time, at the right altitude for their
 direction, and at least 1,000 ft above or below the player.
 
+**In view** is a cone 100° wide around the player's nose. "Smaller than 1 px" is judged at 480 lines
+and a 55° view (`kViewPxPerRad`), from the slant distance and the wingspan, so a light aircraft that
+is under a pixel may be created ahead.
+
+**Not back again.** A new enroute aircraft is not created within 3 NM of a place where one was
+removed in the last 120 s (a ring of the last 16 removals), nor within 3 NM and 1,000 ft of another
+aircraft.
+
+**Enroute routes** join two real airports with a runway the type can use (jets need a paved one),
+never a seaplane base. Light aircraft pick airports within 100 NM for a route of at least 25 NM,
+jets within 600 NM for at least 150 NM. The route passes within 10 NM of the player, who is between
+its ends, and the farther end is at least 15 NM beyond the player. When no pair is found (few
+airports, the edge of the pack, the sea) the route runs from or to one airport. With no airport in
+reach none are created. `XTST` is used only when it is the only airport. At most 2 (LIGHT) or 4
+(NORMAL) fly at once. In flight, 5 to 30 s pass after one appears or leaves before the next.
+
+**Enroute height** is within 6,000 ft of the player's and at least 1,000 ft from it when created,
+no more than 4,000 ft above the type's cruise height; light aircraft stay below 10,000 ft, jets fly
+above it. An aircraft is only created when, for the next 3 minutes along the player's present track,
+speed and climb, it stays 1,000 ft or 2 NM away.
+
 **Airports:** arrivals, departures and pattern traffic run only at an *active* airport. Active means
 the player is within 15 NM and below 10,000 ft above the field. At most two are active: the nearest
 one and, within 25 NM, the plan's destination. An airport that stops being active accepts no new
 aircraft; those it has finish or leave the bubble.
+
+With TRAFFIC LIGHT the scenario's own `acN` aircraft (section 13) can take the pool past 6, never
+past 12.
 
 **Pinned** aircraft can't be removed. An aircraft is pinned while any of these is true:
 
@@ -126,14 +151,19 @@ an aircraft goes. A removal may only help the player: they move up, or nothing c
 moves the player back or takes back something already said.
 
 **Jumps.** NEW FLIGHT, RESTART and RESUME clear the pool and fill it again before the first frame,
-anywhere in the bubble, but at least 2 NM and 1,000 ft from the player, off the player's runway, and
-off the last 8 NM of its approach. At 4x time or faster, no new aircraft appear at airports; those
-already flying carry on.
+2 to 14 NM from the player, at least 1,000 ft above or below, off the player's runway, and off its
+approach. The approach is the last 8 NM, 1 NM either side, up to 1,000 ft above a 3° path, of a
+runway the player is on or is lined up with (within 10 NM, track within 30°, 1 NM either side, no
+more than 2,000 ft above that path). Aircraft created in flight stay off it too. At 4x time or
+faster, no new aircraft appear at airports; those already flying carry on.
 
 ## 6. How traffic moves
 
-- **Path:** legs between points with a height and a speed at each point. Corners use the fly-by arcs
-  of `src/nav/FlyBy.h`. Speed changes at up to 1.5 kt/s in the air; a height change uses the type's
+- **Path:** legs between points with a height and a speed at each point, 32 points and 60 NM at
+  most. Corners are fly-by arcs with the turn rule of `src/nav/FlyBy.h`, in a local frame around the
+  path, at 22° of design bank: that leaves room under 25° for the airspeed changing on the way
+  round. An enroute aircraft that nears the end of its path gets the next stretch of the same line.
+  Speed changes at up to 1.5 kt/s in the air; a height change uses the type's
   climb or descent rate. Bank = atan(v² / (g·R)), at most 25°. Pitch = path angle plus the type's
   attitude for its speed. On the ground: 15 kt on taxiways, 8 kt in turns, 2 m/s² of braking on the
   runway.
@@ -143,9 +173,12 @@ already flying carry on.
   cruise speed. `assets/traffic/types.ini` adds how often each one appears, its climb and descent
   rate, and which runways it accepts (length, hard surface). A 787 never shows up at a 3,000 ft
   strip.
-- **Terrain:** enroute height is at least 2,000 ft above the highest terrain within 5 NM ahead
-  (`TerrainQuery::elevationM`, which never blocks). A pattern or approach that would pass less than
-  500 ft above terrain, outside the last 2 NM to the runway, is not used.
+- **Terrain:** enroute height is at least 2,000 ft above the highest terrain ahead
+  (`TerrainQuery::elevationM`, which never blocks): 35 NM of the route when an aircraft is created,
+  then 5 NM or the distance the type needs for one 2,000 ft climb step, whichever is longer (with a
+  tailwind 5 NM are too short for a C172). Aircraft made with `TrafficSystem::add` (A4 to A6) get
+  neither this climb nor the next stretch: their paths are the caller's job. A pattern or approach
+  that would pass less than 500 ft above terrain, outside the last 2 NM to the runway, is not used.
 - **Cruise altitudes:** VFR and IFR by direction of flight (magnetic track 0–179 odd thousands,
   180–359 even; VFR plus 500 ft).
 
@@ -284,16 +317,26 @@ Scenario section (all optional):
 
 ```ini
 [traffic]
-density = normal          ; off | light | normal
+; off | light | normal
+density = normal
 seed = 7
-ac1 = c172p, 45.60, -122.70, 2500, 90, 100, 270   ; type, lat, lon, ft MSL, true track, kt, seconds
-ac1_hold = 1              ; A3: this one never gives way (to force a collision in a test)
-runway_flow = KPDX, 28R, 4 ; A5: airport, runway, arrivals waiting
+; type, lat, lon, ft MSL, true track, kt, seconds
+ac1 = c172p, 45.60, -122.70, 2500, 90, 100, 270
+; A3: this one never gives way (to force a collision in a test)
+ac1_hold = 1
+; A5: airport, runway, arrivals waiting
+runway_flow = KPDX, 28R, 4
 ```
 
-`acN` places one aircraft on a straight line for a test or a screenshot. An interactive flight
-without the section uses the TRAFFIC setting; a headless, `--frames` or bench run without it has no
-traffic.
+A comment takes a line of its own: a value is read as written, to the end of the line.
+
+`ac1` to `ac12` each place one aircraft on a straight, level line for a test or a screenshot; an
+unknown type is an error at load. `acN_hold` (A3) and `runway_flow` (A5) are not read yet.
+
+Without `density` in the section, an interactive flight uses the TRAFFIC setting, and a headless,
+`--frames` or bench run is off: only `acN` aircraft fly. `density` in the section wins over the
+setting, also when the setting is changed in flight. Without `seed`, an interactive flight picks one
+and logs it; a headless run uses 1.
 
 Settings (`settings.ini`): `traffic = off | light | normal` (default `light` until the device
 session T5 says otherwise), `radio_chatter = full | key | off` (default `key`),
