@@ -100,8 +100,8 @@ struct TrafficType {
     bool jet() const { return category == AircraftCategory::Jet; }
 };
 
-// Every profile in aircraftDir that has a section in typesIniPath, sorted by id. A section without
-// a profile, or a value out of range, is logged and skipped. False when no type is left.
+// Every profile in aircraftDir that has a section in typesIniPath, sorted by id. A profile with a
+// value out of range is logged and skipped. False when no type is left.
 bool loadTrafficTypes(const std::string& typesIniPath, const std::string& aircraftDir,
                       std::vector<TrafficType>& out, std::string& error);
 
