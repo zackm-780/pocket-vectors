@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "app/FlightLog.h"  // U3: formatUtcNow
 #include "core/Log.h"
 #include "core/Paths.h"
 #include "core/SyntheticNavDb.h"
@@ -52,6 +53,7 @@ const char* screenName(ScreenId id) {
     case ScreenId::Pause: return "pause";
     case ScreenId::FlightPlan: return "flightplan";
     case ScreenId::FlightLog: return "flightlog";
+    case ScreenId::Conditions: return "conditions";
     case ScreenId::Confirm: return "confirm";
     case ScreenId::Help: return "help";
     case ScreenId::Procedure: return "procedure";
@@ -165,6 +167,7 @@ void MenuSystem::seedSetupFrom(const Scenario& s) {
         if (!f.loadPlanFile(*env_.nav, s.planPath, name, err)) LOG_WARN("menu: %s", err.c_str());
     }
     if (!s.approachId.empty()) f.setApproach(s.approachId);
+    f.conditions = conditionsFromScenario(s);  // U3
 }
 
 // ---- stack ----------------------------------------------------------------------------------
@@ -251,7 +254,9 @@ bool MenuSystem::startFlight() {
     }
     MenuResult r;
     r.action = MenuAction::StartFlight;
-    r.scenario = setup_.buildScenario(planPath);
+    world::UtcTime nowUtc;  // U3: REAL TIME NOW
+    world::parseUtc(formatUtcNow(), nowUtc);
+    r.scenario = setup_.buildScenario(planPath, *env_.nav, nowUtc);
     post(std::move(r));
     return true;
 }
@@ -343,6 +348,10 @@ bool MenuSystem::openCanned(const std::string& spec, std::string& error) {
         stack_.push_back(makeMainScreen(*this));
         stack_.push_back(makeSetupScreen());
         stack_.push_back(makeStartTypeScreen(*this));
+    } else if (name == "conditions") {  // U3
+        stack_.push_back(makeMainScreen(*this));
+        stack_.push_back(makeSetupScreen());
+        stack_.push_back(makeConditionsScreen(*this));
     } else if (name == "plan" || name == "approach") {
         // plan:none opens the screen without a plan (1.3: for its screenshot).
         if (!(name == "plan" && arg == "none") && !planFile(arg)) {
@@ -416,7 +425,8 @@ bool MenuSystem::openCanned(const std::string& spec, std::string& error) {
         stack_.push_back(makeHelpScreen(*this, arg));
     } else {
         error = "unknown menu screen '" + name +
-                "' (main, setup, aircraft, airport[:TEXT], runway[:ICAO], start, plan[:FILE], "
+                "' (main, setup, aircraft, airport[:TEXT], runway[:ICAO], start, conditions, "
+                "plan[:FILE], "
                 "approach[:FILE], settings, flightlog[:N], pause, flightplan[:newdest:ICAO], "
                 "directto:IDENT, newdest:ICAO, confirm, help[:PAGE]; plan:none = no plan)";
         return false;

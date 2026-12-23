@@ -12,6 +12,7 @@ the logic: `ListNav`, `OnScreenKeyboard`, `FlightSetup` and the screens are unit
 | `MenuInput.h`, `ListNav.*` | input reduction, list selection with wrap, disabled rows and scrolling |
 | `OnScreenKeyboard.*` | character grid (A to Z, 0 to 9): D-pad moves, A types, B deletes (cancels when empty), X space, Y letters/digits, Start done |
 | `FlightSetup.*` | selections to `Scenario`; discovery of aircraft profiles (`assets/aircraft/*.ini`) and `.fms` files (`data/plans`, `assets/plans`); airport search ordering; runway and approach lists |
+| `FlightConditions.*` | the CONDITIONS choices (time of day, weather, wind) to `Scenario` fields and back (`[conditions]`), SURPRISE ME, and the clock that moves the sun (U3) |
 | `MenuSystem.*` | screen stack, deferred navigation, canned screens (`--menu`), start / restart / quit results |
 | `SetupScreens.cpp`, `PlanScreens.cpp`, `FlightScreens.cpp` | main menu, new flight hub, aircraft, airport search, runway, start type, plan, plan files, approach; settings, pause menu, in-flight flight plan |
 | `UiPainter.*` | theme (accent follows the HUD color setting), lists, keyboard, dialogs |
@@ -41,7 +42,7 @@ the logic: `ListNav`, `OnScreenKeyboard`, `FlightSetup` and the screens are unit
 ## `--menu <screen[:arg]>` (screenshots and tests)
 Opens a screen at startup (works with `--frames` / `--screenshot`, and with `--scenario` for the
 screens that sit over a flight): `main`, `setup`, `aircraft`, `airport[:TEXT]` (types TEXT),
-`runway[:ICAO]`, `start`, `plan[:FILE]` (loads the plan file, default `KPDX-KOTH`),
+`runway[:ICAO]`, `start`, `conditions`, `plan[:FILE]` (loads the plan file, default `KPDX-KOTH`),
 `approach[:FILE]`, `settings`, `pause`, `flightplan`, `confirm`,
 N11b's plan edits over a flight: `directto:IDENT` (the search screen's Direct-To, then the flight
 resumes with its HUD message), `newdest:ICAO` (the KEEP ROUTE / CLEAR ROUTE prompt) and

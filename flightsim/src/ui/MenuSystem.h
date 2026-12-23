@@ -48,7 +48,8 @@ enum class ScreenId {
     Confirm,
     Help,
     Procedure,  // N8: SID / STAR / transition lists
-    FlightLog   // U2: past flights (main menu)
+    FlightLog,  // U2: past flights (main menu)
+    Conditions  // U3: time, weather and wind of a new flight
 };
 const char* screenName(ScreenId id);
 
@@ -127,8 +128,8 @@ public:
     // closes it and the flight resumes. Needs setFlight() first.
     void openDirectTo();
     // Canned screens for screenshots and tests (documented in src/ui/README.md):
-    //   main | setup | aircraft | airport[:TEXT] | runway[:ICAO] | start | plan[:FILE] |
-    //   approach[:FILE] | settings | pause | flightplan | confirm
+    //   main | setup | aircraft | airport[:TEXT] | runway[:ICAO] | start | conditions |
+    //   plan[:FILE] | approach[:FILE] | settings | pause | flightplan | confirm
     // Returns false (with `error`) for an unknown spec.
     bool openCanned(const std::string& spec, std::string& error);
     void close();

@@ -124,6 +124,11 @@ bool parseScenario(const std::string& iniText, Scenario& out, std::string& error
         }
     }
 
+    s.conditions.time = toLower(ini.getString("conditions", "time"));  // U3
+    s.conditions.weather = toLower(ini.getString("conditions", "weather"));
+    s.conditions.wind = toLower(ini.getString("conditions", "wind"));
+    s.conditions.windFrom = toLower(ini.getString("conditions", "wind_from"));
+
     if (s.startKind != "runway" && s.startKind != "final" && s.startKind != "cruise") {
         error = "[scenario] start must be runway, final or cruise (got '" + s.startKind + "')";
         return false;

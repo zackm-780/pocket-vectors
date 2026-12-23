@@ -47,6 +47,7 @@
 #include "nav/PlanEdit.h"  // N11b
 #include "platform/Window.h"
 #include "sim/FuelPlan.h"                  // F6
+#include "ui/FlightConditions.h"           // U3
 #include "ui/MapPage.h"                    // H4
 #include "ui/MenuSystem.h"                 // H5
 #include "world/AirportGeometry.h"         // W5
@@ -148,13 +149,13 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
 
     // W4: shared atmosphere (time from the scenario, else local solar noon) and the sky pass.
     world::Atmosphere atmosphere;
+    SkyClock skyClock;         // U3: the sun moves with the simulation time
     auto setSkyTime = [&]() {  // H5: also called when a menu starts another flight
-        if (atmosphere.setUtcText(sim.scenario().timeUtc)) return;
-        world::UtcTime noon;  // 21 June, 12:00 local mean solar time at the start longitude
-        const double utcH = 12.0 - sim.aircraft().lonDeg / 15.0;
-        noon.hour = static_cast<int>(std::floor(std::fmod(utcH + 24.0, 24.0)));
-        noon.minute = static_cast<int>((std::fmod(utcH + 24.0, 24.0) - noon.hour) * 60.0);
-        atmosphere.setUtc(noon);
+        world::UtcTime startUtc;
+        if (!world::parseUtc(sim.scenario().timeUtc, startUtc))
+            startUtc = defaultStartUtc(sim.aircraft().lonDeg);
+        skyClock.start(startUtc);
+        atmosphere.setUtc(startUtc);
     };
     setSkyTime();
     // X1: weather visibility drives the fog (a flight without any keeps the default).
@@ -221,7 +222,9 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         const Airport* ap = sim.navDb().findAirport(sim.scenario().airportIdent);
         const float fieldFt = ap ? static_cast<float>(ap->elevFt) : 0.0f;
         const world::CloudDeck deck = world::resolveClouds(
-            sim.scenario().clouds, sim.metar(), settings.clouds, settings.cloudBaseFt, fieldFt);
+            sim.scenario().clouds, sim.metar(),
+            cloudModeForFlight(settings.clouds, sim.scenario()),  // U3: a chosen WEATHER wins
+            settings.cloudBaseFt, fieldFt);
         clouds.setDeck(deck, ap ? ap->latDeg : sim.aircraft().latDeg,
                        ap ? ap->lonDeg : sim.aircraft().lonDeg);
         if (deck.count > 0)
@@ -678,6 +681,8 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
                 held ? static_cast<float>(degToRad(lookHoldPitchDeg)) : look.pitchRad(),
                 &sim.terrain(), dtS);
         }
+        world::UtcTime skyUtc;  // U3
+        if (skyClock.advance(sim.aircraft().simTimeS, skyUtc)) atmosphere.setUtc(skyUtc);
         atmosphere.setObserver(camera.eyeGeo().latDeg, camera.eyeGeo().lonDeg,  // W4
                                ftToM(view.altAglFt));
         passEnd(PerfPass::Update);  // X3
