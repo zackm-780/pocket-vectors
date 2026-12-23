@@ -11,7 +11,7 @@
 #include <functional>
 #include <memory>
 
-#include "app/FlightLog.h"      // U2
+#include "app/FlightSession.h"  // U2, U5
 #include "app/FrameStats.h"     // X3
 #include "app/GpuClock.h"       // X3c
 #include "app/RenderQuality.h"  // X3
@@ -126,12 +126,17 @@ int runHeadless(Simulation& sim, const CliOptions& opt, terrain::TerrainService*
 // simulation and the terrain prefetch. Returns false with `error` when the simulation refuses.
 using BeginFlightFn = std::function<bool(const Scenario&, std::string&)>;
 
-// U2: called once per frame after the simulation step (the flight log recorder).
-using FrameHookFn = std::function<void()>;
+struct FlightHooks {
+    BeginFlightFn begin;
+    // U2, U5: once per frame after the simulation step (app/FlightSession): is the game paused, is
+    // there a GPWS warning.
+    std::function<void(bool, bool)> frame;
+    std::function<bool(Scenario&)> loadResume;  // U5: the flight in conf/resume.ini, if any
+};
 
 int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
-                terrain::TerrainService* terrainSvc, Settings& settings,
-                const BeginFlightFn& beginFlight, bool startInMenu, const FrameHookFn& onFrame) {
+                terrain::TerrainService* terrainSvc, Settings& settings, const FlightHooks& hooks,
+                bool startInMenu) {
     Window window;
     WindowConfig wc;
     wc.width = opt.windowWidth;
@@ -152,9 +157,7 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
     world::Atmosphere atmosphere;
     SkyClock skyClock;         // U3: the sun moves with the simulation time
     auto setSkyTime = [&]() {  // H5: also called when a menu starts another flight
-        world::UtcTime startUtc;
-        if (!world::parseUtc(sim.scenario().timeUtc, startUtc))
-            startUtc = defaultStartUtc(sim.aircraft().lonDeg);
+        const world::UtcTime startUtc = flightStartUtc(sim);  // U5: or the time it was left at
         skyClock.start(startUtc);
         atmosphere.setUtc(startUtc);
     };
@@ -300,6 +303,7 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
     menuEnv.aircraftDir = paths.asset("assets/aircraft");
     menuEnv.planDirs = {paths.data("plans"), paths.asset("assets/plans")};
     menuEnv.lastFlightPath = paths.conf("last_flight.ini");
+    menuEnv.loadResume = hooks.loadResume;                // U5
     menuEnv.flightLogPath = paths.conf("flightlog.csv");  // U2
     menuEnv.menuPlanPath = paths.conf("menu_plan.fms");
     menuEnv.navDir = paths.data("nav");
@@ -349,6 +353,17 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
 
     AppState state = AppState::Flying;
     bool quitRequested = false;
+    // U5: a resumed flight waits, paused and with the HUD in view, until Start is pressed.
+    bool resumeHold = false;
+    auto holdResumedFlight = [&]() {
+        resumeHold = sim.resumedFrom() != nullptr;
+        hudOptions.flownBeforeS = resumeHold ? sim.resumedFrom()->simTimeS : 0;
+        if (!resumeHold) return;
+        messages.clear();
+        if (sim.resumePlan() != ResumePlan::Restored) messages.post("CHECK FLIGHT PLAN");
+        messages.post("RESUMED: PRESS START");
+    };
+    holdResumedFlight();
     // H5: applies edited settings to the running game (HUD color, sticks, FOV, FPS display).
     // X3: per-pass frame timing, always collected (a few counter reads per frame). The window goes
     // to the log once a second with show_fps; the session table when the pause menu opens, every
@@ -419,10 +434,11 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         menu.setFlight({&sim.navigator(), &sim.aircraft(), &sim.profile(), &sim.scenario()});
         input.setPitchExpoOverride(sim.profile().pitchExpo);  // F9: the aircraft's pitch expo
         pilotControls.resetFlight();                          // F9: no auto-trim hold carried over
+        holdResumedFlight();                                  // U5
     };
     auto startOrReport = [&](const Scenario& sc) {
         std::string err;
-        if (beginFlight(sc, err)) {
+        if (hooks.begin(sc, err)) {
             menu.close();
             flightStarted();
         } else {
@@ -481,9 +497,10 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         SDL_Event event;
         while (SDL_PollEvent(&event)) input.handleEvent(event);
         const ActionState& actions = input.update(dtS);  // P2
-        messages.tick(dtS);
+        if (!resumeHold) messages.tick(dtS);             // U5: its message stays up
         // I2: a frame the menu owns gives the flight no buttons, also when the menu closes in it.
-        const bool menuOwnsFrame = menu.active();
+        // U5: nor does the Start that ends the hold after a resume.
+        const bool menuOwnsFrame = menu.active() || resumeHold;
         // H4: the map takes MapToggle; while shown it consumes the D-pad / A / B / Y actions.
         ActionState flightActions = actions;
         if (menu.active()) {
@@ -534,14 +551,16 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
             }
         } else {
             Hud::applyActions(flightActions, hudOptions, &messages);  // H2: Action::HudDeclutter
-            if (actions.pressed[static_cast<int>(Action::Pause)]) {
+            if (resumeHold) {                                         // U5
+                if (actions.pressed[static_cast<int>(Action::Pause)]) resumeHold = false;
+            } else if (actions.pressed[static_cast<int>(Action::Pause)]) {
                 mapShown = false;
                 menu.openPause();
                 logPerfSession(300);  // X3: about 10 s new; usually opened before quitting
             }
         }
         if (quitRequested) break;
-        state = !menu.active() ? AppState::Flying
+        state = !menu.active() ? (resumeHold ? AppState::Paused : AppState::Flying)
                                : (menu.fullScreen() ? AppState::Menu : AppState::Paused);
         sim.setPaused(state != AppState::Flying);
 
@@ -653,7 +672,7 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
                 timeScale.drop("LOW FUEL");  // U4
             }
         }
-        if (onFrame) onFrame();  // U2: flight log
+        if (hooks.frame) hooks.frame(sim.paused(), gpws.warnings() != 0);  // U2, U5
         gpwsToneBuf.clear();
         {  // X2: GPWS-lite; text callouts go to the message queue, tones to S1
             gpws.update(sim.aircraft(), sim.profile(), &sim.navState(), sim.terrain(),
@@ -763,7 +782,8 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         passEnd(PerfPass::Overlay);
         int hudDraws = 0;  // X3
         {  // H2: HUD every frame (H1's --glyph-sheet debug view replaces it when requested)
-            hudOptions.paused = false;        // H5: the pause menu says PAUSED itself
+            // H5: the pause menu says PAUSED itself. U5: a resumed flight has no menu open.
+            hudOptions.paused = resumeHold && !menu.active();
             hudOptions.externalView = chase;  // V1: status strip and messages only
             hudOptions.approachLoaded = sim.navState().approachName[0] != 0;  // H9: REF / APP
             hudOptions.magVarDeg =
@@ -903,15 +923,13 @@ int App::run() {
 
     Scenario scenario;
     std::string error;
+    const std::string lastFlightPath = paths.conf("last_flight.ini");
     std::string scenarioPath = options_.scenarioPath;
-    if (scenarioPath.empty() && options_.resume) {  // P3
-        if (fileExists(paths.conf("last_flight.ini")))
-            scenarioPath = paths.conf("last_flight.ini");
-        else
-            LOG_WARN("--resume: no last flight saved; starting the default flight");
+    if (scenarioPath.empty() && options_.resume) {  // P3; U5: resume.ini wins, see below
+        if (fileExists(lastFlightPath)) scenarioPath = lastFlightPath;
     }
     std::string aircraftId = options_.aircraftId;  // P3: --aircraft > last_aircraft setting
-    if (aircraftId.empty() && interactiveRun && scenarioPath.empty())
+    if (aircraftId.empty() && interactiveRun && scenarioPath.empty() && !options_.resume)
         aircraftId = settings.lastAircraft;
     if (!scenarioPath.empty() &&
         !loadScenario(paths.resolveInputFile(scenarioPath), scenario, error)) {
@@ -935,8 +953,6 @@ int App::run() {
     if (!navDbOwner) navDbOwner = std::make_unique<SyntheticNavDb>();
     const NavDatabase& navDb = *navDbOwner;
     FlatTerrain terrain;
-    const Airport* startAirport = navDb.findAirport(scenario.airportIdent);
-    if (startAirport) terrain.setElevationM(static_cast<float>(ftToM(startAirport->elevFt)));
 
     // W1: with a terrain pack at <data root>/terrain (pack.ini present) use TerrainService, else
     // keep FlatTerrain. F3: either way it is the flight model's ground (Simulation::init).
@@ -950,9 +966,39 @@ int App::run() {
             LOG_ERROR("terrain pack: %s; using flat terrain", svc->error().c_str());
     }
     TerrainQuery& terrainQuery = terrainSvc ? static_cast<TerrainQuery&>(*terrainSvc) : terrain;
+    // U5: conf/resume.ini, when it can be flown here. Everything else falls back to the last flight.
+    const auto loadResumeFile = [&](Scenario& out) {
+        std::string why;
+        const TerrainCoversFn covered = [&](double latDeg, double lonDeg) {
+            return !terrainSvc || terrainSvc->pack().finestLevelAt(latDeg, lonDeg) >= 0;
+        };
+        if (loadResume(paths.conf("resume.ini"), navDb, paths.asset("assets/aircraft"), covered,
+                       out, why))
+            return true;
+        if (!why.empty()) LOG_WARN("resume: %s", why.c_str());
+        return false;
+    };
+    Scenario resumable;
+    const bool haveResume = !options_.headless && loadResumeFile(resumable);
+    if (options_.scenarioPath.empty() && options_.resume) {
+        if (haveResume)
+            scenario = resumable;
+        else if (scenarioPath.empty())
+            LOG_WARN("--resume: no last flight saved; starting the default flight");
+    }
     // W5: the start airport's runway pads exist with or without a window (AirportRenderer keeps
     // them in sync with the active airport set afterwards).
-    if (startAirport) world::registerAirportFlatten(*startAirport, terrainQuery);
+    const auto prepareGround = [&](const Scenario& sc) {
+        if (const Airport* ap = navDb.findAirport(sc.airportIdent)) {
+            terrain.setElevationM(static_cast<float>(ftToM(ap->elevFt)));
+            world::registerAirportFlatten(*ap, terrainQuery);
+        }
+        if (sc.resume && sc.resume->onGround)  // U5: parked at another airport
+            for (const Airport* ap :
+                 navDb.nearestAirports(sc.resume->latDeg, sc.resume->lonDeg, 4, 3.0f))
+                world::registerAirportFlatten(*ap, terrainQuery);
+    };
+    prepareGround(scenario);
 
     Simulation sim(paths, navDb, terrainQuery);
     // X1: weather options from the settings (re-read for each menu-started flight below)
@@ -966,7 +1012,16 @@ int App::run() {
         sim.setTerrainPump([svc = terrainSvc.get()](double latDeg, double lonDeg) {
             svc->update(latDeg, lonDeg);
         });
-    if (!sim.init(scenario, aircraftId, error)) {
+    // U5: a resume the flight model refuses starts the same flight from its beginning.
+    const auto initFlight = [&](const Scenario& sc, const std::string& aircraft, std::string& err) {
+        if (sim.init(sc, aircraft, err)) return true;
+        if (!sc.resume) return false;
+        LOG_WARN("resume: %s; starting the flight again", err.c_str());
+        Scenario original = sc;
+        original.resume.reset();
+        return sim.init(original, aircraft, err);
+    };
+    if (!initFlight(scenario, aircraftId, error)) {
         LOG_ERROR("%s", error.c_str());
         return 2;
     }
@@ -983,61 +1038,34 @@ int App::run() {
     const bool startInMenu = interactiveRun && options_.scenarioPath.empty() && !options_.resume;
     bool flightBegun = false;  // a menu-started flight exists (else the default one stays unsaved)
 
-    // U2: the flight log (interactive runs only, like last_flight.ini). A flight ends when the
-    // next one starts, at QUIT or at a crash; a flight the game did not close (Select + Start)
-    // is recovered from the open-flight file at the next start.
-    FlightRecorder recorder;
-    const std::string logPath = paths.conf("flightlog.csv");
-    const std::string openLogPath = paths.conf("flightlog_open.csv");
-    double recorderSimS = 0;
-    if (interactiveRun && recoverOpenFlight(openLogPath, logPath))
-        LOG_INFO("flight log: recorded a flight the game did not close (GAME CLOSED)");
-    auto beginLoggedFlight = [&]() {
+    // U2, U5: the flight log and the resume files (interactive runs only, like last_flight.ini).
+    FlightSession session(sim, navDb,
+                          {paths.conf("flightlog.csv"), paths.conf("flightlog_open.csv"),
+                           paths.conf("resume.ini"), paths.conf("resume_plan.fms")});
+    if (interactiveRun) session.recover(haveResume ? &resumable : nullptr);
+    const auto rememberFlight = [&]() {  // P3
+        Scenario last = sim.scenario();
+        last.aircraftId = sim.profile().id;
+        writeLastFlight(lastFlightPath, last);
+        settings.lastAircraft = last.aircraftId;
+    };
+    const auto flightBegins = [&]() {
         if (!interactiveRun) return;
-        recorder.begin(sim.scenario(), sim.profile().id, formatUtcNow(), sim.aircraft());
-        recorderSimS = sim.aircraft().simTimeS;
-    };
-    auto endLoggedFlight = [&](FlightEnd why) {
-        if (!recorder.active()) return;
-        FlightLogEntry e = recorder.end(why);
-        fillArrival(e, recorder.touchdownLatDeg(), recorder.touchdownLonDeg(), navDb);
-        if (appendFlightLog(logPath, e))
-            LOG_INFO("flight log: %s", flightLogRow(e).c_str());
-        else
-            LOG_WARN("flight log: cannot write %s", logPath.c_str());
-        std::remove(openLogPath.c_str());
-    };
-    const FrameHookFn onFrame = [&]() {
-        if (!recorder.active()) return;
-        const AircraftState& s = sim.aircraft();
-        const double dt = s.simTimeS - recorderSimS;  // sim time: nothing while paused
-        recorderSimS = s.simTimeS;
-        recorder.update(s, std::max(0.0, dt), dt <= 0.0);
-        if (s.crashed) {
-            endLoggedFlight(FlightEnd::Crash);
-            return;
-        }
-        if (recorder.checkpointDue()) {  // every 60 s of flight and at each touchdown
-            FlightLogEntry e = recorder.entry();
-            e.outcome = "IN FLIGHT";
-            if (e.landings > 0)
-                fillArrival(e, recorder.touchdownLatDeg(), recorder.touchdownLonDeg(), navDb);
-            if (!writeOpenFlight(openLogPath, e))
-                LOG_WARN("flight log: cannot write %s", openLogPath.c_str());
-            recorder.checkpointDone();
-        }
+        session.started();
+        rememberFlight();  // U5: also here, because Select + Start can kill the game
     };
 
-    const BeginFlightFn beginFlight = [&](const Scenario& sc, std::string& err) {
-        endLoggedFlight(FlightEnd::NewFlight);  // U2: before the simulation forgets it
-        if (const Airport* ap = navDb.findAirport(sc.airportIdent)) {
-            terrain.setElevationM(static_cast<float>(ftToM(ap->elevFt)));
-            world::registerAirportFlatten(*ap, terrainQuery);
-        }
+    FlightHooks hooks;
+    hooks.loadResume = loadResumeFile;
+    if (interactiveRun)
+        hooks.frame = [&](bool paused, bool gpwsWarning) { session.frame(paused, gpwsWarning); };
+    hooks.begin = [&](const Scenario& sc, std::string& err) {
+        if (interactiveRun) session.beforeStart(sc);  // U2: before the simulation forgets it
+        prepareGround(sc);
         applyWeatherOptions();  // X1
-        if (!sim.init(sc, "", err)) return false;
+        if (!initFlight(sc, "", err)) return false;
         flightBegun = true;
-        beginLoggedFlight();  // U2
+        flightBegins();
         if (terrainSvc) {
             terrainSvc->prefetch(sim.startCondition().latDeg, sim.startCondition().lonDeg,
                                  15000.0f);
@@ -1045,16 +1073,16 @@ int App::run() {
         }
         return true;
     };
-    if (!startInMenu) beginLoggedFlight();  // U2: --scenario / --resume start flying at once
+    if (!startInMenu) {  // --scenario / --resume start flying at once
+        if (interactiveRun) session.beforeStart(scenario);
+        flightBegins();
+    }
     const int rc = options_.headless ? runHeadless(sim, options_, terrainSvc.get())
                                      : runWindowed(sim, options_, paths, terrainSvc.get(), settings,
-                                                   beginFlight, startInMenu, onFrame);
-    endLoggedFlight(FlightEnd::Quit);                                  // U2
+                                                   hooks, startInMenu);
+    if (interactiveRun) session.quit();
     if (rc == 0 && interactiveRun && (!startInMenu || flightBegun)) {  // P3: remember the flight
-        Scenario last = sim.scenario();
-        last.aircraftId = sim.profile().id;
-        writeLastFlight(paths.conf("last_flight.ini"), last);
-        settings.lastAircraft = last.aircraftId;
+        rememberFlight();
         settings.save(paths.conf("settings.ini"));
     }
     log::closeFile();

@@ -1,7 +1,9 @@
 #pragma once
-// U2: flight log. A flight starts when NEW FLIGHT, RESTART or RESUME puts the aircraft in the world
-// and ends at the next of: another flight starts, the game quits, the aircraft crashes. Only
-// interactive runs log (the same rule as last_flight.ini: no headless, --frames or bench runs).
+// U2: flight log. A flight starts when NEW FLIGHT or RESTART puts the aircraft in the world and ends
+// at the next of: another flight starts, the game quits, the aircraft crashes. U5: a flight that can
+// be resumed stays open when the game quits, and RESUME goes on with its entry. Only interactive
+// runs log (the same rule as last_flight.ini: no headless, --frames or bench runs).
+// app/FlightSession drives all this.
 //
 //   FlightRecorder  pure: accumulates one flight from AircraftState, once per frame (no IO, no
 //                   allocation after begin()).
@@ -9,7 +11,7 @@
 //   open flight     conf/flightlog_open.csv holds the current entry, rewritten every 60 s of flight
 //                   and at each touchdown, deleted when the row is appended. Select + Start can
 //                   kill the game without a clean exit; at the next start a file left behind is
-//                   appended with the outcome GAME CLOSED.
+//                   appended with the outcome GAME CLOSED (unless that flight can be resumed).
 
 #include <string>
 #include <vector>
@@ -44,6 +46,8 @@ public:
     // Starts a flight. startUtc is the wall clock (formatUtcNow()).
     void begin(const Scenario& scenario, const std::string& aircraftId, const std::string& startUtc,
                const AircraftState& s);
+    // U5: goes on with the entry of a flight that is resumed.
+    void resume(const FlightLogEntry& entry, const AircraftState& s);
     // Once per frame. Paused time counts for nothing.
     void update(const AircraftState& s, double dtS, bool paused);
     // Ends the flight: fills the outcome from the last state. The arrival is looked up separately
@@ -58,7 +62,9 @@ public:
         checkpointDue_ = false;
         sinceCheckpointS_ = 0;
     }
-    // Last touchdown position (for the arrival), valid when entry().landings > 0.
+    // Last touchdown position (for the arrival). U5: none for a landing before a resume, whose
+    // arrival is in the entry already.
+    bool hasTouchdown() const { return haveTouchdown_; }
     double touchdownLatDeg() const { return tdLatDeg_; }
     double touchdownLonDeg() const { return tdLonDeg_; }
 
@@ -76,6 +82,7 @@ private:
     double lastLiftoffS_ = -1e9;
     double airSinkFpm_ = 0;  // sink rate while airborne, for the touchdown
     double tdLatDeg_ = 0, tdLonDeg_ = 0;
+    bool haveTouchdown_ = false;
     double sinceCheckpointS_ = 0;
     bool checkpointDue_ = false;
 };
@@ -95,8 +102,10 @@ bool appendFlightLog(const std::string& path, const FlightLogEntry& e);
 std::vector<FlightLogEntry> readFlightLog(const std::string& path, size_t maxRows = 200);
 // The open-flight file: one row, written to <path>.tmp and renamed.
 bool writeOpenFlight(const std::string& path, const FlightLogEntry& e);
-// At startup: an open-flight file left behind is appended with the outcome GAME CLOSED and
-// deleted. Returns true when a flight was recovered.
+// An open-flight file left behind is appended with the outcome GAME CLOSED and deleted. U5: after a
+// clean quit the outcome in the file starts with kQuitOutcome and the rest of it is kept. Returns
+// true when a flight was recovered.
+constexpr const char* kQuitOutcome = "QUIT: ";
 bool recoverOpenFlight(const std::string& openPath, const std::string& logPath);
 
 // ---- the FLIGHT LOG screen ----------------------------------------------------------------------

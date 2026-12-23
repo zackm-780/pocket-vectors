@@ -114,6 +114,35 @@ TEST_CASE("ui: resume last flight returns the saved scenario") {
     CHECK(lastFlightSummary(last) == "C172P  XTST 09  6 NM FINAL");
 }
 
+TEST_CASE("ui: the first row resumes the flight when there is one, else flies the last one again") {
+    MenuFixture mf("main_resume");
+    Scenario last;
+    last.runwayIdent = "09";
+    REQUIRE(writeLastFlight(mf.env.lastFlightPath, last));
+    bool available = true;
+    mf.env.loadResume = [&](Scenario& out) {
+        if (!available) return false;
+        out = Scenario{};
+        out.runwayIdent = "27";
+        out.resume = ResumeState{};
+        out.resume->altMslFt = 4321;
+        return true;
+    };
+    MenuSystem m(mf.env);
+    m.openMain();
+    MenuResult r = tap(m, &MenuInput::accept);
+    CHECK(r.action == MenuAction::StartFlight);
+    REQUIRE(r.scenario.resume);
+    CHECK(r.scenario.resume->altMslFt == 4321);
+    available = false;  // asked again each time the main menu opens
+    m.close();
+    m.openMain();
+    r = tap(m, &MenuInput::accept);
+    CHECK(r.action == MenuAction::StartFlight);
+    CHECK_FALSE(r.scenario.resume);
+    CHECK(r.scenario.runwayIdent == "09");
+}
+
 TEST_CASE("ui: quit asks for confirmation") {
     MenuFixture mf("quit");
     MenuSystem& m = *mf.menu;
