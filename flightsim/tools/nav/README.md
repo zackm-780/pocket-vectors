@@ -29,6 +29,7 @@ file sizes and timing. Output is deterministic (only `nav.ini` `created_utc` cha
 | `navgeo.py`, `schema.py` | geodesy helpers; column lists (single source of truth) |
 | `cifp.py`, `cifp_proc.py` | FAA CIFP (ARINC 424-18) -> `procedures/{ICAO}.proc` (WP N4, see "CIFP" below); `.proc` model, writer, reference reader |
 | `osm_taxiways.py` | OpenStreetMap taxiways and aprons -> `taxiways.csv`, `aprons.csv`, `TAXIWAYS-ODbL.txt` (WP W8a, see "OSM taxiways" below) |
+| `faa_obstacles.py` | FAA Daily Digital Obstacle File -> `obstacles.csv` (WP W9a, see "FAA obstacles" below) |
 | `validate_navdb.py` | schema/consistency validation + spot checks |
 | `wmm/` | vendored NOAA files: `WMM2025.COF`, `WMM2025_TEST_VALUES.txt`, README (public domain) |
 | `tests/` | `unittest` suite with tiny fixtures in `tests/fixtures/` |
@@ -42,6 +43,7 @@ file sizes and timing. Output is deterministic (only `nav.ini` `created_utc` cha
 | FAA NASR landing page | `https://www.faa.gov/air_traffic/flight_info/aeronav/aero_data/NASR_Subscription/` | Links the current and next cycle as `.../NASR_Subscription/YYYY-MM-DD` |
 | FAA NASR CSV per subject | `https://nfdc.faa.gov/webContent/28DaySub/extra/DD_Mon_YYYY_{ILS,FIX,AWY}_CSV.zip` | e.g. `01_Oct_2026_ILS_CSV.zip` (0.7 MB), `..._FIX_CSV.zip` (3.6 MB), `..._AWY_CSV.zip` (1.0 MB). Cycle 2026-10-01 downloaded and parsed (real data) |
 | FAA NASR airport operations | the same URL with `{APT,ATC,FRQ}` | Cycle 2026-11-26 downloaded and parsed (2026-12-23) |
+| FAA Daily DOF (obstacles) | `https://aeronav.faa.gov/Obst_Data/DAILY_DOF_CSV.ZIP` | ZIP 20.9 MB with one member `DOF.CSV` (100.5 MB, 664,651 records, CRLF, space-padded and zero-padded fields, no quoted fields). Updated daily, public domain. File of 2026-12-21 downloaded and parsed (2026-12-23). The ZIP's own timestamp is FAA local time; that is the date used |
 
 `--faa-nasr auto` reads the landing page, picks the newest cycle whose effective date is <= today
 (falls back to 28-day arithmetic from 2026-10-01 if the page is unavailable, and to the previous
@@ -193,3 +195,26 @@ with `--attribution FILE` it appends the ODbL line to an existing `ATTRIBUTION.t
 - **Licence:** the two CSVs are a derivative database of OpenStreetMap and are shared under ODbL
   1.0 (PLAN D23, TAXIWAYS.md section 2). The game shows "Taxiways (c) OpenStreetMap contributors
   (ODbL)" on the About page.
+
+## FAA obstacles (WP W9a)
+
+```bash
+cd flightsim/tools/nav
+python3 faa_obstacles.py --nav-dir ../../data/nav --bbox=-124.8,37.0,-120.8,48.2  # a region (sea_sfo)
+python3 faa_obstacles.py --nav-dir ../../data/nav --bbox=-124.8,37.0,-120.8,48.2 --offline  # cache only
+python3 faa_obstacles.py --nav-dir ../../data/nav --bbox=-123,45,-122,46 --file DAILY_DOF_CSV.ZIP
+python3 -m unittest -v tests.test_faa_obstacles                                 # offline tests
+```
+
+Writes `obstacles.csv` into `--nav-dir` (DATA.md 5.12) and adds `faa_obstacles = <date>` to
+`nav.ini`. With `--attribution FILE` it adds the public domain line to `ATTRIBUTION.txt`, or replaces
+an older one. It prints the counts by kind, the FAA types that ended up as `other` and the three
+tallest buildings.
+
+- **Download:** `cache/DAILY_DOF_CSV.ZIP` (git-ignored), downloaded again when older than a day. If
+  that fails, the old copy is used with a warning. `--offline` uses the cache only. `--file` takes a
+  saved ZIP or the bare CSV.
+- **Reading:** the CSV is streamed from the ZIP and each line is parsed on its own, so a cut-off
+  line cannot swallow the ones after it.
+- **Rules:** at least 150 ft above ground (`BLDG`, `BLDG-TWR`: 100 ft). Dismantled and removed
+  records, cranes, balloons, fences, landfills and catenary spans are dropped.
