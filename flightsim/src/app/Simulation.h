@@ -55,6 +55,10 @@ public:
 
     // Advance by wall-clock time using the fixed-step accumulator; returns steps executed.
     int advance(double wallDtS);
+    // U4: simulated seconds per wall second in advance() (1..kMaxTimeScale; init() sets 1). Only the
+    // number of fixed steps changes. app/TimeScale decides what is allowed.
+    void setTimeScale(int scale);
+    int timeScale() const { return timeScale_; }
     // Exactly one fixed step.
     void stepOnce();
 
@@ -101,6 +105,7 @@ private:
     NavState navState_;
     ControlInputs pilot_, final_;
     double accumulatorS_ = 0;
+    int timeScale_ = 1;  // U4
     double nextTraceS_ = 0;
     bool paused_ = false;
     TerrainPump terrainPump_;      // F3

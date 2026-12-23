@@ -17,6 +17,7 @@
 #include "app/RenderQuality.h"  // X3
 #include "app/Settings.h"       // P3
 #include "app/Simulation.h"
+#include "app/TimeScale.h"       // U4
 #include "audio/AudioControl.h"  // S1
 #include "audio/AudioEngine.h"   // S1
 #include "audio/Callouts.h"      // S2
@@ -259,12 +260,18 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
     float lookHoldYawDeg = 0, lookHoldPitchDeg = 0;
     if (const char* env = std::getenv("FSIM_LOOK_DEG"))
         std::sscanf(env, "%f,%f", &lookHoldYawDeg, &lookHoldPitchDeg);
+    // U4: FSIM_TIME_SCALE=2|4|8 presses TimeScaleCycle at the start of a --frames run (screenshots;
+    // the rules still apply).
+    int hookTimeScale = 1;
+    if (const char* env = std::getenv("FSIM_TIME_SCALE")) hookTimeScale = std::atoi(env);
     MessageQueue messages;
     unsigned shownSpeedbrakeEvents = 0;  // F10
     Hud hud;                             // H2: flight HUD, drawn every frame after the 3D scene
-    HudOptions hudOptions;  // H2: declutter level, color, paused flag, magnetic variation
-    GpwsMonitor gpws;       // X2: ground proximity warnings and radio altitude callouts
-    MapPage mapPage;        // H4: moving map (MapToggle), replaces the HUD while shown
+    HudOptions hudOptions;   // H2: declutter level, color, paused flag, magnetic variation
+    GpwsMonitor gpws;        // X2: ground proximity warnings and radio altitude callouts
+    TimeScale timeScale;     // U4: what L2 + X may do, and when it drops back to 1x
+    double lightClockS = 0;  // U4: flight time at 1x, for the approach light flashers
+    MapPage mapPage;         // H4: moving map (MapToggle), replaces the HUD while shown
     bool mapShown = opt.mapZoomNm > 0;
     if (mapShown) mapPage.setZoomNm(static_cast<float>(opt.mapZoomNm));
     if (opt.mapTrackUp) mapPage.setOrientation(MapOrientation::TrackUp);
@@ -402,6 +409,8 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         look.reset();          // I2
         externalView.reset();  // V1
         lowFuel.reset();       // F6
+        timeScale.reset();     // U4
+        hudOptions.timeScale = 1;
         if (const Airport* ap = sim.navDb().findAirport(sim.scenario().airportIdent))
             renderer.setWorld(*ap, static_cast<float>(world::airportLowestFlatElevM(*ap)));
         setSkyTime();
@@ -421,6 +430,30 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
             for (char& c : err) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
             menu.showError(err);
         }
+    };
+    // U4: applies the time acceleration rules to this frame: the scale, the HUD and the message.
+    auto updateTimeScale = [&](const ActionState& flightActions, bool paused, double frameDtS) {
+        TimeScaleInputs in;
+        in.aircraft = &sim.aircraft();
+        in.ap = &sim.autopilotState();
+        in.nav = &sim.navState();
+        in.plan = sim.navigator().hasPlan() ? &sim.navigator().plan() : nullptr;
+        in.terrain = &sim.terrain();
+        in.actions = &flightActions;
+        in.throttleAbsolute = pilotControls.stickTuning().throttleAbsolute;
+        const std::uint32_t warnings =
+            activeWarnings(sim.aircraft(), sim.finalControls(), sim.profile(), hudOptions);
+        in.gpwsWarning = gpws.warnings() != 0;
+        in.stallWarning = (warnings & warningBit(WarningId::Stall)) != 0;
+        in.overspeed = (warnings & warningBit(WarningId::Overspeed)) != 0;
+        in.undoOpen = sim.navigator().undoAvailable(sim.aircraft().simTimeS);
+        in.paused = paused;
+        in.frameDtS = frameDtS;
+        const TimeScaleResult r = timeScale.update(in);
+        if (r.message) messages.post(r.message);
+        if (r.scale != sim.timeScale()) LOG_INFO("time scale %dX", r.scale);
+        sim.setTimeScale(r.scale);
+        hudOptions.timeScale = r.scale;
     };
     int frame = 0;
     std::uint64_t lastCounter = SDL_GetPerformanceCounter();
@@ -593,18 +626,32 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
                         messages.post("NOTHING TO UNDO");
                 }
             }
+            if (interactive) {  // U4: before the simulation advances
+                updateTimeScale(flightActions, false, wallDtS);
+            } else {
+                ActionState hook;  // one press in each of the first frames: 2x, 4x, 8x
+                hook.pressed[static_cast<int>(Action::TimeScaleCycle)] =
+                    frame < 3 && (2 << frame) <= hookTimeScale;
+                updateTimeScale(hook, false, dtS);
+            }
             sim.advance(dtS);
+            lightClockS += dtS;
             // F10: what the armed speed brakes did (deployed at touchdown, stowed on a go-around).
             if (sim.speedbrakeEventCount() != shownSpeedbrakeEvents) {
                 shownSpeedbrakeEvents = sim.speedbrakeEventCount();
                 if (sim.lastSpeedbrakeEvent()) messages.post(sim.lastSpeedbrakeEvent());
             }
+        } else {
+            updateTimeScale(flightActions, true, wallDtS);  // U4: a pause ends the acceleration
         }
         {  // F6: LOW FUEL at 30 and 15 minutes of endurance
             const AircraftState& as = sim.aircraft();
             const int mins = lowFuel.update(enduranceMin(as.fuelTotalLbs, as.fuelFlowLbsPerHr),
                                             !as.wowAny && as.valid);
-            if (mins > 0) messages.postf("LOW FUEL %d MIN", mins);
+            if (mins > 0) {
+                messages.postf("LOW FUEL %d MIN", mins);
+                timeScale.drop("LOW FUEL");  // U4
+            }
         }
         if (onFrame) onFrame();  // U2: flight log
         gpwsToneBuf.clear();
@@ -688,7 +735,7 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         passEnd(PerfPass::Update);  // X3
         renderer.render(camera, w, h);
         passEnd(PerfPass::Terrain);
-        airports.render(camera, w, h, sim.aircraft().simTimeS);  // W5: after the ground
+        airports.render(camera, w, h, lightClockS);  // W5: after the ground; U4: flashers at 1x
         passEnd(PerfPass::Airports);
         // W7 clouds (blended, no depth writes) before the chase model, so the aircraft stays in
         // view inside a cloud; a layer surface is always farther away than the model.
@@ -737,11 +784,12 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
             hud2d.begin(w, h);
             if (opt.glyphSheet)
                 drawGlyphSheet(hud2d);  // H1
-            else if (mapShown)          // H4
+            else if (mapShown) {        // H4
                 mapPage.draw(hud2d, sim.aircraft(), sim.navState(),
                              sim.navigator().hasPlan() ? &sim.navigator().plan() : nullptr,
                              sim.navDb(), hudOptions.magVarDeg);
-            else if (state != AppState::Menu) {
+                Hud::drawTimeScale(hud2d, hudOptions.timeScale);  // U4
+            } else if (state != AppState::Menu) {
                 hud.draw(hud2d, camera, sim.aircraft(), sim.finalControls(), sim.profile(),
                          messages, hudOptions);
                 if (!chase && miniNavShown(settings.hudMiniNav, hudOptions.declutter, false))
@@ -822,8 +870,9 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
                 std::snprintf(title, sizeof title, "Pocket Vectors | %.0f fps | %.0f kt | %.0f ft",
                               frameStats.window().fps(), s.iasKt, s.altMslFt);
                 window.setTitle(title);
-                LOG_INFO("%s%s", frameStats.windowLine().c_str(),
-                         gpuClock.windowTag().c_str());  // X3, X3c: the GPU clock
+                LOG_INFO("%s%s | %dX", frameStats.windowLine().c_str(),
+                         gpuClock.windowTag().c_str(),
+                         sim.timeScale());  // X3, X3c: the GPU clock, U4: the time scale
                 if (terrainRenderer)
                     LOG_INFO("%s", terrainRenderer->stats().summary().c_str());  // W2
             }
