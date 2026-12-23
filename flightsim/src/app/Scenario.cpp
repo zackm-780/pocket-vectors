@@ -56,6 +56,7 @@ bool parseScenario(const std::string& iniText, Scenario& out, std::string& error
     s.endAglFt = ini.getFloat("scenario", "end_agl_ft", 0.f);  // I1
     s.altitudeFt = ini.getDouble("scenario", "altitude_ft", s.altitudeFt);
     s.timeUtc = ini.getString("scenario", "time_utc");
+    s.quickFlight = ini.getBool("scenario", "quick_flight", false);           // U1
     s.planPath = ini.getString("scenario", "plan");                           // N5
     s.approachId = ini.getString("scenario", "approach");                     // N5
     s.approachTransition = ini.getString("scenario", "approach_transition");  // N8

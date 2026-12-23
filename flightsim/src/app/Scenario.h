@@ -49,6 +49,9 @@ struct Scenario {
     // coupled-approach demos from flying the hands-off landing after the AP disconnect (I1).
     float endAglFt = 0;
     std::string timeUtc;  // ISO "YYYY-MM-DDTHH:MM:SS" UTC; drives the sun (W4)
+    // U1: [scenario] quick_flight = true (QUICK FLIGHT): route overlay and mini nav on for this
+    // flight only, and the last aircraft setting is left alone.
+    bool quickFlight = false;
     float windFromTrueDeg = 0, windSpeedKt = 0;
     // X1: [weather] keys plus the [wind] keys when present (unset = METAR file, then default).
     world::WeatherSetup weather;
