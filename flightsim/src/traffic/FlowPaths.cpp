@@ -129,6 +129,7 @@ struct Heights {
     double startFt = 0, topFt = 0;
     int onGlide = -1;
     bool nearRunway = false;
+    bool anyGround = false;  // no terrain check
 };
 
 bool finishRoute(const FlowSite& s, const Route& route, const Heights& h, AirPath& out) {
@@ -189,7 +190,7 @@ bool finishRoute(const FlowSite& s, const Route& route, const Heights& h, AirPat
 
     const double freeM = nmToM(kTerrainFreeNm);
     const double toM = out.path.lengthM() - (h.onGlide >= 0 ? freeM : 0);
-    for (double d = h.nearRunway ? freeM : 0; d < toM; d += nmToM(kTerrainStepNm)) {
+    for (double d = h.nearRunway ? freeM : 0; d < toM && !h.anyGround; d += nmToM(kTerrainStepNm)) {
         const TrafficPose p = out.path.sample(d);
         if (p.altMslFt < mToFt(s.terrain->elevationM(p.latDeg, p.lonDeg)) + kTerrainFt)
             return false;
@@ -260,7 +261,7 @@ Here hereOf(const FlowSite& s, const TrafficPose& from) {
 // by turnRad and on for onM (where it reaches endKt), climbing to topFt.
 bool leavingPath(const FlowSite& s, const Corner& start, double startFt, double headingRad,
                  double aheadM, double turnRad, double climbKt, double endKt, double onM,
-                 double topFt, AirPath& out) {
+                 double topFt, AirPath& out, bool anyGround = false) {
     const double radiusM = radiusAt(s, endKt, topFt);
     Route route;
     route.add(start.xM, start.yM, start.iasKt);
@@ -274,7 +275,7 @@ bool leavingPath(const FlowSite& s, const Corner& start, double startFt, double 
     }
     route.add(x + onM * std::cos(headingRad + turnRad), y + onM * std::sin(headingRad + turnRad),
               endKt);
-    return finishRoute(s, route, {startFt, topFt, -1, true}, out);
+    return finishRoute(s, route, {startFt, topFt, -1, true, anyGround}, out);
 }
 
 }  // namespace
@@ -394,7 +395,7 @@ bool breakOffPath(const FlowSite& s, const TrafficPose& from, int side, AirPath&
     const double onKt = std::max(iasKt, speed(s, jet ? kFastJetKt : kFastKt));
     return leavingPath(s, {here.at.alongM, here.at.rightM, iasKt}, from.altMslFt, here.offRad,
                        std::max(2.1 * radiusAt(s, iasKt, topFt), nmToM(0.3)), side * kPi / 2, iasKt,
-                       onKt, nmToM(kAwayNm), topFt, out);
+                       onKt, nmToM(kAwayNm), topFt, out, side == 0);
 }
 
 bool departurePath(const FlowSite& s, double liftM, double turnDeg, double magVarDeg,

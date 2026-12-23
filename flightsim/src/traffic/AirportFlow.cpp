@@ -522,45 +522,13 @@ struct AirportFlow::Impl {
                  sys->aircraft()[static_cast<std::size_t>(i)].callSign,
                  fieldOf(p).airport->ident.c_str(), reasonName(why));
     }
-    // One way per tick: the first that is clear, after the last one the roomiest.
-    void turnAway(Plane& p) {
-        planned = true;
-        Field& f = fieldOf(p);
-        const FlowSite s = site(p);
-        const bool again = p.goArounds < 2 && !playerStays(f, p.runway) && !oncoming(f, p.runway) &&
-                           patternAllowed() && f.active;
-        const int ways = again ? 4 : 2;
-        const bool last = p.tries >= ways;
-        const Away way = static_cast<Away>(last ? p.best : p.tries + 4 - ways);
-        if (last && p.best < 0) {
-            p.away = false;  // nothing can be flown: it lands
-            return;
-        }
-        const int slotIndex = sys->slotOf(p.id);
-        TrafficPose from = sys->givingWay(slotIndex)
-                               ? sys->aircraft()[static_cast<std::size_t>(slotIndex)].cur
-                               : p.pose;
-        const int side = awaySide(f, p.runway) * (way == Away::Side || way == Away::Out ? 1 : -1);
-        const bool round = way == Away::Side || way == Away::OtherSide;
-        Landing l;
-        bool ok = round ? goAroundPath(s, from, side, scratch) &&
-                              landing(s, f, scratch, 0, now, 0, 0, &p, l) &&
-                              slot(f, finalEntry(p, p.bookId, l, scratch.thrM))
-                        : breakOffPath(s, from, side, scratch);
-        int clear = -1;
-        if (ok) {
-            probe.followPath(scratch.path, 0, now, now);
-            clear = room(probe, &p);
-        }
-        if (!ok || (!last && clear < kClear)) {
-            if (clear > p.bestRoom) {
-                p.bestRoom = clear;
-                p.best = static_cast<int>(way);
-            }
-            if (last) p.best = -1;  // it was flyable a moment ago
-            ++p.tries;
-            return;
-        }
+    // Where it really is, which is not on its path while it gives way.
+    TrafficPose whereNow(const Plane& p) const {
+        const int i = sys->slotOf(p.id);
+        return sys->givingWay(i) ? sys->aircraft()[static_cast<std::size_t>(i)].cur : p.pose;
+    }
+    // Onto the path in scratch, whose track is in probe: round again to a landing, or away.
+    void turnOnto(Plane& p, TrafficPose from, const Landing* round) {
         sys->takeOffset(p.id, from);
         p.pose = from;
         p.away = false;
@@ -570,13 +538,55 @@ struct AirportFlow::Impl {
         p.track = probe;
         dropNext(p);
         if (round) {
-            p.land = l;
+            p.land = *round;
             p.circuit = true;
             enter(p, FlowPhase::Approach);
         } else {
             p.laps = 0;
             enter(p, FlowPhase::Outbound);
         }
+    }
+    // The last resort, which is always there: straight ahead and up, whatever the ground does.
+    void climbAway(Plane& p) {
+        const TrafficPose from = whereNow(p);
+        if (!breakOffPath(site(p), from, 0, scratch)) return;
+        probe.followPath(scratch.path, 0, now, now);
+        turnOnto(p, from, nullptr);
+    }
+    // One way per tick: the first that is clear, after the last one the roomiest.
+    void turnAway(Plane& p) {
+        planned = true;
+        Field& f = fieldOf(p);
+        const FlowSite s = site(p);
+        const bool again = p.goArounds < 2 && !playerStays(f, p.runway) && !oncoming(f, p.runway) &&
+                           patternAllowed() && f.active;
+        const int ways = again ? 4 : 2;
+        const bool last = p.tries >= ways;
+        if (last && p.best < 0) return climbAway(p);
+        const Away way = static_cast<Away>(last ? p.best : p.tries + 4 - ways);
+        const TrafficPose from = whereNow(p);
+        const int side = awaySide(f, p.runway) * (way == Away::Side || way == Away::Out ? 1 : -1);
+        const bool round = way == Away::Side || way == Away::OtherSide;
+        Landing l;
+        const bool ok = round ? goAroundPath(s, from, side, scratch) &&
+                                    landing(s, f, scratch, 0, now, 0, 0, &p, l) &&
+                                    slot(f, finalEntry(p, p.bookId, l, scratch.thrM))
+                              : breakOffPath(s, from, side, scratch);
+        int clear = -1;
+        if (ok) {
+            probe.followPath(scratch.path, 0, now, now);
+            clear = room(probe, &p);
+        }
+        if (!ok || (!last && clear < kClear)) {
+            if (last) return climbAway(p);  // it could be flown a moment ago
+            if (clear > p.bestRoom) {
+                p.bestRoom = clear;
+                p.best = static_cast<int>(way);
+            }
+            ++p.tries;
+            return;
+        }
+        turnOnto(p, from, round ? &l : nullptr);
     }
 
     // ---- approaches -----------------------------------------------------------------------------
@@ -730,8 +740,8 @@ struct AirportFlow::Impl {
             if (!p.away) watchOffset(p);
             p.pose = flyPath(s, p.path.path, p.distM, p.pose, p.limitKt);
             if (p.distM >= p.path.path.lengthM()) {
+                if (p.away) return climbAway(p);  // told no: it never lands
                 SurfaceMove m;
-                p.away = false;
                 begin(p, landingMove(s, p.pose, m) ? m : p.land.move, FlowPhase::Landing);
             }
             return;
@@ -843,7 +853,9 @@ struct AirportFlow::Impl {
         if (!end) return;
         if (!seen) return remove(p);
         // In view with nowhere to go: on and away.
-        if (!planned && breakOffPath(site(p), p.pose, rng.index(2) ? 1 : -1, scratch)) {
+        const int side = rng.index(2) ? 1 : -1;
+        if (!planned && (breakOffPath(site(p), p.pose, side, scratch) ||
+                         breakOffPath(site(p), p.pose, 0, scratch))) {
             planned = true;
             p.path = scratch;
             p.distM = 0;

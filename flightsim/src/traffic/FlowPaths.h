@@ -47,7 +47,8 @@ bool entryPath(const FlowSite& site, double lenNm, AirPath& out);
 bool extendPath(const FlowSite& site, const TrafficPose& from, double finalNm, AirPath& out);
 // From a place on the final: ahead to 500 ft, 0.3 NM to the side and round again.
 bool goAroundPath(const FlowSite& site, const TrafficPose& from, int side, AirPath& out);
-// From anywhere in the air: climb, turn 90 degrees to the side and leave.
+// From anywhere in the air: climb, turn 90 degrees to the side and leave. side 0: straight ahead,
+// without the terrain check, for when nothing else can be flown.
 bool breakOffPath(const FlowSite& site, const TrafficPose& from, int side, AirPath& out);
 // From a liftoff: ahead to 1,000 ft, turn by turnDeg and climb on to the cruising level.
 bool departurePath(const FlowSite& site, double liftM, double turnDeg, double magVarDeg,

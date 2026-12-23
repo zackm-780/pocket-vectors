@@ -103,9 +103,19 @@ std::vector<Way> pattern(double finalM) {
             {1000, 120, 0, 10},     {1000, 121, 0, 0}};
 }
 
+// Mountains from 300 m either side of runway 9: no go-around or break-off can turn.
+struct Valley : FlatTerrain {
+    const FieldRunways* runways = nullptr;
+    float elevationM(double latDeg, double lonDeg) const override {
+        return std::fabs(runways->position(0, latDeg, lonDeg).rightM) > 300 ? 3000.f : 0.f;
+    }
+};
+
 struct World {
     VectorNavDb db;
     FlatTerrain terrain;
+    Valley valley;
+    const TerrainQuery* ground = &terrain;
     TrafficSystem system;
     AirportFlow flow;
     FieldRunways runways;
@@ -143,9 +153,9 @@ struct World {
     FlowInputs inputs(int timeScale = 1) const { return {player.view, t, timeScale, nullptr}; }
     void start(std::uint32_t seed = 1, TrafficDensity density = TrafficDensity::Normal,
                const FlowRequest* request = nullptr) {
-        system.configure({density, {}, {}}, db, terrain, shippedTypes());
+        system.configure({density, {}, {}}, db, *ground, shippedTypes());
         system.reset(player.view, seed, t);
-        flow.configure(density, conditions, request, db, terrain);
+        flow.configure(density, conditions, request, db, *ground);
         flow.reset(system, inputs(), seed);
         look();
     }
@@ -466,6 +476,34 @@ TEST_CASE("airport flow: with the player parked on the runway, no string of go-a
         MESSAGE("seed ", seed, ": ", w.flow.totals().goAroundCount(), " go-arounds, ",
                 w.flow.totals().brokenOff, " broken off");
     }
+}
+
+TEST_CASE("airport flow: told no, it climbs straight ahead when no way can be turned") {
+    int wentRound = 0;
+    for (std::uint32_t seed = 1; seed <= 4; ++seed) {
+        World w;
+        w.valley.runways = &w.runways;
+        w.ground = &w.valley;
+        w.start(seed);
+        w.run(60);
+        w.onGround(1500, 0);
+        const unsigned landed = w.flow.totals().landings;
+        std::map<std::uint32_t, unsigned> counted;
+        for (int i = 0; i < 4000; ++i) {
+            w.tick();
+            for (int slot = 0; slot < kMaxTraffic; ++slot) {
+                const FlowAircraft& a = w.flow.aircraft(slot);
+                if (a.id) counted[a.id] = static_cast<unsigned>(a.goArounds);
+            }
+        }
+        CAPTURE(seed);
+        CHECK_MESSAGE(w.broken.empty(), w.broken);
+        CHECK(w.flow.totals().landings == landed);
+        CHECK(w.count(FlowPhase::Landing) == 0);
+        for (const auto& [id, n] : counted) CHECK(n <= 1);
+        wentRound += static_cast<int>(w.flow.totals().goAroundCount());
+    }
+    CHECK(wentRound >= 1);
 }
 
 TEST_CASE("airport flow: the player always has room") {
