@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <functional>
 #include <memory>
+#include <optional>
 
 #include "app/FlightSession.h"  // U2, U5
 #include "app/FrameStats.h"     // X3
@@ -99,7 +100,7 @@ void printSummary(const Simulation& sim, double simulatedS) {
 }
 
 int runHeadless(Simulation& sim, const CliOptions& opt, terrain::TerrainService* terrainSvc,
-                const std::function<void(bool, bool)>& frame) {  // U1: FlightSession::frame
+                FlightSession& session) {  // U1
     const double durationS = opt.durationS > 0 ? opt.durationS : kDefaultHeadlessDurationS;
     const long steps = static_cast<long>(durationS * kSimHz + 0.5);
     GpwsMonitor gpws;  // X2
@@ -110,7 +111,12 @@ int runHeadless(Simulation& sim, const CliOptions& opt, terrain::TerrainService*
         for (GpwsEvent ev; gpws.consumeEvent(ev);)
             LOG_INFO("GPWS t=%.1f s: %s (agl %.0f ft)", sim.aircraft().simTimeS, ev.text,
                      sim.aircraft().altAglFt);
-        frame(false, gpws.warnings() != 0);  // U1
+        session.frame(false, gpws.warnings() != 0);  // U1
+        // U6: a challenge is judged when its debrief would open, and the run ends there.
+        if (session.challenge().active() &&
+            session.landing().debriefDue(sim.aircraft(), 1.0 / kSimHz) &&
+            session.finishChallenge().result.outcome != ChallengeOutcome::InProgress)
+            break;
         // W1: integrate finished tiles and keep the load ring on the aircraft.
         if (terrainSvc) terrainSvc->update(sim.aircraft().latDeg, sim.aircraft().lonDeg);
         // I1: [scenario] end_agl_ft: stop on the way down (a coupled-approach demo ends before the
@@ -316,6 +322,9 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
     menuEnv.controlsUserPath = paths.conf("controls.ini");
     menuEnv.helpDir = paths.asset("assets/help");
     menuEnv.attributionPath = paths.data("ATTRIBUTION.txt");
+    menuEnv.challengeDir = paths.asset("assets/challenges");  // U6
+    menuEnv.challengeResultsPath = paths.conf("challenges.csv");
+    if (terrainSvc) menuEnv.groundElevFt = packGroundElevFn(terrainSvc->pack());
     MenuSystem menu(menuEnv);
     menu.setFlight({&sim.navigator(), &sim.aircraft(), &sim.profile(), &sim.scenario()});
     input.setPitchExpoOverride(sim.profile().pitchExpo);  // F9
@@ -369,6 +378,12 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         messages.post("RESUMED: PRESS START");
     };
     holdResumedFlight();
+    // U6: the goal of a challenge that starts from its beginning.
+    auto postChallengeGoal = [&]() {
+        if (!hooks.session || !hooks.session->challenge().active() || sim.resumedFrom()) return;
+        messages.post(challengeGoalText(hooks.session->challenge().challenge()).c_str());
+    };
+    postChallengeGoal();
     // H5: applies edited settings to the running game (HUD color, sticks, FOV, FPS display).
     // X3: per-pass frame timing, always collected (a few counter reads per frame). The window goes
     // to the log once a second with show_fps; the session table when the pause menu opens, every
@@ -441,6 +456,7 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         pilotControls.resetFlight();                          // F9: no auto-trim hold carried over
         holdResumedFlight();                                  // U5
         messages.drop(kLandingMessageTag);                    // U1: the flight before's score
+        postChallengeGoal();                                  // U6
     };
     auto startOrReport = [&](const Scenario& sc) {
         std::string err;
@@ -696,10 +712,19 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
             }
             // Time counts only while the flight is flown, so a menu holds the debrief back.
             const double flownDtS = state == AppState::Flying && !menu.active() ? dtS : 0.0;
-            if (landing.debriefDue(sim.aircraft(), flownDtS) && settings.landingDebrief) {
-                mapShown = false;
-                menu.openDebrief({*landing.last(), hooks.session->entry().flightS, sim.profile().id,
-                                  sim.aircraft().crashReason});
+            if (landing.debriefDue(sim.aircraft(), flownDtS)) {
+                std::optional<ChallengeDebrief> challenge;  // U6
+                if (hooks.session->challenge().active())
+                    challenge = hooks.session->finishChallenge();
+                if (challenge && challenge->result.outcome == ChallengeOutcome::InProgress) {
+                    messages.postf("AIRPORT %d OF %d", challenge->result.airports,
+                                   challenge->challenge.minAirports);
+                } else if (challenge || settings.landingDebrief) {
+                    mapShown = false;
+                    menu.openDebrief({*landing.last(), hooks.session->entry().flightS,
+                                      sim.profile().id, sim.aircraft().crashReason,
+                                      std::move(challenge)});
+                }
             }
         }
         gpwsToneBuf.clear();
@@ -965,6 +990,18 @@ int App::run() {
         LOG_ERROR("%s", error.c_str());
         return 2;
     }
+    // U6: a file with a [challenge] section is flown as that challenge, wherever it is.
+    std::optional<Challenge> fileChallenge;
+    if (!scenarioPath.empty()) {
+        Challenge c;
+        std::string why;
+        if (loadChallenge(paths.resolveInputFile(scenarioPath), c, why)) {
+            scenario = c.scenario;
+            fileChallenge = std::move(c);
+        } else if (why != "no [challenge] section") {
+            LOG_WARN("challenge %s: %s", scenarioPath.c_str(), why.c_str());
+        }
+    }
 
     // Missing data never crashes (ARCHITECTURE section 8): the synthetic world is always there.
     // N2: with a nav pack at <data root>/nav (nav.ini present) use CsvNavDatabase, which merges XTST
@@ -1077,12 +1114,29 @@ int App::run() {
     else if (const char* env = std::getenv("FSIM_FLIGHT_LOG"))
         files.log = env;
     FlightSession session(sim, navDb, files);
+    // U6: the results are saved by interactive runs, and by the dev hook FSIM_CHALLENGE_RESULTS.
+    std::string resultsPath;
+    if (interactiveRun)
+        resultsPath = paths.conf("challenges.csv");
+    else if (const char* env = std::getenv("FSIM_CHALLENGE_RESULTS"))
+        resultsPath = env;
+    session.setChallenges(
+        [&](const std::string& id, Challenge& out) {
+            if (fileChallenge && fileChallenge->id == id) {
+                out = *fileChallenge;
+                return true;
+            }
+            std::string why;
+            return loadChallenge(paths.asset("assets/challenges/" + id + ".ini"), out, why);
+        },
+        resultsPath);
     if (interactiveRun) session.recover();
     const auto rememberFlight = [&]() {  // P3
         Scenario last = sim.scenario();
         last.aircraftId = sim.profile().id;
         writeLastFlight(lastFlightPath, last);
-        if (!last.quickFlight) settings.lastAircraft = last.aircraftId;  // U1: not the c172p's
+        // U1, U6: a quick flight's or a challenge's aircraft was not the player's choice.
+        if (!last.quickFlight && last.challengeId.empty()) settings.lastAircraft = last.aircraftId;
     };
     const auto flightBegins = [&]() {
         session.started();
@@ -1112,7 +1166,7 @@ int App::run() {
         settings.setFlightView(sim.scenario().quickFlight);  // U1
         flightBegins();
     }
-    const int rc = options_.headless ? runHeadless(sim, options_, terrainSvc.get(), hooks.frame)
+    const int rc = options_.headless ? runHeadless(sim, options_, terrainSvc.get(), session)
                                      : runWindowed(sim, options_, paths, terrainSvc.get(), settings,
                                                    hooks, startInMenu);
     session.quit();

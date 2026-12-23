@@ -98,4 +98,12 @@ if(FSIM_BUILD_TESTS)
            COMMAND flightsim --headless --scenario assets/scenarios/c172_runway_xtst.ini
                    --duration 20 --trace ${CMAKE_BINARY_DIR}/ctest_trace.csv
            WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+  # U6: a challenge flown to its medal by the real program.
+  add_test(NAME headless_challenge
+           COMMAND flightsim --headless
+                   --scenario ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/challenges/xtst_hands_off.ini
+                   --duration 90 --conf-dir ${CMAKE_BINARY_DIR}/ctest_conf
+           WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+  set_tests_properties(headless_challenge PROPERTIES
+                       PASS_REGULAR_EXPRESSION "challenge: xtst_hands_off SILVER")
 endif()
