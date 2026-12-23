@@ -1,9 +1,11 @@
-"""FAA NASR 28-day subscription (CSV flavour) -> ils.csv, fixes.csv, airways.csv.
+"""FAA NASR 28-day subscription (CSV flavour) -> ils.csv, fixes.csv, airways.csv, airport_ops.csv.
 
-Input files used (all inside the per-subject zips ``<DD>_<Mon>_<YYYY>_<ILS|FIX|AWY>_CSV.zip``):
+Input files used (all inside the per-subject zips
+``<DD>_<Mon>_<YYYY>_<ILS|FIX|AWY|APT|ATC|FRQ>_CSV.zip``):
     ILS_BASE.csv, ILS_GS.csv, ILS_DME.csv      -> ils.csv
     FIX_BASE.csv                               -> fixes.csv
     AWY_SEG_ALT.csv  (+ FIX_BASE.csv, navaids) -> airways.csv
+    APT_BASE.csv, APT_RWY_END.csv, ATC_BASE.csv, FRQ.csv  -> airport_ops.csv
 See README.md for the verified download URLs and column meanings.
 """
 from __future__ import annotations
@@ -16,10 +18,13 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Callable, Iterable
 
-from navgeo import distance_m, norm360
+import schema
+from navgeo import M_PER_NM, distance_m, norm360
 from ourairports import fmt, fnum, norm_rwy_ident, valid_latlon
 
-WANTED = ("ILS_BASE.csv", "ILS_GS.csv", "ILS_DME.csv", "FIX_BASE.csv", "AWY_SEG_ALT.csv")
+OPS_FILES = ("APT_BASE.csv", "APT_RWY_END.csv", "ATC_BASE.csv", "FRQ.csv")
+WANTED = ("ILS_BASE.csv", "ILS_GS.csv", "ILS_DME.csv", "FIX_BASE.csv", "AWY_SEG_ALT.csv",
+          *OPS_FILES)
 
 
 # --------------------------------------------------------------------------------------------
@@ -64,8 +69,8 @@ class NasrSource:
         return list(csv.DictReader(io.StringIO(data)))
 
     def effective_date(self) -> str:
-        """EFF_DATE of the first ILS_BASE/FIX_BASE row as YYYY-MM-DD ('' if unknown)."""
-        for n in ("ILS_BASE.csv", "FIX_BASE.csv", "AWY_SEG_ALT.csv"):
+        """EFF_DATE of the first row of the first known file as YYYY-MM-DD ('' if unknown)."""
+        for n in ("ILS_BASE.csv", "FIX_BASE.csv", "AWY_SEG_ALT.csv", *OPS_FILES):
             if self.has(n):
                 rows = self.rows(n)
                 if rows:
@@ -276,12 +281,141 @@ def build_airways(segs: Iterable[dict], fixes: list[dict], navaids: list[dict]
 
 
 # --------------------------------------------------------------------------------------------
+# airport_ops.csv
+# --------------------------------------------------------------------------------------------
+APT_MATCH_MAX_NM = 3.0  # FAA ids get reused: farther from the pack's airport is another field
+# TPA is a height above the field; outside this range it is not an aeroplane's pattern.
+PATTERN_MIN_AGL_FT, PATTERN_MAX_AGL_FT = 400.0, 2000.0
+_TOWER_SUFFIX_RE = re.compile(r" (TWR|TOWER)$")
+_PLAIN_NUMBER_RE = re.compile(r"^\d+(\.\d+)?$")
+
+
+def _text(s: str | None) -> str:
+    return " ".join((s or "").split())
+
+
+def _in_bbox(latDeg: float, lonDeg: float, bbox: tuple[float, float, float, float]) -> bool:
+    west, south, east, north = bbox
+    if west <= east:
+        inLon = west <= lonDeg <= east
+    else:  # crosses 180
+        inLon = lonDeg >= west or lonDeg <= east
+    return inLon and south <= latDeg <= north
+
+
+def _pattern_alt_msl_ft(elevFt: float | None, tpaFt: float | None, stats: Counter) -> int | None:
+    if elevFt is None or tpaFt is None:
+        return None
+    if PATTERN_MIN_AGL_FT <= tpaFt <= PATTERN_MAX_AGL_FT:
+        return round(elevFt + tpaFt)
+    if PATTERN_MIN_AGL_FT <= tpaFt - elevFt <= PATTERN_MAX_AGL_FT:
+        stats["tpa_held_as_msl"] += 1
+        return round(tpaFt)
+    stats["tpa_implausible"] += 1
+    return None
+
+
+def _pick_mhz(frqRows: list[dict], uses: tuple[str, ...]) -> float | None:
+    """VHF frequency of one of `uses`: not helicopter or departure sectors, then initial
+    contact, then the lowest."""
+    ranked = []
+    for r in frqRows:
+        use = _text(r.get("FREQ_USE"))
+        text = (r.get("FREQ") or "").strip()
+        if use not in uses or not _PLAIN_NUMBER_RE.match(text):
+            continue
+        mhz = float(text)
+        if not schema.VHF_MIN_MHZ <= mhz < schema.VHF_MAX_MHZ:
+            continue
+        sector = _text(r.get("SECTORIZATION")).upper()
+        ranked.append(("HELI" in sector or sector.startswith("DEP"), not use.endswith(" IC"), mhz))
+    return min(ranked)[2] if ranked else None
+
+
+def build_airport_ops(aptBase: Iterable[dict], rwyEnds: Iterable[dict], atcBase: Iterable[dict],
+                      frq: Iterable[dict], airports: dict[str, dict], idMap: dict[str, str],
+                      bbox: tuple[float, float, float, float] | None = None
+                      ) -> tuple[list[dict], Counter]:
+    """One row per pack airport with anything to say. `airports` maps ident -> airports.csv row;
+    `bbox` (W, S, E, N degrees) limits the output to a region."""
+    stats: Counter = Counter()
+    idents = set(airports)
+    matches: dict[str, tuple[float, dict]] = {}  # ident -> (distance m, APT_BASE row)
+    for r in aptBase:
+        stats["apt_rows"] += 1
+        icao = (r.get("ICAO_ID") or "").strip().upper()
+        ident = icao if icao in airports else map_airport(r.get("ARPT_ID") or "", idMap, idents)
+        if ident is None:
+            stats["skip_unknown_airport"] += 1
+            continue
+        lat, lon = fnum(r.get("LAT_DECIMAL")), fnum(r.get("LONG_DECIMAL"))
+        if not valid_latlon(lat, lon):
+            stats["skip_no_position"] += 1
+            continue
+        a = airports[ident]
+        distM = distance_m(lat, lon, float(a["lat_deg"]), float(a["lon_deg"]))
+        if distM > APT_MATCH_MAX_NM * M_PER_NM:
+            stats["skip_too_far"] += 1
+            continue
+        if ident in matches:
+            stats["skip_duplicate_airport"] += 1
+        if ident not in matches or distM < matches[ident][0]:
+            matches[ident] = (distM, r)
+
+    atcById = {(r.get("FACILITY_ID") or "").strip(): r for r in atcBase}
+    frqById: dict[str, list[dict]] = defaultdict(list)
+    for r in frq:
+        frqById[(r.get("SERVICED_FACILITY") or "").strip()].append(r)
+    rightById: dict[str, list[str]] = defaultdict(list)
+    for r in rwyEnds:
+        if (r.get("RIGHT_HAND_TRAFFIC_PAT_FLAG") or "").strip() != "Y":
+            continue
+        end = norm_rwy_ident(r.get("RWY_END_ID"))
+        if schema.LAND_RWY_IDENT_RE.match(end):
+            rightById[(r.get("ARPT_ID") or "").strip()].append(end)
+        else:
+            stats["skip_not_runway_end"] += 1
+
+    out = []
+    for ident in sorted(matches):
+        a, apt = airports[ident], matches[ident][1]
+        if bbox and not _in_bbox(float(a["lat_deg"]), float(a["lon_deg"]), bbox):
+            stats["skip_outside_bbox"] += 1
+            continue
+        faaId = (apt.get("ARPT_ID") or "").strip()
+        atc = atcById.get(faaId, {})
+        freqs = frqById.get(faaId, [])
+        row = dict.fromkeys(schema.AIRPORT_OPS_COLS, "")
+        row["airport_ident"] = ident
+        if (apt.get("TWR_TYPE_CODE") or "").strip().startswith("ATCT"):
+            # a non-empty tower_call means "has a tower" to the readers
+            call = _TOWER_SUFFIX_RE.sub("", _text(atc.get("TWR_CALL")))
+            row["tower_call"] = call or _text(apt.get("ARPT_NAME"))
+            row["tower_hours"] = _text(atc.get("TWR_HRS"))
+            row["tower_mhz"] = fmt(_pick_mhz(freqs, ("LCL/P", "LCL/P IC")), 3)
+            row["ground_mhz"] = fmt(_pick_mhz(freqs, ("GND/P", "GND/P IC")), 3)
+        row["approach_call"] = _text(atc.get("PRIMARY_APCH_RADIO_CALL"))
+        row["ctaf_mhz"] = fmt(_pick_mhz(freqs, ("CTAF",)), 3)
+        row["atis_mhz"] = fmt(_pick_mhz(freqs, ("ATIS", "D-ATIS")), 3)
+        row["pattern_alt_msl_ft"] = fmt(_pattern_alt_msl_ft(fnum(apt.get("ELEV")),
+                                                            fnum(apt.get("TPA")), stats))
+        row["right_traffic"] = " ".join(dict.fromkeys(rightById.get(faaId, [])))
+        if not any(row[c] for c in schema.AIRPORT_OPS_COLS[1:]):
+            stats["skip_nothing_to_say"] += 1
+            continue
+        out.append(row)
+    stats["rows_out"] = len(out)
+    return out, stats
+
+
+# --------------------------------------------------------------------------------------------
 # cycle helpers
 # --------------------------------------------------------------------------------------------
 _MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 INDEX_URL = "https://www.faa.gov/air_traffic/flight_info/aeronav/aero_data/NASR_Subscription/"
 CSV_URL = "https://nfdc.faa.gov/webContent/28DaySub/extra/{dd}_{mon}_{yyyy}_{subject}_CSV.zip"
-SUBJECTS = ("ILS", "FIX", "AWY")
+SUBJECTS = ("ILS", "FIX", "AWY")  # a usable cycle has these
+OPS_SUBJECTS = ("APT", "ATC", "FRQ")  # airport_ops.csv; an older cache may lack them
 
 
 def csv_zip_url(effective: str, subject: str) -> str:

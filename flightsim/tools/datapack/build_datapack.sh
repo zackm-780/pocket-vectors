@@ -119,8 +119,19 @@ step "terrain: validate"
 "$PY" "$TOOLS/terrain/validate_pack.py" --pack "$OUT" --source-cache "$TERRAIN_CACHE" 2>&1 | tail -n 12
 
 # --- nav ----------------------------------------------------------------------------------------
+# The pack's region box limits airport operations and OSM taxiways: airports.csv is worldwide.
+if [ -n "$BBOX" ]; then
+  REGION_BBOX="$BBOX"
+else
+  REGION_BBOX="$("$PY" "$TOOLS/terrain/build_terrain.py" --list-presets | awk -v p="$PRESET" '$1 == p {print $3}')"
+fi
+if [ -z "$REGION_BBOX" ]; then
+  echo "no box for preset $PRESET" >&2
+  exit 1
+fi
+
 step "nav: OurAirports + WMM + FAA NASR + CIFP"
-NAV_ARGS=(--out "$OUT/nav" --faa-nasr auto --cifp auto)
+NAV_ARGS=(--out "$OUT/nav" --faa-nasr auto --cifp auto "--ops-bbox=$REGION_BBOX")
 if [ -n "$CIFP_AIRPORTS" ]; then NAV_ARGS+=(--cifp-airports "$CIFP_AIRPORTS"); fi
 "$PY" "$TOOLS/nav/build_navdb.py" "${NAV_ARGS[@]}" 2>&1 | tail -n 15
 step "nav: validate"
@@ -132,16 +143,7 @@ if [ "$OSM_TAXIWAYS" -eq 1 ]; then
   step "nav: OSM taxiways (Overpass, about one query a second)"
   # Only the airports of the pack's region: airports.csv is worldwide (about 12,700 airports with
   # a hard runway), the region holds tens to a few hundred.
-  if [ -n "$BBOX" ]; then
-    OSM_BBOX="$BBOX"
-  else
-    OSM_BBOX="$("$PY" "$TOOLS/terrain/build_terrain.py" --list-presets | awk -v p="$PRESET" '$1 == p {print $3}')"
-  fi
-  if [ -z "$OSM_BBOX" ]; then
-    echo "no box for preset $PRESET" >&2
-    exit 1
-  fi
-  "$PY" "$TOOLS/nav/osm_taxiways.py" --nav-dir "$OUT/nav" "--bbox=$OSM_BBOX" 2>&1 | tail -n 15
+  "$PY" "$TOOLS/nav/osm_taxiways.py" --nav-dir "$OUT/nav" "--bbox=$REGION_BBOX" 2>&1 | tail -n 15
   if [ "$(wc -l < "$OUT/nav/taxiways.csv")" -gt 1 ]; then
     # The same line as osm_taxiways.py ATTRIBUTION_LINE (the About page prints ATTRIBUTION.txt).
     OSM_ATTR="
@@ -176,7 +178,8 @@ Land cover (terrain/c): ESA WorldCover 10 m 2021 v200.
 Airports, runways, navaids (nav/): OurAirports, https://ourairports.com/data/ (David Megginson).
   Public domain (no attribution required; credited here as a courtesy). No accuracy guarantee.
 
-ILS, fixes, airways (nav/): FAA National Airspace System Resources (NASR) 28-day subscription.
+ILS, fixes, airways, airport operations (nav/): FAA National Airspace System Resources (NASR)
+  28-day subscription.
   US Government work, public domain.
 
 Instrument procedures (nav/procedures/): FAA Coded Instrument Flight Procedures (CIFP, ARINC 424).

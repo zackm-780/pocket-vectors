@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 
 #include "core/Log.h"
 #include "core/Units.h"
@@ -96,13 +95,16 @@ bool wouldBeSeen(const TrafficPose& pose, float wingspanM, const PlayerView& pla
 }
 
 void TrafficSystem::configure(const TrafficOptions& options, const NavDatabase& nav,
-                              const TerrainQuery& terrain, const std::vector<TrafficType>& types) {
+                              const TerrainQuery& terrain, const std::vector<TrafficType>& types,
+                              const Callsigns& callsigns) {
     clearPool(simTimeS_);  // their type indices would not fit the new list
     density_ = options.density;
     wind_ = options.wind;
     nav_ = &nav;
     terrain_ = &terrain;
     types_ = types;
+    callsigns_ = callsigns;
+    callsigns_.bind(types_);
     placed_.clear();
     for (size_t i = 0; i < options.placed.size() && placed_.size() < kMaxTraffic; ++i) {
         const TrafficPlacement& p = options.placed[i];
@@ -305,9 +307,8 @@ int TrafficSystem::activate(TrafficState state, int typeIndex, const TrafficPose
     slots_[static_cast<size_t>(i)] = {};
     a.id = ++lastId_;
     a.typeIndex = typeIndex;
-    // A placeholder until the call signs of A4.
-    std::snprintf(a.callSign, sizeof a.callSign, "N%03u",
-                  static_cast<unsigned>(rng_.index(1000)) % 1000u);
+    // One draw, whatever the file holds: the call signs never change the traffic picture.
+    callsigns_.make(typeIndex, rng_.next(), pool_, a.callSign);
     a.state = state;
     a.placed = placed;
     a.prev = a.cur = pose;

@@ -59,6 +59,17 @@ struct Apron {
     std::vector<LatLon> points;  // outer ring, >= 3, open (the first point is not repeated)
 };
 
+// Additive (A4): how an airport is run (DATA.md 5.11, FAA data, US only). Empty or 0 = not known;
+// the defaults and the questions to ask are in traffic/AirportOps.h.
+struct AirportOps {
+    std::string towerCall;     // "NORTH BEND"; empty = no tower
+    std::string towerHours;    // local clock time as published: "24", "0700-2100"
+    std::string approachCall;  // "PORTLAND"; "SEATTLE ARTCC" is a center
+    float towerMhz = 0, groundMhz = 0, ctafMhz = 0, atisMhz = 0;
+    float patternAltMslFt = 0;              // for light aircraft
+    std::vector<std::string> rightTraffic;  // landing directions with right traffic: "28R"
+};
+
 struct Airport {
     std::string ident, name, iso;
     double latDeg = 0, lonDeg = 0;
@@ -67,6 +78,7 @@ struct Airport {
     std::vector<Runway> runways;    // both directions of every runway
     std::vector<Taxiway> taxiways;  // additive (W8a); empty without OSM data
     std::vector<Apron> aprons;      // additive (W8a)
+    AirportOps ops;                 // additive (A4)
 };
 
 enum class NavaidType { Vor, VorDme, Vortac, Tacan, Ndb, NdbDme, Dme };

@@ -50,6 +50,12 @@ def main():
     h, ils = rows(os.path.join(a.src, "ils.csv"))
     write(os.path.join(a.out, "ils.csv"), h, [r for r in ils if r["airport_ident"] in AIRPORTS])
 
+    opsPath = os.path.join(a.src, "airport_ops.csv")  # optional: needs FAA APT/ATC/FRQ
+    if os.path.exists(opsPath):
+        h, ops = rows(opsPath)
+        write(os.path.join(a.out, "airport_ops.csv"), h,
+              [r for r in ops if r["airport_ident"] in AIRPORTS])
+
     h, nav = rows(os.path.join(a.src, "navaids.csv"))
     keep = [r for r in nav if r["ident"] in NAVAIDS]
     seen = {}

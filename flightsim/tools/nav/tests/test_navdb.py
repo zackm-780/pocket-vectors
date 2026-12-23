@@ -1,6 +1,8 @@
 """Offline unit tests for the nav pipeline. Run from tools/nav:  python3 -m unittest -v"""
 from __future__ import annotations
 
+import argparse
+import contextlib
 import csv
 import io
 import math
@@ -262,8 +264,199 @@ class NasrTests(unittest.TestCase):
         self.assertIsNone(nasr.pick_current_cycle(dates, "2026-09-01"))
 
 
+def ops_rows(apt, ends=(), atc=(), frq=(), bbox=None):
+    """build_airport_ops on the fixture pack airports and the given FAA rows."""
+    raw = rows(FIX / "airports.csv")
+    ap = {a["ident"]: a for a in oa.build_airports(raw)}
+    out, st = nasr.build_airport_ops(apt, ends, atc, frq, ap,
+                                     nasr.build_airport_id_map(raw, set(ap)), bbox)
+    return {r["airport_ident"]: r for r in out}, st
+
+
+def apt_row(faaId, lat, lon, elev="100", tpa="", twr="NON-ATCT", icao="", name="N"):
+    return {"ARPT_ID": faaId, "ICAO_ID": icao, "ARPT_NAME": name, "LAT_DECIMAL": str(lat),
+            "LONG_DECIMAL": str(lon), "ELEV": elev, "TPA": tpa, "TWR_TYPE_CODE": twr}
+
+
+def frq_row(faaId, mhz, use, sector=""):
+    return {"SERVICED_FACILITY": faaId, "FREQ": mhz, "FREQ_USE": use, "SECTORIZATION": sector}
+
+
+class AirportOpsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.files = [rows(FIX / "nasr" / n) for n in nasr.OPS_FILES]
+        cls.ops, cls.stats = ops_rows(*cls.files)
+
+    def assertRow(self, ident, *values):
+        self.assertEqual([self.ops[ident][c] for c in schema.AIRPORT_OPS_COLS], [ident, *values])
+
+    def test_rows_in_ident_order(self):
+        self.assertEqual(list(self.ops), ["KGRS", "KSML", "KTST"])
+        self.assertEqual(self.stats["rows_out"], 3)
+
+    def test_towered_field_joined_by_icao_id(self):
+        # lowest VHF LCL/P that is not for helicopters; blank flag = left traffic
+        self.assertRow("KTST", "TEST CITY", "24", "NORCAL", "118.9", "121.7", "", "128.35", "900",
+                       "28 01L")
+        self.assertEqual(self.stats["skip_not_runway_end"], 2)  # H1 and the water end 01W
+
+    def test_part_time_tower_and_blank_tpa(self):
+        self.assertRow("KSML", "SMALL FIELD", "0700-2100", "DENVER ARTCC", "119", "121.8", "119",
+                       "", "", "")
+
+    def test_untowered_field_joined_by_id_map(self):
+        self.assertRow("KGRS", "", "", "DENVER ARTCC", "", "", "122.9", "", "3000", "27")
+
+    def test_unknown_airport_and_reused_id(self):
+        self.assertEqual(self.stats["skip_unknown_airport"], 1)  # KZZZ
+        self.assertEqual(self.stats["skip_too_far"], 1)          # SWP, 60 NM from KSWP
+        self.assertNotIn("KSWP", self.ops)
+
+    def test_bbox(self):
+        ops, st = ops_rows(*self.files, bbox=(-123.0, 36.0, -121.0, 38.0))
+        self.assertEqual(list(ops), ["KTST"])
+        self.assertEqual(st["skip_outside_bbox"], 2)
+        ops, _ = ops_rows(*self.files, bbox=(170.0, 36.0, -121.0, 38.0))  # across 180
+        self.assertEqual(list(ops), ["KTST"])
+
+    def test_nearest_of_two_faa_rows_wins(self):
+        far = apt_row("TST", 37.02, -122.0, tpa="900")
+        near = apt_row("TSX", 37.001, -122.0, tpa="1000", icao="KTST")
+        for apt in ([far, near], [near, far]):
+            ops, st = ops_rows(apt)
+            self.assertEqual(ops["KTST"]["pattern_alt_msl_ft"], "1100")
+            self.assertEqual(st["skip_duplicate_airport"], 1)
+
+    def test_nothing_to_say_is_left_out(self):
+        ops, st = ops_rows([apt_row("SWP", 45.0, -120.0)])
+        self.assertEqual(ops, {})
+        self.assertEqual(st["skip_nothing_to_say"], 1)
+
+    def test_pattern_altitude(self):
+        def alt(elev, tpa):
+            ops, st = ops_rows([apt_row("GRS", 40.0, -100.0, elev, tpa)])
+            return (ops["KGRS"]["pattern_alt_msl_ft"] if ops else ""), st
+
+        self.assertEqual(alt("373.7", "800")[0], "1174")  # height above the field
+        a, st = alt("3276", "4500")                        # MSL held by mistake
+        self.assertEqual((a, st["tpa_held_as_msl"]), ("4500", 1))
+        for tpa in ("100", "2600", "9000"):                # neither reading is a pattern
+            a, st = alt("500", tpa)
+            self.assertEqual((a, st["tpa_implausible"]), ("", 1), tpa)
+        self.assertEqual(alt("500", "")[0], "")
+
+    def test_frequency_choice(self):
+        apt = [apt_row("GRS", 40.0, -100.0, twr="ATCT", name="GRASS  STRIP")]
+        frq = [frq_row("GRS", m, u, s) for m, u, s in (
+            ("118.1", "LCL/P", "DEP RWY 09"), ("119.1", "LCL/P", ""),
+            ("120.5", "LCL/P IC", ""), ("137.0", "GND/P", ""), ("117.95", "GND/P", ""),
+            ("133.1", "ATIS", ""), ("127.2", "ATIS", ""), ("123.0", "UNICOM", ""))]
+        r = ops_rows(apt, frq=frq)[0]["KGRS"]
+        self.assertEqual((r["tower_mhz"], r["ground_mhz"], r["atis_mhz"], r["ctaf_mhz"]),
+                         ("120.5", "", "127.2", ""))
+        # no ATC_BASE row: the FAA name keeps "non-empty tower_call = has a tower" true
+        self.assertEqual(r["tower_call"], "GRASS STRIP")
+
+    def test_tower_call_suffix_and_untowered_columns(self):
+        atc = [{"FACILITY_ID": "GRS", "TWR_CALL": "AURORA TWR", "TWR_HRS": "0700-2000",
+                "PRIMARY_APCH_RADIO_CALL": "CASCADE"}]
+        frq = [frq_row("GRS", "120.35", "LCL/P"), frq_row("GRS", "119.15", "GND/P")]
+        r = ops_rows([apt_row("GRS", 40.0, -100.0, twr="ATCT")], atc=atc, frq=frq)[0]["KGRS"]
+        self.assertEqual((r["tower_call"], r["tower_hours"]), ("AURORA", "0700-2000"))
+        r = ops_rows([apt_row("GRS", 40.0, -100.0)], atc=atc, frq=frq)[0]["KGRS"]
+        self.assertEqual([r[c] for c in ("tower_call", "tower_hours", "tower_mhz", "ground_mhz")],
+                         [""] * 4)
+        self.assertEqual(r["approach_call"], "CASCADE")
+
+    def test_parse_bbox(self):
+        self.assertEqual(build_navdb.parse_bbox("-124.8,37.0,-120.8,48.2"),
+                         (-124.8, 37.0, -120.8, 48.2))
+        for bad in ("", "1,2,3", "a,b,c,d", "-200,0,0,1", "0,10,1,5", "0,nan,1,1"):
+            with self.assertRaises(argparse.ArgumentTypeError, msg=bad):
+                build_navdb.parse_bbox(bad)
+
+    def test_validator_rejects_bad_rows(self):
+        def line(*v):
+            return ",".join(v) + "\n"
+
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            (td / "airports.csv").write_text(
+                line(*schema.AIRPORTS_COLS) +
+                line("KAAA", "small", "a", "40", "-100", "500", "US", "US-NE", "m", "", "") +
+                line("KBBB", "small", "b", "41", "-100", "500", "US", "US-NE", "m", "", ""))
+            (td / "airport_ops.csv").write_text(
+                line(*schema.AIRPORT_OPS_COLS) +
+                line("KAAA", "", "24", "", "", "", "117.0", "", "5000", "9 H1") +
+                line("KAAA", "A", "", "", "137.5", "x", "", "", "600", "") +
+                line("KNOPE", "", "", "X", "", "", "", "", "", "") +
+                line("KBBB", "B", "24", "", "118", "", "", "", "high", "09"))
+            rep = validate_navdb.validate(td)
+            mine = "\n".join(e for e in rep.errors if e.startswith("airport_ops.csv"))
+            for text in ("row 2: ctaf_mhz=117.0",
+                         "row 2: KAAA has tower columns without a tower_call",
+                         "row 2: KAAA bad right_traffic runway '9'",
+                         "row 2: KAAA bad right_traffic runway 'H1'",
+                         "row 3: duplicate airport_ident KAAA", "row 3: tower_mhz=137.5",
+                         "row 3: ground_mhz='x'", "row 4: unknown airport KNOPE",
+                         "row 5: pattern_alt_msl_ft='high' is not a number"):
+                self.assertIn(text, mine)
+            self.assertNotIn("pattern_alt_msl_ft=5000", mine)
+            self.assertIn("airport_ops.csv: 2 pattern altitudes outside 300..2500 ft above the "
+                          "airport elevation (KAAA, KAAA)", rep.warnings)
+            self.assertIn("airport_ops.csv: 1 right-traffic runways not in runways.csv",
+                          rep.warnings)
+
+
 class EndToEndTests(unittest.TestCase):
     """Runs build() entirely offline from a cache populated with the fixtures."""
+
+    @staticmethod
+    def build(td: Path, nasrArg: str, cacheZips: dict | None = None):
+        """build() into td/nav from a fixture cache; returns (result, stderr)."""
+        cache = td / "cache"
+        cache.mkdir(exist_ok=True)
+        for n in ("airports.csv", "runways.csv", "navaids.csv"):
+            (cache / n).write_bytes((FIX / n).read_bytes())
+        for name, members in (cacheZips or {}).items():
+            with zipfile.ZipFile(cache / name, "w") as z:
+                for m in members:
+                    z.write(FIX / "nasr" / m, m)
+        old = build_navdb.CACHE
+        build_navdb.CACHE = cache
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                res = build_navdb.build(td / "nav", nasrArg, True, "2026-10-19T00:00:00Z",
+                                        quiet=True)
+        finally:
+            build_navdb.CACHE = old
+        return res, err.getvalue()
+
+    def test_offline_auto_with_and_without_ops_zips(self):
+        required = {"01_Oct_2026_ILS_CSV.zip": ("ILS_BASE.csv", "ILS_GS.csv", "ILS_DME.csv"),
+                    "01_Oct_2026_FIX_CSV.zip": ("FIX_BASE.csv",),
+                    "01_Oct_2026_AWY_CSV.zip": ("AWY_SEG_ALT.csv",)}
+        ops = {"01_Oct_2026_APT_CSV.zip": ("APT_BASE.csv", "APT_RWY_END.csv"),
+               "01_Oct_2026_ATC_CSV.zip": ("ATC_BASE.csv",),
+               "01_Oct_2026_FRQ_CSV.zip": ("FRQ.csv",)}
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            res, err = self.build(td, "auto", required | ops)
+            self.assertEqual((res["airportOps"], err), (3, ""))
+            self.assertIn("faa_nasr = 2026-10-01\nairport_ops = 2026-10-01\n",
+                          (td / "nav/nav.ini").read_text())
+            for name in ops:
+                (td / "cache" / name).unlink()
+            res, err = self.build(td, "auto")  # an older cache: warns, removes the stale file
+            self.assertEqual((res["airportOps"], res["ils"]), (0, 1))
+            self.assertIn("airport_ops.csv not written", err)
+            self.assertFalse((td / "nav/airport_ops.csv").exists())
+            self.assertNotIn("airport_ops", (td / "nav/nav.ini").read_text())
+            (td / "nav/airport_ops.csv").write_text("stale\n")
+            self.build(td, None)  # without --faa-nasr
+            self.assertFalse((td / "nav/airport_ops.csv").exists())
 
     def test_build_offline_validates(self):
         with tempfile.TemporaryDirectory() as td:
@@ -284,6 +477,10 @@ class EndToEndTests(unittest.TestCase):
             finally:
                 build_navdb.CACHE = old
             self.assertEqual(res["airports"], 4)
+            self.assertEqual(res["airportOps"], 3)
+            self.assertIn("airport_ops = 2026-10-01", (out / "nav.ini").read_text())
+            self.assertEqual([r["airport_ident"] for r in rows(out / "airport_ops.csv")],
+                             ["KGRS", "KSML", "KTST"])
             ini = (out / "nav.ini").read_text()
             self.assertIn("format = flightsim-nav", ini)
             self.assertIn("faa_nasr = 2026-10-01", ini)
