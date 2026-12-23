@@ -68,6 +68,11 @@ TEST_CASE("ui: help controls list every pad binding of the default config") {
     CHECK(hasLine(*base, "R2", "Brakes"));
     CHECK(hasLine(*base, "L3", "OverlayPreset"));
 
+    const HelpLayerPage* l2 = findPage(pages, "l2");
+    REQUIRE(l2 != nullptr);
+    CHECK(hasLine(*l2, "X", "TimeScaleCycle"));  // U4
+    CHECK(hasLine(*l2, "L3", "ViewToggle"));
+
     const HelpLayerPage* map = findPage(pages, "map");
     REQUIRE(map != nullptr);
     CHECK(hasLine(*map, "SELECT", "MapToggle"));
