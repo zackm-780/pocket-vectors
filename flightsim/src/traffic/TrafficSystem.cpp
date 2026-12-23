@@ -114,7 +114,7 @@ bool clearOfPlayer(const TrafficPose& pose, const PlayerView& player, double hor
         fromS = std::max(fromS, std::min(t1, t2));
         toS = std::min(toS, std::max(t1, t2));
     }
-    const bool conflict = fromS < toS && toS > 0 && (fromS < horizonS || fromS < 0);
+    const bool conflict = fromS < toS && toS > 0 && fromS < horizonS;
     return !conflict;
 }
 

@@ -20,7 +20,7 @@ constexpr double kLightMovedNm = 15.0, kJetMovedNm = 60.0;  // then the list is 
 // Routes.
 constexpr double kRouteNm = 10.0;       // passes this near the player
 constexpr double kRoughRouteNm = 12.0;  // ... as judged in the flat frame first
-constexpr double kMaxAbeamNm = 11.0;    //
+constexpr double kMaxAbeamNm = 11.0;    // a route as laid may miss by this: slack over kRouteNm
 constexpr double kFarEndNm = 15.0;      // the farther airport is at least this far off the abeam
 constexpr double kMinLightRouteNm = 25.0, kMinJetRouteNm = 150.0;
 constexpr int kRouteTries = 6;

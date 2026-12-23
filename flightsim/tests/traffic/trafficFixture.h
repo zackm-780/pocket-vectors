@@ -242,7 +242,7 @@ public:
     long ticks = 0, ticksWithin12 = 0, ticksAny = 0;
     std::set<std::uint32_t> passedWithin5;
 
-    void afterReset(const PlayerView& player, double simTimeS) {
+    void afterReset(const PlayerView& player) {
         removals_.clear();
         for (int i = 0; i < kMaxTraffic; ++i) {
             const TrafficAircraft& a = system_.aircraft()[static_cast<size_t>(i)];
@@ -255,7 +255,7 @@ public:
                 if (!a.placed) checkNew(a, player);
             }
         }
-        remember(simTimeS);
+        remember();
     }
 
     void afterTick(const PlayerView& player, double simTimeS) {
@@ -294,7 +294,7 @@ public:
         check(enroute <= system_.enrouteLimit(), "too much enroute traffic", {});
         ticksWithin12 += near ? 1 : 0;
         ticksAny += system_.count() > 0 ? 1 : 0;
-        remember(simTimeS);
+        remember();
     }
 
 private:
@@ -376,7 +376,7 @@ private:
         check(!onPlayersFinal(db_, player, a.cur.latDeg, a.cur.lonDeg, altFt),
               "on the player's final", a);
     }
-    void remember(double) {
+    void remember() {
         for (int i = 0; i < kMaxTraffic; ++i) {
             before_[static_cast<size_t>(i)] = system_.aircraft()[static_cast<size_t>(i)];
             lastId_ = std::max(lastId_, before_[static_cast<size_t>(i)].id);
@@ -414,7 +414,7 @@ struct Flight {
     void reset(std::uint32_t seed) {
         system.reset(player.view, seed, simTimeS);
         rules.sawPlayer(player.view);
-        rules.afterReset(player.view, simTimeS);
+        rules.afterReset(player.view);
     }
     void run(double durationS) {
         const long last = tick + std::lround(durationS / kTrafficTickS);

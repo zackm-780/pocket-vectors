@@ -315,7 +315,7 @@ TEST_CASE("traffic: filling after a jump") {
     for (std::uint32_t seed = 0; seed < 200; ++seed) {
         CAPTURE(seed);
         w.system->reset(player.view, seed);
-        rules.afterReset(player.view, 0);
+        rules.afterReset(player.view);
         CHECK(w.system->count() == kMaxEnroute);
         CHECK(w.system->counters().created == kMaxEnroute);
         CHECK(w.system->counters().removed == 0);
@@ -338,7 +338,7 @@ TEST_CASE("traffic: nobody on the player's runway or final after a jump") {
         Rules rules(*w.system, w.db, w.terrain);
         for (std::uint32_t seed = 0; seed < 200; ++seed) {
             w.system->reset(player.view, seed);
-            rules.afterReset(player.view, 0);
+            rules.afterReset(player.view);
         }
         CHECK_MESSAGE(rules.broken == 0, rules.first);
         CHECK(rules.created > 400);
