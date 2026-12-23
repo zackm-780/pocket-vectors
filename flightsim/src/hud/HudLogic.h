@@ -27,7 +27,8 @@ Declutter nextDeclutter(Declutter d);  // FULL -> STD -> MIN -> FULL
 const char* declutterName(Declutter d);
 Color hudBaseColor(HudPalette c);
 
-// Bits for HudOptions::extraWarnings: warnings produced outside H2 (X2 ground proximity, H3 AP).
+// Bits for HudOptions::extraWarnings: warnings produced outside H2 (X2 ground proximity, H3 AP,
+// A3 traffic).
 enum class WarningId : int {
     Crash,
     PullUp,
@@ -39,6 +40,7 @@ enum class WarningId : int {
     ApOff,
     ParkBrk,
     Paused,
+    Traffic,  // A3: amber, the text is HudOptions::trafficText
     Count
 };
 constexpr std::uint32_t warningBit(WarningId id) {
@@ -51,7 +53,8 @@ struct HudOptions {
     bool paused = false;
     bool baroInHg = false;  // altimeter setting shown in inHg instead of hPa (P3 pressure units)
     float magVarDeg = 0;    // + = east; heading and wind are shown magnetic (true - magVar)
-    // OR of warningBit() values raised by other modules: PullUp, Terrain, SinkRate (X2), ApOff (H3).
+    // OR of warningBit() values raised by other modules: PullUp, Terrain, SinkRate (X2),
+    // ApOff (H3), Traffic (A3).
     std::uint32_t extraWarnings = 0;
     // V1: external chase view. The conformal symbology (ladder, horizon, FPV, bank scale) belongs
     // to the cockpit eye point and stays hidden; X3c adds a compact readout of the numbers
@@ -64,6 +67,8 @@ struct HudOptions {
     // declutter level and in the chase view.
     int timeScale = 1;
     double flownBeforeS = 0;  // U5: flight time before the resume; the simulation starts at 0 again
+    // A3: the Traffic warning's text, set each frame ("TRAFFIC 2 O'CLOCK LOW 0.8 NM"). Not owned.
+    const char* trafficText = "";
 };
 
 // What each declutter level shows (HUD.md section 1). Attitude, speed, altitude, FPV, warnings and
@@ -269,7 +274,9 @@ std::uint32_t activeWarnings(const AircraftState& s, const ControlInputs& c,
 // Highest priority first. Returns the count written (<= max).
 int sortedWarnings(std::uint32_t mask, WarningId* out, int max);
 Severity warningSeverity(WarningId id);
-void formatWarning(char* out, int n, WarningId id, const AircraftState& s);
+// trafficText is the Traffic warning's line; empty gives "TRAFFIC".
+void formatWarning(char* out, int n, WarningId id, const AircraftState& s,
+                   const char* trafficText = "");
 // New warnings flash at 2 Hz for 3 s, then are steady. ageS = seconds since it became active.
 constexpr float kWarningFlashDurationS = 3.0f;
 constexpr float kWarningFlashHz = 2.0f;

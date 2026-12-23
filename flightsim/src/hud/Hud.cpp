@@ -622,7 +622,7 @@ void drawWarnings(const Ctx& k, const WarningTracker& tracker, std::uint32_t mas
             continue;
         }
         char text[40];
-        formatWarning(text, sizeof text, list[i], k.s);
+        formatWarning(text, sizeof text, list[i], k.s, k.opt.trafficText);
         const Color col = severityColor(warningSeverity(list[i]));
         if (shown == 0)
             k.r.text(k.r.centerX(), kWarningBaselinePx, text, TextSize::L, col, HAlign::Center,
