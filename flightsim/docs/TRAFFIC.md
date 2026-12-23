@@ -1,0 +1,304 @@
+# Traffic, collisions and radio: the shared rules
+
+Owner, 2026-12-23: make the world feel alive "with realistic traffic activity with radio calls and
+call signs"; "if planes collide then it causes a crash"; "too many planes may overload processing so
+we have to think about how to despawn them out of your range based on relational positioning"; and
+ATC only if it "lines up with the reality of what the plane is doing".
+
+This is the spec the A cards ([wp/A1.md](wp/A1.md) to [wp/A9.md](wp/A9.md)) point at. A card names
+the sections it needs. Numbers marked *(start)* are first values to tune on the device; change them
+here when they change in the code. PLAN decision D24 puts this in scope.
+
+## 1. What the player gets
+
+Other aircraft fly, land, take off, taxi and park around the player. They have call signs, they talk
+on the radio, and they stay out of the player's way. Hitting one is a crash. It all works offline
+and without any new button, because the player already has enough to do with two thumbs.
+
+It is not a full ATC. No call in cards A1 to A8 tells the player to do anything. A tower that
+answers the player is card A9, and section 12 holds the rules it has to meet first.
+
+## 2. Rules that hold everywhere
+
+1. **The player always has priority.** Traffic holds short, extends, slows down or goes around for
+   the player. The player never has to give way, so every collision can be avoided.
+2. **Observed, not assumed.** Everything about the player comes from the aircraft state, as a radar
+   and a controller's eyes would see it: position, height, track, speed, on the ground or not. Never
+   from the flight plan alone.
+3. **Nothing appears or vanishes in view**, on the player's runway, or on its final approach.
+4. **Never talk about an aircraft that isn't there.** A call is built from the live state, is
+   checked again at the moment it is spoken, and is dropped if it is no longer true.
+5. **Say each thing once.** Calls come from a change of state, never from a timer.
+6. **A fixed pool.** Storage is sized at start. No allocation per frame or step.
+7. **Deterministic.** The same seed, scenario and inputs give the same traffic. Tests rely on it.
+8. **Off means off.** With TRAFFIC OFF, or in a headless run without a `[traffic]` section, nothing
+   runs and every existing test and trace stays the same.
+
+## 3. Where it lives
+
+New module `src/traffic/`: logic only, no GL, no SDL, no JSBSim. Drawing is in `src/world/`.
+
+| Part | Card | What it does |
+|---|---|---|
+| `TrafficTypes.h` | A1 | `TrafficAircraft`, `TrafficPose`, `PlayerView`, `TrafficOptions`, the constants below |
+| `TrafficPath.*` | A1 | A path of legs with fly-by arcs; position, track, height, bank and pitch at a distance along it |
+| `TrafficSystem.*` | A1 | The pool, the bubble (section 5), the 10 Hz tick, the events |
+| `TrafficRenderer.*` in `src/world/` | A2 | Models, dots and lights (section 4) |
+| `Collision.*`, `Conflict.*` | A3 | The hit test, the alert, traffic avoiding the player (sections 8, 9) |
+| `Callsigns.*`, `AirportOps.*` | A4 | Call signs (section 11), tower, hours, frequencies, pattern |
+| `RunwayBook.*`, `AirportFlow.*` | A5 | Who uses which runway when (sections 6, 7) |
+| `TaxiGraph.*`, `GroundFlow.*` | A6 | Taxi routes, parking, parked aircraft |
+| `RadioCalls.*`, `RadioQueue.*` | A7, A8 | What is said and when (section 10), the voice clips |
+
+`Simulation` owns one `TrafficSystem` and calls it in `stepOnce()` after the flight model, every
+12th step (10 Hz of **sim** time). So traffic stops when the game is paused, stops when the player
+has crashed (sim time stops there), and keeps up with time acceleration (U4) without special cases.
+The renderer interpolates between the last two poses, so 10 Hz looks smooth.
+
+`PlayerView` is the only thing traffic knows about the player: latitude, longitude, height MSL and
+AGL, ground speed, vertical speed, true track and heading, pitch, roll, on the ground or not,
+wingspan and length, and which airports are the nearest and the plan's destination (to decide where
+to put traffic, never to guess what the player will do).
+
+Traffic aircraft are **kinematic**: they follow a path with sensible speeds, climb rates and bank
+angles. They do not run JSBSim. One JSBSim aircraft costs 84–94 µs per step on the device, 120 times
+a second, about 1 % of a core each, before its autopilot; its memory was not measured. A path costs
+almost nothing, never stalls or drifts off its approach, and gives the same result every time.
+
+## 4. Cost: drawing is what counts
+
+On the RG40XXH (DEVICE.md §3) MED runs at 59 fps in the cockpit with about 10 ms of CPU free, but at
+30–40 fps under an overcast layer and in the chase orbit, where the GPU is the limit. Budget for all
+traffic: **CPU 0.5 ms** a frame, **at most 8 draw calls**, **at most 6,000 triangles**
+for moving aircraft plus 8,000 for parked ones *(start)*.
+
+- Moving the pool is cheap: 12 aircraft × 10 Hz is 120 small path updates a second.
+- There is **one** level of simulation and **two** levels of drawing:
+  - a **model** (`buildExternalModel`, under 1,500 triangles) when its wingspan covers at least 4
+    px. At 480 lines and the default 55° view that is about 0.7 NM for a C172 and 1.8 NM for a 737;
+  - otherwise a **dot** of 2–3 px, darker than the sky by day, with its lights at night. All dots
+    and lights of all aircraft go out in one batched draw.
+- At most **4 models** at once *(start)*: the nearest ones. The rest stay dots.
+- One mesh per aircraft kind, shared by every aircraft of that kind, scaled to its span; gear up and
+  gear down are two meshes. Nothing is rebuilt in flight.
+- Parked aircraft (A6) are one merged mesh per airport, one draw call: up to 24 aircraft, or as many
+  as fit in 8,000 triangles.
+- Beyond the weather's visibility, inside a cloud, or behind the camera: not drawn.
+- When the frame time stays above 28 ms for 3 s, the model limit drops by one (down to 1); it comes
+  back up after 10 s under 20 ms. The number of aircraft flying does not change, because that would
+  change what the radio and the runway are doing.
+
+## 5. The bubble: who exists, and when they leave
+
+**Pool:** `kMaxTraffic = 12` moving aircraft. TRAFFIC LIGHT uses 6, NORMAL uses 12.
+
+**Rings, horizontal distance from the player:**
+
+| Distance | What happens |
+|---|---|
+| inside 5 NM | Pinned: never removed, never created (except parked, or out of view behind a runway hold) |
+| 8–12 NM | New flying aircraft appear here, at a place on their path, outside the view or smaller than 1 px |
+| beyond 15 NM | Removed, unless pinned. The gap between 12 and 15 stops aircraft flickering in and out |
+
+At cruise the player covers 15 NM in 2 minutes, so an aircraft going the other way is gone quickly:
+cruise gets one or two crossing or opposite aircraft at a time, at the right altitude for their
+direction, and at least 1,000 ft above or below the player.
+
+**Airports:** arrivals, departures and pattern traffic run only at an *active* airport. Active means
+the player is within 15 NM and below 10,000 ft above the field. At most two are active: the nearest
+one and, within 25 NM, the plan's destination. An airport that stops being active accepts no new
+aircraft; those it has finish or leave the bubble.
+
+**Pinned** aircraft can't be removed. An aircraft is pinned while any of these is true:
+
+- it is within 5 NM of the player, or drawn as a model;
+- the player heard a call about it in the last 60 s;
+- it is in the same runway sequence as the player (section 7);
+- the player was told about it (A9: "number two, follow the Cessna").
+
+**If the pool is full** and something more important is needed (an arrival at the active airport,
+say), the removed one is the first that is not pinned, in this order: enroute farthest away; at an
+airport that is no longer active; departures already leaving; the farthest pattern aircraft. If
+every aircraft is pinned, the new one waits.
+
+**How removal affects the player's sequence.** The runway book (section 7) is always updated before
+an aircraft goes. A removal may only help the player: they move up, or nothing changes. It never
+moves the player back or takes back something already said.
+
+**Jumps.** NEW FLIGHT, RESTART and RESUME clear the pool and fill it again before the first frame,
+anywhere in the bubble, but at least 2 NM and 1,000 ft from the player, off the player's runway, and
+off the last 8 NM of its approach. At 4x time or faster, no new aircraft appear at airports; those
+already flying carry on.
+
+## 6. How traffic moves
+
+- **Path:** legs between points with a height and a speed at each point. Corners use the fly-by arcs
+  of `src/nav/FlyBy.h`. Speed changes at up to 1.5 kt/s in the air; a height change uses the type's
+  climb or descent rate. Bank = atan(v² / (g·R)), at most 25°. Pitch = path angle plus the type's
+  attitude for its speed. On the ground: 15 kt on taxiways, 8 kt in turns, 2 m/s² of braking on the
+  runway.
+- **Wind:** paths are over the ground. Airspeed gives the ground speed with the wind on that leg,
+  and the nose points into the wind by the drift angle.
+- **Types** come from the game's own aircraft profiles (`assets/aircraft/*.ini`): span, Vr, Vref,
+  cruise speed. `assets/traffic/types.ini` adds how often each one appears, its climb and descent
+  rate, and which runways it accepts (length, hard surface). A 787 never shows up at a 3,000 ft
+  strip.
+- **Terrain:** enroute height is at least 2,000 ft above the highest terrain within 5 NM ahead
+  (`TerrainQuery::elevationM`, which never blocks). A pattern or approach that would pass less than
+  500 ft above terrain, outside the last 2 NM to the runway, is not used.
+- **Cruise altitudes:** VFR and IFR by direction of flight (magnetic track 0–179 odd thousands,
+  180–359 even; VFR plus 500 ft).
+
+## 7. The runway book: traffic that fits the player
+
+One `RunwayBook` per active airport. It lists, for each runway, who is on it, who is on final with
+the time they cross the threshold, and who is holding short. Crossing runways count as one. Parallel
+runways are independent when their centerlines are 2,500 ft or more apart.
+
+**Runway in use**, checked when an airport becomes active, then every 2 minutes, and changed only
+when no one is within 5 NM on final:
+
+1. the runway the player is on, is approaching, or took off from in the last 3 minutes;
+2. otherwise the most headwind, when the wind is 5 kt or more;
+3. otherwise the longest hard runway.
+
+**The player in the book.** Read from `PlayerView` with 3 s of persistence, so that a wobble does
+not change it:
+
+| State | Seen as |
+|---|---|
+| On the runway | On the ground, within the runway's edges plus 10 m |
+| Holding or taxiing | On the ground, anywhere else |
+| Departing | Left that runway less than 60 s ago, or accelerating on it above 40 kt |
+| Arriving | Within 10 NM of the threshold, inside 15° of the extended centerline, track within 30° of the runway, below 3,500 ft above it and not climbing. ETA = distance / ground speed |
+| In the pattern | Within 3 NM, below 2,000 ft above the field, and none of the above |
+| Passing | Anything else |
+
+**What traffic does about it:**
+
+- Player on the runway: nobody lines up, nobody lands. An arrival goes around by 300 ft above the
+  field at the latest. When the runway has been occupied for 60 s, arrivals use another runway or
+  leave; there is no string of go-arounds.
+- Player arriving: nobody takes the runway unless they will be off it 30 s before the player is
+  there. An aircraft ahead on final carries on if it lands at least 75 s ahead; otherwise it breaks
+  off. Aircraft behind the player slow down, extend, or leave.
+- Player holding short: arrivals inside 2 NM land, the next one is delayed so that the player gets a
+  gap of at least 90 s within 3 minutes.
+- Between traffic: 90 s between landings, 60 s between takeoffs, 120 s behind a heavy, and a takeoff
+  only when the next arrival is at least 2.5 NM out.
+
+**Going around:** climb straight ahead to 500 ft, sidestep 0.3 NM away from the player and from any
+parallel runway, climb to pattern height, then fly the pattern again or, the second time, leave.
+
+**The runway a flight starts on** has no traffic within 5 NM on final, and stays closed to traffic
+until the player has left it or been still for 60 s.
+
+## 8. Collisions
+
+- Always on, with traffic of any kind, in the air, on the ground, and against parked aircraft. No
+  setting turns it off (TRAFFIC OFF means there is nothing to hit).
+- **Shape:** two capsules for each aircraft, one along the fuselage and one along the wing, from the
+  span and length (`ExternalModelInfo`), at 90 % of the real size, so that what looks like a near
+  miss is a near miss.
+- **Test:** at 10 Hz, a sphere check first; only for pairs that could touch before the next tick,
+  the capsules are swept from the last pose to this one in steps of at most 0.5 m of relative
+  movement (up to 256). Closing at 900 kt is 46 m per tick, so without the sweep two aircraft would
+  pass through each other.
+- **Result:** the player crashes (`FlightModel::crash(reason)`), with the reason `midair collision`,
+  `hit traffic on the ground`, or `hit a parked aircraft`. The HUD, the audio and the flight log
+  already handle a crash. The other aircraft stops there.
+- One second of grace after a start, the same as the flight model's.
+- Traffic does not collide with traffic: its separation is the runway book's job, and a test checks
+  it.
+
+## 9. Traffic near the player
+
+- **Alert:** when a flying aircraft would come within 0.3 NM and 500 ft in the next 30 s, the HUD
+  shows `TRAFFIC` (amber) with where to look: `TRAFFIC 2 O'CLOCK LOW 0.8 NM`. The voice says
+  "traffic" once. The alert repeats only for a different aircraft, or after 30 s without a threat.
+  Time acceleration drops to 1x. Quiet when both are on the ground, and below 400 ft on final.
+- **Traffic gives way:** at 45 s to the closest point it changes height by 500–1,000 ft, away from
+  the player, and slows down or turns if that is not enough. On the ground it stops when the player
+  is within 60 m ahead of it.
+- **Where shown:** on the map page and the mini nav, the 8 nearest within 10 NM as small diamonds
+  with the height difference in hundreds of feet (`+05`) and an arrow when climbing or descending.
+  In the world view, no labels by default: finding it out of the window is the fun.
+
+## 10. The radio
+
+- **One frequency, chosen for the player:** the nearest active airport's. Nothing to tune. Tower
+  open: the tower and the pilots talk. Tower closed, or no tower: pilots announce themselves ("North
+  Bend traffic"). No active airport: silence.
+- **Calls** (A7) are made when an aircraft changes state: entering the pattern or 8 NM on final,
+  base, final, cleared to land, cleared for takeoff, going around, clear of the runway. Tower calls
+  are one exchange: the instruction and a short read back.
+- **Before a call is spoken** it is checked again: does the aircraft still exist, is it still in
+  that state, is the runway still the one in the call, and does the call agree with the runway book?
+  If not, it is dropped, not delayed. A call older than 10 s is dropped.
+- **Not annoying:** one voice at a time; a queue of 3; at least 4 s between exchanges, and at most 5
+  exchanges a minute *(start)*; the same aircraft at most once every 20 s; nothing during a GPWS
+  alert, below 200 ft on the player's landing, or at more than 1x. RADIO CHATTER is FULL, KEY (only
+  the player's runway and aircraft within 5 NM) or OFF.
+- **Text:** two rows of small type at the bottom left (x 16–356, y 403–430 of 640 × 480), 50
+  characters each, shown for as long as the call lasts plus 3 s. Off with the HUD at MIN.
+- **Voice** (A8): short recorded words put together ("ALASKA" "FOUR" "FIVE" "TWO"), 8 kHz µ-law,
+  with a radio filter, on their own audio channel, always below the GPWS voice. A call with a word
+  that has no clip is shown as text and not spoken at all: never half a sentence.
+
+## 11. Call signs
+
+- **Light aircraft:** type and the last three of a US registration: `SKYHAWK 52B`, `CHEROKEE 7MK`.
+- **Airlines:** telephony name and number: `ALASKA 452`, `HORIZON 2063`. Names, aircraft types and
+  how often each appears are in `assets/traffic/callsigns.ini`, so a name can be changed without
+  code. Numbers are made up and don't stand for a real service. Numbers of well-known accidents are
+  excluded (the list is in the same file).
+- **Business jets:** a registration, or a made-up operator from the same file.
+- No liveries, logos or airline colors: aircraft are painted in three or four plain schemes.
+- Two aircraft in the pool never have call signs that end in the same two characters.
+- The player is the profile's type and a registration picked once and kept in `settings.ini` (A9
+  uses it).
+- Airline names are the owner's decision OD7. The file starts with real telephony names; made-up
+  ones are a change to that file only.
+
+## 12. If the tower talks to the player (A9, not decided)
+
+The owner's worry is the right one: a controller that repeats itself or ignores what the aircraft is
+doing is worse than none. So A9 needs the owner's yes (OD8) after A7 and A8 have been on the device,
+and it must meet all of these, each with a test:
+
+1. Every sentence is true when it is spoken: position, runway, sequence, wind.
+2. It follows what the aircraft does. Turn to another runway and the tower works with that runway.
+3. Nothing is said about something the player is already doing or has already done.
+4. Every instruction can be flown by this aircraft from where it is. Terrain is checked.
+5. The reason for a call must have been true for 2 s before the call.
+6. Nothing is said twice, unless the player asks ("say again").
+7. No clearance is taken back, except by "go around", and that only for a runway that is blocked.
+8. If the player says nothing, the tower says nothing. No nagging, no penalty, no "possible pilot
+   deviation".
+9. One button (L2 + A): a press makes the call that fits now, holding it lists the others.
+10. No vectors and no enroute control in the first version.
+
+## 13. Scenarios, settings and tests
+
+Scenario section (all optional):
+
+```ini
+[traffic]
+density = normal          ; off | light | normal
+seed = 7
+ac1 = c172p, 45.60, -122.70, 2500, 90, 100, 270   ; type, lat, lon, ft MSL, true track, kt, seconds
+ac1_hold = 1              ; A3: this one never gives way (to force a collision in a test)
+runway_flow = KPDX, 28R, 4 ; A5: airport, runway, arrivals waiting
+```
+
+`acN` places one aircraft on a straight line for a test or a screenshot. An interactive flight
+without the section uses the TRAFFIC setting; a headless, `--frames` or bench run without it has no
+traffic.
+
+Settings (`settings.ini`): `traffic = off | light | normal` (default `light` until the device
+session T5 says otherwise), `radio_chatter = full | key | off` (default `key`),
+`radio_voice = true`.
+
+Every card adds to one soak test, `tests/traffic/trafficSoakTest.cpp`: hours of sim time with
+several seeds and a scripted player, checking the rules in section 2 every tick. It must finish in
+under 20 s on a desktop.
