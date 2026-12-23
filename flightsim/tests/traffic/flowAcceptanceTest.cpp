@@ -1078,8 +1078,9 @@ TEST_CASE("traffic acceptance: the real pack" * doctest::skip()) {
             MESSAGE(line << tail);
             Tally tally;
             tally.take(h.checker(), std::string(site.ident) + " wind " + std::to_string(w), t);
-            MESSAGE(tally.summary());
             report(tally);
+            CHECK(stats.touchdowns > 0);  // it has to have worked
+            CHECK(stats.liftoffs > 0);
         }
     }
 }
