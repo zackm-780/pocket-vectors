@@ -70,7 +70,7 @@ loop:
   stateMachine.update(actions)                            // menus/map consume input when open
   if (state == Flying && !paused):
       pilot = pilotControls.update(actions, profile, aircraftState, dtS)
-      accumulatorS += dtS
+      accumulatorS += dtS * timeScale (U4: 1, 2, 4 or 8)
       while accumulatorS >= kSimDtS (1/120):
           final = autopilot.update(pilot, aircraftState, navState, kSimDtS)
           flightModel.step(final, kSimDtS)                // JSBSim Run()
@@ -422,6 +422,7 @@ enum class Action { TrimNoseUp, TrimNoseDown, FlapsUp, FlapsDown, GearToggle, Br
                     GoAround, FlcMode,                 // additive (N7): L1 + L3, L1 + Start
                     ViewToggle,                        // additive (V1): L2 + L3, C
                     PlanUndo,                          // additive (N11b): R1 + Start, Ctrl+Z
+                    TimeScaleCycle,                    // additive (U4): L2 + X, T
                     Count };
 struct ActionState {
   float axis[(int)Axis::Count] = {};          // -1..1 after deadzone/curve

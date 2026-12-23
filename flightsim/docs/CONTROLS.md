@@ -93,11 +93,28 @@ first, the way TO/GA does, so the mode is selected on the FD; L1 + A then hands 
 | L2 + D-pad ↑ | Look down 25° over the nose (landing view) |
 | Release L2 | The view eases back to straight ahead in about 0.3 s |
 | L2 + L3 | Cockpit ↔ external chase view (V1, saved as `external_view`). In the chase view the right stick and the D-pad snaps orbit the camera around the aircraft instead. |
+| L2 + X | Time acceleration (U4): 1x → 2x → 4x → 8x → 1x. See below. |
 
 While L2 is held, the right stick does **not** affect throttle or rudder, and the D-pad does not
 trim or move the flaps. The look layer is **L2**. R2 is the brakes, so R2 + D-pad is brakes plus
 trim or flaps. The HUD stays on screen; the horizon, ladder and flight path marker stay conformal
 to the world, so they slide off when you look away.
+
+**Time acceleration (U4).** L2 + X (T on the keyboard) speeds the flight up one step at a time, and
+the HUD shows `4X` in amber next to the flight time. The game goes back to normal speed by itself and
+says why (`1X: NEAR KOTH`); it never speeds up by itself.
+
+| What | Limit |
+|---|---|
+| Sticks, rudder or trim with the AP off; brakes, speed brakes, gear, flaps or throttle; a GPWS warning, stall or overspeed; the AP or A/T going off; LOW FUEL; a crash; a route change that can still be undone; pausing | 1x at once |
+| On the ground; below 1,000 ft AGL (2,500 ft with the AP on); on an approach leg unless the AP is in APR; within 10 NM of the destination or of the start of the approach | 1x |
+| The AP off | 2x |
+| The AP on without both a lateral mode (HDG, NAV, LOC) and a vertical one (ALT, VS, FLC, G/S); or below 5,000 ft AGL and less than 3,000 ft above the highest terrain in the next 10 NM | 4x |
+| Ground speed × scale above 2,000 kt, so the terrain keeps up (a 737 at 440 kt gets 4x) | the next step down |
+| Frames longer than 28 ms for 2 s | one step down |
+
+A press that may not go higher goes back to 1x and says why (`1X: AP OFF`). The map does not change the
+speed. The rules are `src/app/TimeScale.*`.
 
 Buttons pressed in a menu stay in the menu: the A that picks RESUME (or starts a flight) does not
 also toggle the gear.
@@ -129,7 +146,7 @@ delete, Start = done, X = space, Y = cycle letters/digits).
 | F3 | HDG | F4 | NAV/APR |
 | F5 | FD | - / = | heading bug |
 | F6 | TO/GA | F7 | FLC |
-| C | cockpit / chase view | | |
+| C | cockpit / chase view | T | time acceleration (L2 + X) |
 | 9 / 0 | altitude bug −/+ | V + arrows | look |
 | Ctrl+Q | quit | Ctrl+Z | undo the last route change (R1 + Start) |
 
