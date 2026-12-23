@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "app/FlightLog.h"
+#include "app/LandingScore.h"  // U1
 #include "ui/MenuScreens.h"
 #include "ui/UiPainter.h"
 
@@ -18,6 +19,23 @@ using namespace uilayout;
 std::string upperCopy(std::string s) {
     for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     return s;
+}
+
+// U1: "1,240 FT IN, 4 M LEFT, 66 KT", in the debrief's words; "-" off the runway or not measured.
+std::string touchdownPoint(const FlightLogEntry& e) {
+    if (!e.tdDistFt || !e.tdOffsetM) return "-";
+    LandingScore s;
+    s.contact.onRunway = true;
+    s.contact.distFt = *e.tdDistFt;
+    s.contact.offsetM = *e.tdOffsetM;
+    std::string out = landingPartValue(s, LandingPart::TouchdownZone) + ", " +
+                      landingPartValue(s, LandingPart::Centerline);
+    if (e.tdIasKt) {
+        char b[16];
+        std::snprintf(b, sizeof b, ", %.0f KT", *e.tdIasKt);
+        out += b;
+    }
+    return out;
 }
 
 class FlightLogScreen : public Screen {
@@ -110,6 +128,10 @@ private:
         else
             std::snprintf(b, sizeof b, "-");
         lines.push_back({"LAST TOUCHDOWN", b});
+        lines.push_back({"LANDING SCORE",  // U1
+                         e.score < 0 ? std::string("-")
+                                     : std::string(1, e.grade) + " " + std::to_string(e.score)});
+        lines.push_back({"TOUCHDOWN POINT", touchdownPoint(e)});
         std::snprintf(b, sizeof b, "%.0f LB  (%.0f > %.0f)", e.fuelUsedLbs(), e.fuelStartLbs,
                       e.fuelEndLbs);
         lines.push_back({"FUEL USED", b});
@@ -119,7 +141,7 @@ private:
             r.text(x + 10, y, label, TextSize::M, t.dim);
             r.text(x + 220, y, value.c_str(), TextSize::M,
                    std::string(label) == "OUTCOME" ? t.accent : t.text);
-            y += 23;
+            y += 21;  // U1: 17 lines, above the footer rule
         }
     }
 

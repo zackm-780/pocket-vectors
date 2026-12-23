@@ -59,9 +59,9 @@ const SettingDef kSettingDefs[] = {
      [](Settings& s, int d) { s.pressureUnits = cycleEnum(s.pressureUnits, d, 2); }},
     {"SHOW FPS", false, [](const Settings& s) -> std::string { return s.showFps ? "ON" : "OFF"; },
      [](Settings& s, int) { s.showFps = !s.showFps; }},
-    {"MINI NAV", false,
-     [](const Settings& s) -> std::string { return s.hudMiniNav ? "ON" : "OFF"; },
-     [](Settings& s, int) { s.hudMiniNav = !s.hudMiniNav; }},
+    {"MINI NAV", false,  // U1: as shown (a quick flight has it on)
+     [](const Settings& s) -> std::string { return s.miniNavOn() ? "ON" : "OFF"; },
+     [](Settings& s, int) { s.setMiniNav(!s.miniNavOn()); }},
     {"MINI NAV RANGE", false,
      [](const Settings& s) -> std::string {
          return s.hudMiniNavRangeNm <= 0 ? "AUTO" : fmt("%.0f NM", s.hudMiniNavRangeNm);
@@ -133,9 +133,17 @@ const SettingDef kSettingDefs[] = {
     {"GPWS VOICE", false,  // S2
      [](const Settings& s) -> std::string { return s.gpwsVoice ? "ON" : "OFF"; },
      [](Settings& s, int) { s.gpwsVoice = !s.gpwsVoice; }},
-    {"OVERLAY ROUTE", false,  // H10: AUTO (FULL HUD only) -> ON -> OFF
-     [](const Settings& s) -> std::string { return world::overlayModeName(s.overlayRoute); },
-     [](Settings& s, int d) { s.overlayRoute = cycleEnum(s.overlayRoute, d, 3); }},
+    {"LANDING DEBRIEF", false,  // U1
+     [](const Settings& s) -> std::string { return s.landingDebrief ? "ON" : "OFF"; },
+     [](Settings& s, int) { s.landingDebrief = !s.landingDebrief; }},
+    {"OVERLAY ROUTE", false,                 // H10: AUTO (FULL HUD only) -> ON -> OFF
+     [](const Settings& s) -> std::string {  // U1: as shown (a quick flight has it on)
+         return world::overlayModeName(s.overlayToggles().routeMode);
+     },
+     [](Settings& s, int d) {
+         s.overlayRoute = cycleEnum(s.overlayToggles().routeMode, d, 3);
+         s.routeThisFlight = false;
+     }},
     {"OVERLAY PATH", false,
      [](const Settings& s) -> std::string { return world::overlayModeName(s.overlayVpath); },
      [](Settings& s, int d) { s.overlayVpath = cycleEnum(s.overlayVpath, d, 3); }},
@@ -217,7 +225,10 @@ private:
 
 class PauseScreen : public Screen {
 public:
-    PauseScreen() : nav_(10, 10) {}
+    explicit PauseScreen(const MenuSystem& m) : nav_(10, 10) {
+        const AircraftState* a = m.flight().aircraft;
+        if (m.hasFlight() && a && a->crashed) nav_.select(2);  // U1: RESTART FLIGHT
+    }
     ScreenId id() const override { return ScreenId::Pause; }
 
     void update(const MenuInput& in, MenuSystem& m) override {
@@ -255,7 +266,7 @@ public:
         case 7: m.push(makeHelpScreen(m, "")); break;
         case 8: {
             Settings& s = m.settings();
-            s.hudMiniNav = !s.hudMiniNav;
+            s.setMiniNav(!s.miniNavOn());  // U1: from what is shown
             if (!m.env().settingsPath.empty() && !s.save(m.env().settingsPath))
                 LOG_WARN("settings: cannot write %s", m.env().settingsPath.c_str());
             break;
@@ -285,7 +296,7 @@ public:
         rows[6].label = "QUIT";
         rows[7].label = "HELP";
         rows[8].label = "MINI NAV";
-        rows[8].value = m.settings().hudMiniNav ? "ON" : "OFF";
+        rows[8].value = m.settings().miniNavOn() ? "ON" : "OFF";  // U1
         rows[9].label = "OVERLAYS";
         rows[9].value =
             world::overlayPresetName(world::overlayMatchingPreset(m.settings().overlayToggles()));
@@ -562,8 +573,8 @@ private:
 std::unique_ptr<Screen> makeSettingsScreen() {
     return std::make_unique<SettingsScreen>();
 }
-std::unique_ptr<Screen> makePauseScreen() {
-    return std::make_unique<PauseScreen>();
+std::unique_ptr<Screen> makePauseScreen(const MenuSystem& menu) {
+    return std::make_unique<PauseScreen>(menu);
 }
 std::unique_ptr<Screen> makeFlightPlanScreen(const MenuSystem& menu) {
     return std::make_unique<FlightPlanScreen>(menu);
