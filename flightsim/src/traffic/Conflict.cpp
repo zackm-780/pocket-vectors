@@ -336,25 +336,47 @@ void TrafficAlert::update(const std::array<TrafficAircraft, kMaxTraffic>& pool,
 }
 
 bool nearConflict(const GiveWay& g, const TrafficPose& onPath, double pathRiseFps,
-                  const PlayerView& other, double nearNm, RelativeMotion* offPath, double nearFt) {
-    RelativeMotion m = relativeMotion(onPath, other);
-    m.upFps = pathRiseFps - other.vsFpm / 60.0;  // what the path really does
-    bool bad = predict(m, nearNm, nearFt, kGiveWayS).conflict;
-    m.eastM += g.eastM;
-    m.northM += g.northM;
-    m.upFt += g.upFt;
-    bad = bad || (g.active && predict(m, nearNm, nearFt, kGiveWayS).conflict);
+                  const PlayerView& other, double nearNm, RelativeMotion* offPath, double nearFt,
+                  const Ahead* ahead) {
+    // The motion off the path, and when the path or the place off it first conflicts.
+    const auto look = [&](const TrafficPose& pose, double riseFps, const PlayerView& them,
+                          RelativeMotion& m, double& startS) {
+        m = relativeMotion(pose, them);
+        m.upFps = riseFps - them.vsFpm / 60.0;  // what the path really does
+        const Encounter path = predict(m, nearNm, nearFt, kGiveWayS);
+        m.eastM += g.eastM;
+        m.northM += g.northM;
+        m.upFt += g.upFt;
+        const Encounter off = g.active ? predict(m, nearNm, nearFt, kGiveWayS) : Encounter{};
+        startS = kGiveWayS;
+        if (path.conflict) startS = path.startS;
+        if (off.conflict) startS = std::min(startS, off.startS);
+        return path.conflict || off.conflict;
+    };
+    RelativeMotion m;
+    double startS = 0;
+    bool bad = look(onPath, pathRiseFps, other, m, startS);
+    if (ahead) {
+        RelativeMotion turned;
+        double turnedS = 0;
+        if (look(ahead->onPath, ahead->onPath.vsFpm / 60.0, ahead->other, turned, turnedS) &&
+            (!bad || turnedS < startS)) {
+            m = turned;
+            bad = true;
+        }
+    }
     if (offPath) *offPath = m;
     return bad;
 }
 
 void stepGiveWay(GiveWay& g, const TrafficPose& onPath, double pathRiseFps, const TrafficType& type,
                  const PlayerView& player, bool mayGiveWay, const TerrainQuery& terrain,
-                 double nearNm, double nearFt) {
+                 double nearNm, double nearFt, const Ahead* ahead) {
     constexpr double dt = kTrafficTickS;
     const double widerNm = nearNm - kNearNm;  // exactly 0 for the player
     RelativeMotion m;
-    const bool bad = mayGiveWay && nearConflict(g, onPath, pathRiseFps, player, nearNm, &m, nearFt);
+    const bool bad =
+        mayGiveWay && nearConflict(g, onPath, pathRiseFps, player, nearNm, &m, nearFt, ahead);
     if (!g.active && !bad) return;
 
     const Rates rates{std::max(0.0, type.climbFpm / 60.0 - pathRiseFps),

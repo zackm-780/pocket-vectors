@@ -31,6 +31,7 @@ Margin marginTo(const TrafficAircraft& other) {
     return {kAirportNm, kAirportFt};
 }
 constexpr std::uint32_t kAvoidLookTicks = 5;  // a new one is looked for this often
+constexpr double kTurnRad = degToRad(5);      // a path that turns less ahead counts as straight
 
 double distNm(const TrafficPose& pose, const PlayerView& player) {
     return mToNm(greatCircleDistM(player.latDeg, player.lonDeg, pose.latDeg, pose.lonDeg));
@@ -54,6 +55,21 @@ PlayerView seenAs(const TrafficPose& p) {
     v.headingTrueRad = p.headingTrueRad;
     v.onGround = p.onGround;
     return v;
+}
+
+// `pose` with the track, speed and climb of the chord to where its path takes it. False (pose as it
+// is) without a turn ahead: then straight lines say as much.
+bool onChord(const TrafficPose& pose, const TrafficPose& ahead, double aheadS, TrafficPose& out) {
+    out = pose;
+    if (aheadS <= 0 || std::fabs(wrapPi(ahead.trackTrueRad - pose.trackTrueRad)) < kTurnRad)
+        return false;
+    const double chordM = greatCircleDistM(pose.latDeg, pose.lonDeg, ahead.latDeg, ahead.lonDeg);
+    out.trackTrueRad =
+        compassRad(initialBearingTrueRad(pose.latDeg, pose.lonDeg, ahead.latDeg, ahead.lonDeg));
+    out.headingTrueRad = out.trackTrueRad;
+    out.gsKt = static_cast<float>(mpsToKt(chordM / aheadS));
+    out.vsFpm = static_cast<float>((ahead.altMslFt - pose.altMslFt) / aheadS * 60.0);
+    return true;
 }
 
 // The eviction order's groups; -1: never.
@@ -234,14 +250,17 @@ void TrafficSystem::giveWay(int slot, const PlayerView& player, double pathRiseF
         PlayerView other;
         double nearNm = kBetweenNm, nearFt = kBetweenFt;
         const bool enroute = a.state == TrafficState::Enroute && !a.placed && !s.driven;
+        Ahead ahead;
+        bool turning = s.driven && onChord(s.onPath, s.ahead, s.aheadS, ahead.onPath);
+        ahead.other = player;
         if (enroute && !s.onPath.onGround &&
-            trafficToAvoid(slot, pathRiseFps, other, nearNm, nearFt) &&
+            trafficToAvoid(slot, pathRiseFps, other, nearNm, nearFt, ahead, turning) &&
             !(may && nearConflict(s.giveWay, s.onPath, pathRiseFps, player))) {
             stepGiveWay(s.giveWay, s.onPath, pathRiseFps, type(a.typeIndex), other, true, *terrain_,
-                        nearNm, nearFt);
+                        nearNm, nearFt, turning ? &ahead : nullptr);
         } else if (may || s.giveWay.active) {
-            stepGiveWay(s.giveWay, s.onPath, pathRiseFps, type(a.typeIndex), player, may,
-                        *terrain_);
+            stepGiveWay(s.giveWay, s.onPath, pathRiseFps, type(a.typeIndex), player, may, *terrain_,
+                        kNearNm, kNearFt, turning ? &ahead : nullptr);
         }
         if (!s.giveWay.active) s.avoidId = 0;
     }
@@ -252,7 +271,7 @@ void TrafficSystem::giveWay(int slot, const PlayerView& player, double pathRiseF
 // those in the pool also enroute ones in a lower slot, so that of two only one moves. The one being
 // avoided is kept while it conflicts, and after that for as long as the way back takes.
 bool TrafficSystem::trafficToAvoid(int slot, double pathRiseFps, PlayerView& out, double& nearNm,
-                                   double& nearFt) {
+                                   double& nearFt, Ahead& ahead, bool& turning) {
     Slot& s = slots_[static_cast<size_t>(slot)];
     // Among themselves only while there is airport traffic about; away from it they fly as before.
     const bool airport = std::any_of(pool_.begin(), pool_.end(), [](const TrafficAircraft& b) {
@@ -263,6 +282,15 @@ bool TrafficSystem::trafficToAvoid(int slot, double pathRiseFps, PlayerView& out
         if (i == slot || !b.active() || b.cur.onGround) return false;
         return b.state != TrafficState::Enroute || (airport && i < slot);
     };
+    // The other on the chord of its path, when that turns.
+    const auto turns = [&](int i, Ahead& out) {
+        const Slot& b = slots_[static_cast<size_t>(i)];
+        TrafficPose chord;
+        if (!b.driven || !onChord(pool_[static_cast<size_t>(i)].cur, b.ahead, b.aheadS, chord))
+            return false;
+        out = {s.onPath, seenAs(chord)};
+        return true;
+    };
     int kept = slotOf(s.avoidId);
     if (kept >= 0 && !counts(kept)) kept = -1;
     if (kept >= 0) {
@@ -270,7 +298,9 @@ bool TrafficSystem::trafficToAvoid(int slot, double pathRiseFps, PlayerView& out
         out = seenAs(b.cur);
         nearNm = marginTo(b).nm;
         nearFt = marginTo(b).ft;
-        if (nearConflict(s.giveWay, s.onPath, pathRiseFps, out, nearNm, nullptr, nearFt))
+        turning = turns(kept, ahead);
+        if (nearConflict(s.giveWay, s.onPath, pathRiseFps, out, nearNm, nullptr, nearFt,
+                         turning ? &ahead : nullptr))
             return true;
     }
     if ((ticks_ + static_cast<std::uint32_t>(slot)) % kAvoidLookTicks == 0) {
@@ -282,7 +312,10 @@ bool TrafficSystem::trafficToAvoid(int slot, double pathRiseFps, PlayerView& out
             const PlayerView view = seenAs(b.cur);
             const Margin margin = marginTo(b);
             RelativeMotion off;
-            if (!nearConflict(s.giveWay, s.onPath, pathRiseFps, view, margin.nm, &off, margin.ft))
+            Ahead there;
+            const bool curving = turns(i, there);
+            if (!nearConflict(s.giveWay, s.onPath, pathRiseFps, view, margin.nm, &off, margin.ft,
+                              curving ? &there : nullptr))
                 continue;
             // One that only the path conflicts with, not the place off it, comes last.
             const Encounter e = predict(off, margin.nm, margin.ft, kGiveWayS);
@@ -293,6 +326,8 @@ bool TrafficSystem::trafficToAvoid(int slot, double pathRiseFps, PlayerView& out
                 out = view;
                 nearNm = margin.nm;
                 nearFt = margin.ft;
+                turning = curving;
+                ahead = there;
             }
         }
         if (found != 0) {
@@ -367,11 +402,14 @@ std::uint32_t TrafficSystem::addDriven(TrafficState state, int typeIndex, const 
     return pool_[static_cast<size_t>(i)].id;
 }
 
-void TrafficSystem::drive(std::uint32_t id, const TrafficPose& next, bool mayGiveWay) {
+void TrafficSystem::drive(std::uint32_t id, const TrafficPose& next, bool mayGiveWay,
+                          const TrafficPose* ahead, double aheadS) {
     const int i = slotOf(id);
     if (i < 0 || !slots_[static_cast<size_t>(i)].driven) return;
     slots_[static_cast<size_t>(i)].next = next;
     slots_[static_cast<size_t>(i)].mayGiveWay = mayGiveWay;
+    slots_[static_cast<size_t>(i)].aheadS = ahead ? aheadS : 0;
+    if (ahead) slots_[static_cast<size_t>(i)].ahead = *ahead;
 }
 
 bool TrafficSystem::removeDriven(std::uint32_t id, double simTimeS) {

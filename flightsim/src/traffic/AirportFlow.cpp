@@ -40,6 +40,7 @@ constexpr double kNoLastsS = 2, kSlowFromNm = 4, kLongestFinalNm = 8;
 constexpr double kOffNm = 2, kOffM = 100, kOffFt = 100;  // given way: go around
 constexpr double kOffNearNm = 0.5, kOffNearM = 5, kOffNearFt = 30;
 constexpr double kPlayerStaysS = 60, kPlayerEntersS = 30;
+constexpr double kAheadS = 30;    // how far along its path a turn is looked for
 constexpr double kPullOutS = 10;  // a player this short of a pavement is pulling onto it
 constexpr double kBesideM = 250;  // of the centerline: the player is watching from there
 constexpr float kRejectVr = 0.6f;
@@ -1388,6 +1389,15 @@ struct AirportFlow::Impl {
         for (Field& f : fields)
             if (f.airport && f.active && f.runway >= 0) fill(f);
     }
+    // The pose for the coming tick and, in the air, where the path takes it: a turn shows there.
+    void drive(const Plane& p) {
+        const bool air = p.phase == FlowPhase::Approach || p.phase == FlowPhase::Outbound;
+        const double mps = ktToMps(p.pose.gsKt);
+        const double toM = std::min(p.path.path.lengthM(), p.distM + mps * kAheadS);
+        if (!air || toM - p.distM < mps * kAheadS / 3) return sys->drive(p.id, p.pose, air);
+        const TrafficPose ahead = p.path.path.sample(toM);
+        sys->drive(p.id, p.pose, true, &ahead, (toM - p.distM) / mps);
+    }
     void step() {
         planned = false;
         ++ticks;
@@ -1428,8 +1438,7 @@ struct AirportFlow::Impl {
         if (!planned) make();
         for (const Plane& p : planes) {
             if (p.id == 0) continue;
-            sys->drive(p.id, p.pose,
-                       p.phase == FlowPhase::Approach || p.phase == FlowPhase::Outbound);
+            drive(p);
         }
     }
 };

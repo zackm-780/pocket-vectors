@@ -9,6 +9,7 @@
 #include "SimFixture.h"
 #include "core/FlatTerrain.h"
 #include "traffic/AirportFlow.h"
+#include "traffic/FlowPaths.h"
 #include "traffic/allocCounter.h"
 #include "traffic/trafficFixture.h"
 
@@ -612,6 +613,61 @@ TEST_CASE("airport flow: one that is watched off the runway taxis back and takes
     CHECK(onThatSide == 0);  // they leave the runway on the other side
     CHECK(back >= 3);
     CHECK(offAgain >= 2);
+}
+
+// An entry at 45 degrees turns onto the downwind, and somebody crosses there, level with it.
+TEST_CASE("airport flow: an entry gives way in time to one who crosses the downwind") {
+    int inside = 0;
+    double closestNm = 1e9;
+    for (int n = 0; n < 2 * 2 * 3 * 13; ++n) {
+        const double sideDeg = n % 2 ? 90 : -90, kt = n / 2 % 2 ? 107 : 67;
+        const double pastM = std::array<double, 3>{300, 800, 1500}[n / 4 % 3];
+        const double lateS = -30 + 5 * (n / 12);
+        World w;
+        const Player nobody = flying(at(0, -30), 0, 0, 0);
+        w.system.configure({TrafficDensity::Light, {}, {}}, w.db, w.terrain, shippedTypes());
+        w.system.reset(nobody.view, 1, 0);
+        const int type = static_cast<int>(typeIndex("c182"));
+        const FlowSite site{&w.runways, 0, &w.system.type(type), &w.terrain, {}};
+        AirPath path;
+        REQUIRE(entryPath(site, 10, path));
+        // Where it is 800 m down the downwind, and when.
+        double downM = 0;
+        while (std::fabs(wrapPi(path.path.sample(downM).trackTrueRad - degToRad(270))) > 0.02)
+            downM += 50;
+        TrafficPose pose = path.path.sample(0), cross;
+        double distM = 0, crossS = 0;
+        for (; distM < downM + pastM; crossS += kTrafficTickS)
+            pose = flyPath(site, path.path, distM, pose);
+        cross = pose;
+        crossS += lateS;
+
+        pose = path.path.sample(0);
+        distM = 0;
+        const std::uint32_t id = w.system.addDriven(TrafficState::Pattern, type, pose, 0);
+        REQUIRE(id != 0);
+        const double trackRad = cross.trackTrueRad + degToRad(sideDeg);
+        for (double t = kTrafficTickS; t < crossS + 60; t += kTrafficTickS) {
+            Player them = flying(at(0, 0), cross.altMslFt, kt, radToDeg(wrap2Pi(trackRad)));
+            destinationPoint(cross.latDeg, cross.lonDeg, trackRad, ktToMps(kt) * (t - crossS),
+                             them.view.latDeg, them.view.lonDeg);
+            pose = flyPath(site, path.path, distM, pose);
+            const double mps = ktToMps(pose.gsKt);
+            const TrafficPose ahead = path.path.sample(distM + mps * 30);
+            w.system.drive(id, pose, true, &ahead, 30);
+            w.system.tick(them.view, t);
+            const TrafficPose& cur =
+                w.system.aircraft()[static_cast<std::size_t>(w.system.slotOf(id))].cur;
+            const double nm =
+                mToNm(greatCircleDistM(cur.latDeg, cur.lonDeg, them.view.latDeg, them.view.lonDeg));
+            if (std::fabs(cur.altMslFt - them.view.altMslFt) < 300) {
+                closestNm = std::min(closestNm, nm);
+                inside += nm < 0.25 ? 1 : 0;
+            }
+        }
+    }
+    INFO("closest within 300 ft: ", closestNm, " NM");
+    CHECK(inside == 0);
 }
 
 TEST_CASE("airport flow: a takeoff is rejected when the player pulls onto the runway") {

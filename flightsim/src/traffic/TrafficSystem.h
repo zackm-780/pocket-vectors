@@ -95,8 +95,10 @@ public:
     // of moving it, gives way from there, and leaves it to the caller to remove it, so the runway
     // book is right before it goes (makeRoom may still evict one: see slotOf).
     std::uint32_t addDriven(TrafficState state, int typeIndex, const TrafficPose& pose,
-                            double simTimeS);                                // 0: pool full
-    void drive(std::uint32_t id, const TrafficPose& next, bool mayGiveWay);  // before tick()
+                            double simTimeS);  // 0: pool full
+    // Before tick(). ahead: where its path takes it aheadS from now, for giving way (else nullptr).
+    void drive(std::uint32_t id, const TrafficPose& next, bool mayGiveWay,
+               const TrafficPose* ahead = nullptr, double aheadS = 0);
     bool removeDriven(std::uint32_t id, double simTimeS);
     // Its giving-way offset becomes part of the caller's path: `actual` is where it is, and the
     // caller drives on from there. False (actual unchanged) when it is on the path.
@@ -159,7 +161,9 @@ private:
         GiveWay giveWay;
         std::uint32_t avoidId = 0;  // A5: the aircraft given way to, 0 for the player
         bool driven = false, mayGiveWay = true;
-        TrafficPose next;  // driven: onPath of the coming tick
+        TrafficPose next;   // driven: onPath of the coming tick
+        TrafficPose ahead;  // driven: onPath aheadS later; aheadS 0: not told
+        double aheadS = 0;
     };
     struct Placed {
         TrafficPlacement at;
@@ -197,7 +201,7 @@ private:
     void giveWay(int slot, const PlayerView& player, double pathRiseFps);
     bool inConflict(int slot) const;
     bool trafficToAvoid(int slot, double pathRiseFps, PlayerView& out, double& nearNm,
-                        double& nearFt);
+                        double& nearFt, Ahead& ahead, bool& turning);
     TrafficPose placedPose(const Placed& p, bool onGround, double simTimeS) const;
     void finishPose(TrafficPose& pose, const TrafficType& type, TrafficState state) const;
 
