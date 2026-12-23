@@ -486,6 +486,18 @@ std::string scenarioToIni(const Scenario& sc) {
             out += "\n";
         }
     }
+    {  // U3: the choices behind the time, weather and clouds above
+        const Scenario::ConditionWords& c = sc.conditions;
+        std::string words;
+        auto put = [&](const char* key, const std::string& word) {
+            if (!word.empty()) words += std::string(key) + " = " + word + "\n";
+        };
+        put("time", c.time);
+        put("weather", c.weather);
+        put("wind", c.wind);
+        put("wind_from", c.windFrom);
+        if (!words.empty()) out += "\n[conditions]\n" + words;
+    }
     if (!sc.apEngage.empty() || sc.hasHdgBug || sc.hasAltBug) {
         out += "\n[autopilot]\n";
         if (!sc.apEngage.empty()) {

@@ -1,4 +1,5 @@
 FIRST FLIGHT
+CONDITIONS on the new-flight screen sets the time of day, the weather and the wind; Y picks a surprise.
 Start on a runway. Hold B to test the brakes, then double-tap B for the parking brake.
 Push the right stick up to add power. The throttle stays where you leave it.
 Steer with the right stick on the ground, and the left stick in the air.

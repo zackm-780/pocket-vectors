@@ -26,6 +26,7 @@ std::unique_ptr<Screen> makeSearchScreen(SearchMode mode, const MenuSystem& menu
 std::unique_ptr<Screen> makeRunwayScreen(RunwayMode mode, const std::string& airportIdent,
                                          const MenuSystem& menu);
 std::unique_ptr<Screen> makeStartTypeScreen(const MenuSystem& menu);
+std::unique_ptr<Screen> makeConditionsScreen(const MenuSystem& menu);  // U3
 std::unique_ptr<Screen> makePlanScreen();
 std::unique_ptr<Screen> makePlanFilesScreen(const MenuSystem& menu);
 std::unique_ptr<Screen> makeApproachScreen(ApproachMode mode, const MenuSystem& menu);

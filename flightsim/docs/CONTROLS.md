@@ -106,6 +106,8 @@ also toggle the gear.
 FLIGHT PLAN in flight (N11b): on a leg row A goes direct to it, X activates it and Y deletes it
 (the footer says so). The KEEP ROUTE / CLEAR ROUTE prompt opens on CLEAR ROUTE; up / down (or left /
 right) and A choose, B cancels without a change.
+CONDITIONS (NEW FLIGHT, U3): left / right change the time, weather, wind and where it comes from; Y is
+SURPRISE ME, which picks all four.
 FLIGHT LOG (main menu, U2) uses the standard list keys: D-pad up and down to move, A for a
 flight's details, B back. No new buttons.
 Help, on the main menu and the pause menu, lists the live bindings, tests a button, and holds the

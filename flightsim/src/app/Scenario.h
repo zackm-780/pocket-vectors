@@ -75,6 +75,14 @@ struct Scenario {
     bool hasHdgBug = false, hasAltBug = false;
     float vsBugFpm = 0, spdBugKt = 0;  // N6: optional vs_bug_fpm / spd_bug_kt
     bool hasVsBug = false, hasSpdBug = false;
+
+    // U3: [conditions] time, weather, wind, wind_from: the choices made on NEW FLIGHT (words from
+    // ui/FlightConditions, empty = not chosen). Only remembered here: what flies is time_utc,
+    // [weather] and [clouds], which FlightConditions fills from them.
+    struct ConditionWords {
+        std::string time, weather, wind, windFrom;
+    };
+    ConditionWords conditions;
 };
 
 bool parseScenario(const std::string& iniText, Scenario& out, std::string& error);

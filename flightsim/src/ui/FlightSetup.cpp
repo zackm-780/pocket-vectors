@@ -519,6 +519,17 @@ Scenario FlightSetup::buildScenario(const std::string& planFilePath) const {
     return s;
 }
 
+Scenario FlightSetup::buildScenario(const std::string& planFilePath, const NavDatabase& db,
+                                    const world::UtcTime& nowUtc) const {
+    Scenario s = buildScenario(planFilePath);
+    const Airport* a = db.findAirport(airportIdent);
+    if (!a) return s;  // the flight can't start either
+    ConditionsSite site{a->latDeg, a->lonDeg, 0};
+    if (const Runway* r = findRunway(*a, runwayIdent)) site.headingTrueDeg = r->headingTrueDeg;
+    applyConditions(conditions, site, nowUtc, s);
+    return s;
+}
+
 bool FlightSetup::writePlanFile(const std::string& path, std::string& error) const {
     if (!hasPlan()) {
         error = "no flight plan";

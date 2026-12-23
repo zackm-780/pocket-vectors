@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <random>
 
 #include "core/Log.h"
 #include "core/SyntheticNavDb.h"
@@ -138,7 +139,7 @@ private:
 
 class SetupScreen : public Screen {
 public:
-    SetupScreen() : nav_(8, kListRows) {}
+    SetupScreen() : nav_(9, kListRows) {}
     ScreenId id() const override { return ScreenId::Setup; }
 
     void update(const MenuInput& in, MenuSystem& m) override {
@@ -169,7 +170,8 @@ public:
         case 3: m.push(makeStartTypeScreen(m)); break;
         case 4: m.push(makePlanScreen()); break;
         case 5: m.push(makeApproachScreen(ApproachMode::Setup, m)); break;
-        case 7: m.startFlight(); break;
+        case 7: m.push(makeConditionsScreen(m)); break;  // U3
+        case 8: m.startFlight(); break;
         }
     }
 
@@ -178,7 +180,7 @@ public:
                         "A SELECT   B BACK   LEFT RIGHT START TYPE   START FLY");
         const FlightSetup& s = m.setup();
         const Airport* a = m.nav().findAirport(s.airportIdent);
-        std::vector<ListRow> rows(8);
+        std::vector<ListRow> rows(9);
         const AircraftEntry* ac = m.aircraftEntry(s.aircraftId);
         rows[0] = {"AIRCRAFT", ac ? ac->displayName : s.aircraftId};
         rows[1] = {"AIRPORT", a ? a->ident + "  " + a->name : s.airportIdent};
@@ -196,11 +198,13 @@ public:
         rows[5].dimValue = s.approachId.empty();
         rows[6] = {"FUEL", fuelLabel(s)};  // F6
         rows[6].adjustable = true;
-        rows[7].label = ">> START FLIGHT";
+        rows[7] = {"CONDITIONS", conditionsSummary(s.conditions)};  // U3
+        rows[7].dimValue = s.conditions.isDefault();
+        rows[8].label = ">> START FLIGHT";
         const float x = r.centered(kContentX);
         drawList(r, t, x, kListTop, kContentW, 34, nav_, rows);
         if (s.hasPlan())
-            r.text(x + 10, 360, ("ROUTE  " + s.routeText()).c_str(), TextSize::S, t.dim);
+            r.text(x + 10, 404, ("ROUTE  " + s.routeText()).c_str(), TextSize::S, t.dim);
     }
 
 private:
@@ -338,6 +342,86 @@ public:
     }
 
 private:
+    ListNav nav_;
+};
+
+// ---- conditions (U3) ---------------------------------------------------------------------------------------
+
+class ConditionsScreen : public Screen {
+public:
+    explicit ConditionsScreen(const MenuSystem& m) : nav_(kRows, kListRows) {
+        refreshRows(m.setup().conditions);
+    }
+    ScreenId id() const override { return ScreenId::Conditions; }
+
+    void update(const MenuInput& in, MenuSystem& m) override {
+        nav_.handle(in);
+        FlightConditions& c = m.setup().conditions;
+        if (in.back) {
+            m.pop();
+            return;
+        }
+        if (in.y) {
+            const AircraftEntry* ac = m.aircraftEntry(m.setup().aircraftId);
+            c = surpriseConditions(std::random_device{}(),
+                                   ac ? ac->category : AircraftCategory::Piston,
+                                   !m.setup().approachId.empty());
+        } else if (in.left || in.right || in.accept) {
+            const int dir = in.left ? -1 : 1;
+            switch (nav_.selected()) {
+            case kTime: c.time = cycled(c.time, dir, kTimeChoiceCount); break;
+            case kWeather: c.weather = cycled(c.weather, dir, kWeatherChoiceCount); break;
+            case kWind: c.wind = cycled(c.wind, dir, kWindChoiceCount); break;
+            case kWindFrom: c.windFrom = cycled(c.windFrom, dir, kWindFromCount); break;
+            }
+        }
+        refreshRows(c);
+    }
+
+    void draw(Renderer2D& r, const UiTheme& t, const MenuSystem& m) const override {
+        drawScreenFrame(r, t, "CONDITIONS", "TIME OF DAY, WEATHER AND WIND",
+                        "LEFT RIGHT CHANGE   Y SURPRISE ME   B BACK");
+        const FlightConditions& c = m.setup().conditions;
+        std::vector<ListRow> rows(kRows);
+        rows[kTime] = {"TIME", timeLabel(c.time)};
+        rows[kWeather] = {"WEATHER", weatherLabel(c.weather)};
+        rows[kWind] = {"WIND", windLabel(c.wind)};
+        rows[kWindFrom] = {"WIND FROM", windFromLabel(c.windFrom)};
+        for (ListRow& row : rows) row.adjustable = true;
+        rows[kWindFrom].enabled = c.windHasDirection();
+        rows[kWindFrom].dimValue = !c.windHasDirection();
+        const float x = r.centered(kContentX);
+        const float rowH = 34;
+        drawList(r, t, x, kListTop, kContentW, rowH, nav_, rows);
+
+        std::string hint;
+        switch (nav_.selected()) {
+        case kTime: hint = timeHint(c.time); break;
+        case kWeather: hint = weatherHint(c.weather); break;
+        case kWind: hint = windHint(c.wind); break;
+        case kWindFrom: hint = "SEEN FROM THE COCKPIT ON THE START RUNWAY"; break;
+        }
+        const float hintY = kListTop + kRows * rowH + 24;
+        r.text(x + 10, hintY, hint.c_str(), TextSize::S, t.dim);
+        // The CLOUDS setting keeps its OFF (cloudModeForFlight): say so instead of a clear sky that
+        // nobody asked for.
+        if (m.settings().clouds == world::CloudMode::Off && c.weather > WeatherChoice::Clear)
+            r.text(x + 10, hintY + 20, "CLOUDS ARE OFF IN SETTINGS: ONLY THE HAZE WILL SHOW",
+                   TextSize::S, t.warn);
+    }
+
+private:
+    enum Row { kTime, kWeather, kWind, kWindFrom, kRows };
+
+    template <typename E> static E cycled(E value, int dir, int count) {
+        return static_cast<E>((static_cast<int>(value) + dir + count) % count);
+    }
+    // WIND FROM can't be selected without a wind that has a direction.
+    void refreshRows(const FlightConditions& c) {
+        if (!c.windHasDirection() && nav_.selected() == kWindFrom) nav_.select(kWind);
+        nav_.setDisabled({0, 0, 0, static_cast<char>(c.windHasDirection() ? 0 : 1)});
+    }
+
     ListNav nav_;
 };
 
@@ -632,6 +716,9 @@ std::unique_ptr<Screen> makeRunwayScreen(RunwayMode mode, const std::string& air
 }
 std::unique_ptr<Screen> makeStartTypeScreen(const MenuSystem& menu) {
     return std::make_unique<StartTypeScreen>(menu);
+}
+std::unique_ptr<Screen> makeConditionsScreen(const MenuSystem& menu) {
+    return std::make_unique<ConditionsScreen>(menu);
 }
 std::unique_ptr<Screen> makeConfirmScreen(const std::string& message,
                                           std::function<void(MenuSystem&)> onYes) {

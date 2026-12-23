@@ -233,7 +233,7 @@ TEST_CASE("ui: plan file and approach selection feed the scenario") {
     // references it.
     tap(m, &MenuInput::back);
     REQUIRE(m.top() == ScreenId::Setup);
-    tap(m, &MenuInput::down, 7);  // START FLIGHT (after FUEL, F6)
+    tap(m, &MenuInput::down, 8);  // START FLIGHT (after FUEL, F6, and CONDITIONS, U3)
     const MenuResult r = tap(m, &MenuInput::accept);
     REQUIRE(r.action == MenuAction::StartFlight);
     CHECK(r.scenario.planPath == mf.env.menuPlanPath);
@@ -760,6 +760,7 @@ TEST_CASE("ui: canned screens open and draw inside the canvas; bad specs are rej
                              "runway",
                              "runway:XTST",
                              "start",
+                             "conditions",
                              "plan:XTST-pattern",
                              "plan:none",
                              "approach:XTST-pattern",

@@ -15,6 +15,7 @@
 #include "nav/ApproachBuilder.h"
 #include "nav/Fms.h"
 #include "nav/Procedures.h"
+#include "ui/FlightConditions.h"
 
 namespace fsim {
 
@@ -125,6 +126,8 @@ struct FlightSetup {
     std::string approachTransition;
     // F6: fuel on board: "default" (the model's), "full", "75%", "50%", "25%" or "auto".
     std::string fuel = "default";
+    // U3: time of day, weather and wind (the CONDITIONS screen).
+    FlightConditions conditions;
 
     bool hasPlan() const { return planKind != PlanKind::None; }
     const std::string& destAirportIdent() const {
@@ -171,7 +174,11 @@ struct FlightSetup {
 
     // The scenario that starts this flight. With a plan, `planFilePath` is the .fms that
     // writePlanFile() wrote (the Scenario only references plans by path).
+    // Leaves the conditions out: they need the airport's position (the overload below).
     Scenario buildScenario(const std::string& planFilePath) const;
+    // U3: the same with the conditions. `nowUtc` is the device's clock (REAL TIME NOW).
+    Scenario buildScenario(const std::string& planFilePath, const NavDatabase& db,
+                           const world::UtcTime& nowUtc) const;
     // Writes planFile (with the chosen approach) to `path`. False without a plan or on IO failure.
     bool writePlanFile(const std::string& path, std::string& error) const;
 };
