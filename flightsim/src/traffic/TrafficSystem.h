@@ -10,6 +10,7 @@
 
 #include "core/NavDatabase.h"
 #include "core/TerrainQuery.h"
+#include "traffic/Conflict.h"
 #include "traffic/TrafficPath.h"
 #include "traffic/TrafficTypes.h"
 
@@ -72,6 +73,11 @@ public:
     // Slot i as drawn: between the last two ticks, alpha 0..1.
     TrafficPose pose(int slot, double alpha) const;
 
+    // A3: off its path, out of the player's way.
+    bool givingWay(int slot) const;
+    // A3: in the air and lined up to land on a runway (the alert is quiet low down there).
+    bool playerOnFinal(const PlayerView& player) const;
+
     // Pinned: within 5 NM of the player, or until pinnedUntilS. Never removed or evicted.
     bool pinned(const TrafficAircraft& a, const PlayerView& player, double simTimeS) const;
     void pinUntil(std::uint32_t id, double simTimeS);  // only ever extends
@@ -124,6 +130,8 @@ private:
         bool onRoute = false;  // made here: the path follows `route`, is extended and raised
         int placement = -1;    // index into placed_
         bool placedOnGround = false;
+        TrafficPose onPath;  // the pose without giveWay; all that continues the path reads this
+        GiveWay giveWay;
     };
     struct Placed {
         TrafficPlacement at;
@@ -159,6 +167,7 @@ private:
     int enrouteCount() const;
     void startWait(double simTimeS);
     void placeScenario(double simTimeS);
+    void giveWay(int slot, const PlayerView& player, double pathRiseFps);
     TrafficPose placedPose(const Placed& p, bool onGround, double simTimeS) const;
     void finishPose(TrafficPose& pose, const TrafficType& type, TrafficState state) const;
 

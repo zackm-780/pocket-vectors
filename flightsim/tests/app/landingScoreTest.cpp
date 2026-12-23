@@ -414,6 +414,25 @@ TEST_CASE("app: a crash is an F with no points") {
         CHECK(f.last().measured);
         CHECK(f.last().contact.sinkFpm == doctest::Approx(300));
     }
+    SUBCASE("in the air over a runway: nothing was measured") {
+        Flight f;
+        f.s.altAglFt = 3000;  // a midair collision
+        f.fly(5, 300);
+        f.crash();
+        checkF(f.last());
+        CHECK_FALSE(f.last().measured);
+        CHECK_FALSE(f.last().contact.onRunway);
+        CHECK(f.last().contact.runwayIdent.empty());
+    }
+    SUBCASE("belly down on a runway") {
+        Flight f;
+        f.s.altAglFt = 11;  // where the flight model calls a B747's gear-up landing
+        f.fly(5, 300);
+        f.crash();
+        checkF(f.last());
+        CHECK(f.last().measured);
+        CHECK(f.last().contact.runwayIdent == "27");
+    }
     SUBCASE("into terrain") {
         Flight f;
         f.s.latDeg += 0.1;

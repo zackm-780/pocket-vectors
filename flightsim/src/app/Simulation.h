@@ -23,6 +23,8 @@
 #include "nav/Navigator.h"  // N5
 #include "sim/FlightModel.h"
 #include "sim/SpeedbrakeArm.h"      // F10
+#include "traffic/Collision.h"      // A3
+#include "traffic/Conflict.h"       // A3
 #include "traffic/TrafficSystem.h"  // A1
 #include "world/Weather.h"          // X1
 
@@ -67,6 +69,8 @@ public:
     // own. True when the pool was filled again.
     bool setTrafficDensity(traffic::TrafficDensity density);
     const traffic::TrafficSystem& traffic() const { return traffic_; }
+    // A3: the TRAFFIC alert, brought up to date at each traffic tick.
+    const traffic::TrafficAlert& trafficAlert() const { return trafficAlert_; }
     // Where the present moment lies between the last two traffic ticks, 0..1, for drawing.
     double trafficAlpha() const;
     // How often the pool was filled afresh; the traffic counters start again each time.
@@ -159,7 +163,11 @@ private:
     traffic::TrafficDensity trafficDefault_ = traffic::TrafficDensity::Off;
     traffic::TrafficDensity trafficDensity_ = traffic::TrafficDensity::Off;  // of this flight
     std::uint32_t trafficSeedDefault_ = 1, trafficSeed_ = 1;
-    int trafficSteps_ = 0;  // in which sim time advanced, since the last tick
+    int trafficSteps_ = 0;                // in which sim time advanced, since the last tick
+    traffic::AircraftShape playerShape_;  // A3
+    traffic::PlayerView lastPlayer_;      // A3: at the last step, for the hit test
+    double hitAlpha_ = -1;                // A3: trafficAlpha() after a collision, < 0: none
+    traffic::TrafficAlert trafficAlert_;  // A3
     unsigned trafficResets_ = 0;
     double trafficTickMaxUs_ = 0;
 };

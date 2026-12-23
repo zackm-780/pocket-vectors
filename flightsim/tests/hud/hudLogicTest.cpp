@@ -497,6 +497,58 @@ TEST_CASE("hud: warning priority order") {
     CHECK(sortedWarnings(mask, list, 2) == 2);  // respects the output limit
 }
 
+TEST_CASE("hud: the traffic caution is amber and ranks below the flying warnings (A3)") {
+    const AircraftProfile p = makeJet();
+    AircraftState s = airborneState();
+    const ControlInputs c;
+    HudOptions opt;
+    const std::uint32_t traffic = warningBit(WarningId::Traffic);
+    CHECK((activeWarnings(s, c, p, opt) & traffic) == 0);
+    opt.extraWarnings = traffic;
+    CHECK(activeWarnings(s, c, p, opt) == traffic);
+    s.crashed = true;  // CRASH stays alone
+    CHECK(activeWarnings(s, c, p, opt) == warningBit(WarningId::Crash));
+    s.crashed = false;
+    CHECK(warningSeverity(WarningId::Traffic) == Severity::Amber);
+
+    WarningId list[4];
+    for (const WarningId higher : {WarningId::PullUp, WarningId::Stall, WarningId::Terrain,
+                                   WarningId::SinkRate, WarningId::Overspeed, WarningId::Gear}) {
+        REQUIRE(sortedWarnings(traffic | warningBit(higher), list, 4) == 2);
+        CHECK(list[0] == higher);
+        CHECK(list[1] == WarningId::Traffic);
+    }
+    // The HUD shows two lines: traffic never takes one from PULL UP or STALL.
+    const std::uint32_t both = warningBit(WarningId::PullUp) | warningBit(WarningId::Stall);
+    REQUIRE(sortedWarnings(both | traffic, list, 2) == 2);
+    CHECK(list[0] == WarningId::PullUp);
+    CHECK(list[1] == WarningId::Stall);
+
+    char text[40];
+    formatWarning(text, sizeof text, WarningId::Traffic, s, "TRAFFIC 2 O'CLOCK LOW 0.8 NM");
+    CHECK(std::string(text) == "TRAFFIC 2 O'CLOCK LOW 0.8 NM");
+    formatWarning(text, sizeof text, WarningId::Traffic, s, opt.trafficText);
+    CHECK(std::string(text) == "TRAFFIC");
+    formatWarning(text, sizeof text, WarningId::Traffic, s);
+    CHECK(std::string(text) == "TRAFFIC");
+    formatWarning(text, sizeof text, WarningId::Stall, s, "TRAFFIC 2 O'CLOCK LOW 0.8 NM");
+    CHECK(std::string(text) == "STALL");
+}
+
+TEST_CASE("hud: the longest traffic line fits 640 px and has every glyph (A3)") {
+    const char* longest = "TRAFFIC 12 O'CLOCK LEVEL 0.8 NM";
+    char text[40];
+    formatWarning(text, sizeof text, WarningId::Traffic, airborneState(), longest);
+    CHECK(std::string(text) == longest);  // not cut by the HUD's line buffer
+    CHECK(StrokeFont::measure(text, TextSize::L) == doctest::Approx(372.0f));  // first line
+    CHECK(StrokeFont::measure(text, TextSize::M) == doctest::Approx(279.0f));  // second line
+    CHECK(StrokeFont::measure(text, TextSize::L) <= 640.0f);
+    const char* at = "TRAFFIC 0123456789 O'CLOCK HIGH LOW LEVEL 0.8 NM";
+    std::uint32_t cells[3];
+    for (int n = StrokeFont::nextCells(at, cells); n > 0; n = StrokeFont::nextCells(at, cells))
+        for (int i = 0; i < n; ++i) CHECK(StrokeFont::hasGlyph(cells[i]));
+}
+
 TEST_CASE("hud: stall and overspeed come from the state or from the profile limits") {
     const AircraftProfile p = makeC172();
     AircraftState s = airborneState();

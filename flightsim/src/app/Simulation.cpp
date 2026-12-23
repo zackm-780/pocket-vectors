@@ -47,6 +47,7 @@ bool Simulation::init(const Scenario& scenario, const std::string& aircraftOverr
     const std::string profilePath =
         paths_.asset("assets/aircraft/" + scenario_.aircraftId + ".ini");
     if (!loadAircraftProfile(profilePath, profile_, error)) return false;
+    playerShape_ = traffic::aircraftShape(profile_);  // A3
     if (!resolveStart(scenario_, nav_, profile_, start_, error)) return false;
     if (resumed_) applyResumeStart(*resumed_, profile_, start_);  // U5
 
@@ -288,8 +289,11 @@ void Simulation::fillTraffic() {
     weather_.meanWindAt(world::Weather::kProfileTopFtAgl, options.wind.fromTrueDeg,
                         options.wind.kt);
     traffic_.configure(options, nav_, terrain_, trafficTypes_);
-    traffic_.reset(playerView(), trafficSeed_, model_.state().simTimeS);
+    lastPlayer_ = playerView();
+    traffic_.reset(lastPlayer_, trafficSeed_, model_.state().simTimeS);
+    trafficAlert_.reset();  // A3
     trafficSteps_ = 0;
+    hitAlpha_ = -1;
     trafficTickMaxUs_ = 0;
     ++trafficResets_;
     if (traffic_.enabled())
@@ -325,15 +329,38 @@ traffic::PlayerView Simulation::playerView() const {
 }
 
 void Simulation::tickTraffic() {
-    if (++trafficSteps_ < kStepsPerTrafficTick) return;
+    const int step = ++trafficSteps_;
+    const traffic::PlayerView player = playerView();
+    // A3: what is on the screen in this step: the player from the last step to here, the traffic
+    // that much further from prev to cur. A hit ends the flight there, and the picture stays at
+    // the contact. The model ignores a hit right after a start.
+    if (!model_.state().crashed) {
+        const traffic::Hit hit = traffic::playerHit(traffic_, playerShape_, lastPlayer_, player,
+                                                    double(step - 1) / kStepsPerTrafficTick,
+                                                    double(step) / kStepsPerTrafficTick);
+        if (hit.kind != traffic::HitKind::None) {
+            model_.crash(traffic::hitReason(hit.kind));
+            if (model_.state().crashed) {
+                hitAlpha_ = hit.atShare;
+                return;
+            }
+        }
+    }
+    lastPlayer_ = player;
+    if (step < kStepsPerTrafficTick) return;
     trafficSteps_ = 0;
     const auto start = std::chrono::steady_clock::now();
-    traffic_.tick(playerView(), model_.state().simTimeS);
+    traffic_.tick(player, model_.state().simTimeS);
+    // A3: the alert, from where the traffic is now. Finding the player's final goes over the
+    // runways nearby, so it is only asked where it can quiet the alert.
+    const bool onFinal = player.altAglFt < traffic::kQuietAglFt && traffic_.playerOnFinal(player);
+    trafficAlert_.update(traffic_.aircraft(), player, onFinal, model_.state().simTimeS);
     const std::chrono::duration<double, std::micro> took = std::chrono::steady_clock::now() - start;
     trafficTickMaxUs_ = std::max(trafficTickMaxUs_, took.count());
 }
 
 double Simulation::trafficAlpha() const {
+    if (hitAlpha_ >= 0) return hitAlpha_;  // A3
     // After a crash sim time stands still, and so does the picture.
     const double share = model_.state().crashed ? 0.0 : accumulatorS_ / kSimDtS;
     return std::clamp((trafficSteps_ + share) / kStepsPerTrafficTick, 0.0, 1.0);

@@ -620,6 +620,8 @@ std::uint32_t activeWarnings(const AircraftState& s, const ControlInputs& c,
     if (opt.paused) m |= warningBit(WarningId::Paused);
     m |= opt.extraWarnings & (warningBit(WarningId::PullUp) | warningBit(WarningId::Terrain) |
                               warningBit(WarningId::SinkRate) | warningBit(WarningId::ApOff));
+    // A3: after a crash there is nothing left to avoid, so CRASH stays alone.
+    if (!s.crashed) m |= opt.extraWarnings & warningBit(WarningId::Traffic);
     return m;
 }
 
@@ -640,14 +642,16 @@ Severity warningSeverity(WarningId id) {
     case WarningId::Overspeed: return Severity::Red;
     case WarningId::Gear:
     case WarningId::ApOff:
-    case WarningId::ParkBrk: return Severity::Amber;
+    case WarningId::ParkBrk:
+    case WarningId::Traffic: return Severity::Amber;
     case WarningId::Paused:
     case WarningId::Count: break;
     }
     return Severity::White;
 }
 
-void formatWarning(char* out, int n, WarningId id, const AircraftState& s) {
+void formatWarning(char* out, int n, WarningId id, const AircraftState& s,
+                   const char* trafficText) {
     const char* text = "";
     switch (id) {
     case WarningId::Crash:
@@ -663,6 +667,7 @@ void formatWarning(char* out, int n, WarningId id, const AircraftState& s) {
     case WarningId::ApOff: text = "AP OFF"; break;
     case WarningId::ParkBrk: text = "PARK BRK"; break;
     case WarningId::Paused: text = "PAUSED"; break;
+    case WarningId::Traffic: text = trafficText && trafficText[0] ? trafficText : "TRAFFIC"; break;
     case WarningId::Count: break;
     }
     std::snprintf(out, static_cast<size_t>(n), "%s", text);

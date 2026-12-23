@@ -62,7 +62,8 @@ struct TrafficPlacement {
     std::string typeId;  // aircraft profile id
     double latDeg = 0, lonDeg = 0, altMslFt = 0;
     double trackTrueDeg = 0, gsKt = 0, durationS = 0;
-    int number = 0;  // the N of acN (0 = not given)
+    int number = 0;     // the N of acN (0 = not given)
+    bool hold = false;  // A3: acN_hold = 1: never gives way to the player
 };
 
 // Scenario [traffic]. Without the section (set = false) a headless run has no traffic.
@@ -81,6 +82,12 @@ struct TrafficOptions {
 
 // ---- aircraft types -----------------------------------------------------------------------------
 
+// A3: the size of an aircraft for the hit test (Collision.h), as its external model is drawn.
+struct AircraftShape {
+    float lengthM = 0, spanM = 0;
+    float midXM = 0;  // the middle of the fuselage, + = ahead of the reference point
+};
+
 // One kind of traffic aircraft: speeds and size from the game's own profile, the rest from
 // assets/traffic/types.ini (section = profile id).
 struct TrafficType {
@@ -88,6 +95,7 @@ struct TrafficType {
     AircraftCategory category = AircraftCategory::Piston;
     bool retractableGear = false;
     float wingspanM = 0;
+    AircraftShape shape;  // A3
     // kt IAS
     float vrKt = 0, vrefKt = 0, cruiseKt = 0;
     float minKt = 0, maxKt = 0;  // the limits a path may use: vref, and the lower of vno / vmo
@@ -151,7 +159,7 @@ struct TrafficAircraft {
 };
 
 // All that traffic knows about the player: what a radar and a controller's eyes would see. (Its
-// length comes with A3 and its airports with A5, the cards that use them.)
+// airports come with A5, the card that uses them.)
 struct PlayerView {
     double latDeg = 0, lonDeg = 0, altMslFt = 0;
     float altAglFt = 0;

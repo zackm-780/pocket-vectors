@@ -531,6 +531,7 @@ std::string scenarioToIni(const Scenario& sc) {
             for (double v : {p.latDeg, p.lonDeg, p.altMslFt, p.trackTrueDeg, p.gsKt, p.durationS})
                 out += ", " + degrees(v);
             out += "\n";
+            if (p.hold) out += "ac" + std::to_string(number) + "_hold = 1\n";  // A3
         }
     }
     {  // U3: the choices behind the time, weather and clouds above

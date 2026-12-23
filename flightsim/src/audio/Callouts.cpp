@@ -13,6 +13,7 @@ AudioEvent toneFor(AlertKind kind) {
     case AlertKind::PullUp: return makeTone(800, 0.25f, 3, 0.05f, 0.7f, 1200);
     case AlertKind::TooLowGear:
     case AlertKind::TooLowFlaps: return makeTone(600, 0.15f, 2, 0.1f, 0.6f);
+    case AlertKind::Traffic: return makeTone(950, 0.1f, 2, 0.08f, 0.55f);  // A3
     case AlertKind::Minimums: break;
     }
     return AudioControl::minimumsTone();
@@ -27,6 +28,7 @@ bool clipFor(AlertKind kind, int valueFt, VoiceClip& out) {
     case AlertKind::TooLowGear: out = VoiceClip::TooLowGear; return true;
     case AlertKind::TooLowFlaps: out = VoiceClip::TooLowFlaps; return true;
     case AlertKind::Minimums: out = VoiceClip::Minimums; return true;
+    case AlertKind::Traffic: out = VoiceClip::Traffic; return true;
     }
     return false;
 }

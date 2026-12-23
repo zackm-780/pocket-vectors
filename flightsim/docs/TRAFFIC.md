@@ -58,8 +58,9 @@ The renderer interpolates between the last two poses, so 10 Hz looks smooth.
 
 `PlayerView` is the only thing traffic knows about the player: latitude, longitude, height MSL and
 AGL, ground speed, vertical speed, true track and heading, pitch, roll, on the ground or not, and
-wingspan. Length arrives with A3. The nearest airport and the plan's destination arrive with A5 (to
-decide where to put traffic, never to guess what the player will do).
+wingspan. Its full shape, for the hit test, is kept by `Simulation` (section 8). The nearest airport
+and the plan's destination arrive with A5 (to decide where to put traffic, never to guess what the
+player will do).
 
 Traffic aircraft are **kinematic**: they follow a path with sensible speeds, climb rates and bank
 angles. They do not run JSBSim. One JSBSim aircraft costs 84–94 µs per step on the device, 120 times
@@ -236,14 +237,18 @@ until the player has left it or been still for 60 s.
   setting turns it off (TRAFFIC OFF means there is nothing to hit).
 - **Shape:** two capsules for each aircraft, one along the fuselage and one along the wing, from the
   span and length (`ExternalModelInfo`), at 90 % of the real size, so that what looks like a near
-  miss is a near miss.
-- **Test:** at 10 Hz, a sphere check first; only for pairs that could touch before the next tick,
-  the capsules are swept from the last pose to this one in steps of at most 0.5 m of relative
-  movement (up to 256). Closing at 900 kt is 46 m per tick, so without the sweep two aircraft would
-  pass through each other.
+  miss is a near miss. The tail fin has none.
+- **Test:** a sphere check first; only for pairs that could touch on the way, the capsules are swept
+  from the last pose to this one in steps of at most 0.5 m of relative movement (up to 256). Closing
+  at 900 kt is 46 m per traffic tick, so without the sweep two aircraft would pass through each
+  other. When both are on the ground, the height difference doesn't count.
+- **What was drawn is what is tested.** The picture shows traffic between its last two poses, one
+  tick behind sim time. So every sim step, the player's movement in that step is tested against each
+  aircraft over the same part of the way between those poses. After a hit the picture stops at the
+  contact: the other aircraft where it touched, the player at most one sim step past that point.
 - **Result:** the player crashes (`FlightModel::crash(reason)`), with the reason `midair collision`,
-  `hit traffic on the ground`, or `hit a parked aircraft`. The HUD, the audio and the flight log
-  already handle a crash. The other aircraft stops there.
+  `hit traffic on the ground` (when either is on the ground), or `hit a parked aircraft`. The HUD,
+  the audio and the flight log already handle a crash. The other aircraft stops there.
 - One second of grace after a start, the same as the flight model's.
 - Traffic does not collide with traffic: its separation is the runway book's job, and a test checks
   it.
@@ -253,10 +258,18 @@ until the player has left it or been still for 60 s.
 - **Alert:** when a flying aircraft would come within 0.3 NM and 500 ft in the next 30 s, the HUD
   shows `TRAFFIC` (amber) with where to look: `TRAFFIC 2 O'CLOCK LOW 0.8 NM`. The voice says
   "traffic" once. The alert repeats only for a different aircraft, or after 30 s without a threat.
-  Time acceleration drops to 1x. Quiet when both are on the ground, and below 400 ft on final.
-- **Traffic gives way:** at 45 s to the closest point it changes height by 500–1,000 ft, away from
-  the player, and slows down or turns if that is not enough. On the ground it stops when the player
-  is within 60 m ahead of it.
+  Time acceleration drops to 1x. Quiet while the player is on the ground, and below 400 ft on final.
+  A threat has to last 1 s, unless it is under 10 s away, so a wobble is not an alert. The line stays
+  5 s after the threat is over. The clock position is from the player's **heading**; LOW and HIGH are
+  beyond 300 ft, LEVEL inside it. Traffic gives way first, so with a player who holds course the
+  alert is rare; one who turns at an aircraft gets it 10 s or more before a hit.
+- **Traffic gives way** in the air: 45 s before it would come that close it changes height by
+  500–1,000 ft, away from the player, at its type's own climb or descent rate. When height is not
+  enough in the time left, it also sidesteps, by up to 0.5 NM. It stays 1,000 ft above the terrain
+  ahead. This is an offset from a path that doesn't change (`GiveWay` in `Conflict.h`), and it goes
+  back to nothing after 5 s without a conflict, when the way back is clear. Nobody gives way to a
+  player who is on the ground: that is the runway book's job (section 7).
+- **On the ground** (A6) traffic stops when the player is within 60 m ahead of it.
 - **Where shown:** on the map page and the mini nav, the 8 nearest within 10 NM as small diamonds
   with the height difference in hundreds of feet (`+05`) and an arrow when climbing or descending.
   In the world view, no labels by default: finding it out of the window is the fun.
@@ -326,7 +339,7 @@ density = normal
 seed = 7
 ; type, lat, lon, ft MSL, true track, kt, seconds
 ac1 = c172p, 45.60, -122.70, 2500, 90, 100, 270
-; A3: this one never gives way (to force a collision in a test)
+; this one never gives way (to force a collision in a test)
 ac1_hold = 1
 ; A5: airport, runway, arrivals waiting
 runway_flow = KPDX, 28R, 4
@@ -336,7 +349,7 @@ A comment takes a line of its own: a value is read as written, to the end of the
 
 `ac1` to `ac12` each place one aircraft on a straight, level line for a test or a screenshot; an
 unknown type is an error at load. Gaps are fine, and each keeps its number, also in a saved flight.
-`acN_hold` (A3) and `runway_flow` (A5) are not read yet.
+`runway_flow` (A5) is not read yet.
 Placed aircraft are scripted, like `[inputs]`: a resumed flight leaves them out, and RESTART FLIGHT
 has them again.
 

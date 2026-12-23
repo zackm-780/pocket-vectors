@@ -86,6 +86,11 @@ public:
     // U5: pounds of fuel in each tank, in the model's order. Allocates: not for every step.
     std::vector<float> fuelTanksLbs() const;
 
+    // A3 addition (additive) ----------------------------------------------------------------
+    // A crash from outside the model (a collision), the same state as one of its own. Ignored when
+    // not started, already crashed, or within the grace after a start.
+    void crash(const char* reason);
+
     // Direct JSBSim property access for tests and debugging only.
     double getProperty(const std::string& path) const;
     void setProperty(const std::string& path, double value);

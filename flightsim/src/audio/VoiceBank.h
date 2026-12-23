@@ -26,6 +26,7 @@ enum class VoiceClip : std::uint8_t {
     Terrain,
     TooLowGear,
     TooLowFlaps,
+    Traffic,  // A3
     Count
 };
 constexpr int kVoiceClipCount = static_cast<int>(VoiceClip::Count);
@@ -33,7 +34,8 @@ constexpr int kVoiceClipCount = static_cast<int>(VoiceClip::Count);
 const char* voiceClipName(VoiceClip c);  // file stem: "minimums", "2500", "sink_rate", ...
 // The callout clip for a radio altitude GpwsMonitor calls (2500 ... 10); false for others.
 bool voiceClipForFeet(int ft, VoiceClip& out);
-// Higher interrupts lower: PULL UP 5, TERRAIN 4, SINK RATE 3, TOO LOW and MINIMUMS 2, heights 1.
+// Higher interrupts lower: PULL UP 5, TERRAIN 4, SINK RATE 3; TOO LOW, MINIMUMS and TRAFFIC 2;
+// heights 1.
 int voiceClipPriority(VoiceClip c);
 
 // Parses a RIFF/WAVE file: PCM, 16-bit, mono, kSampleRateHz. Anything else is an error.

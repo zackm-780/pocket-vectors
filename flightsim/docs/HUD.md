@@ -11,6 +11,10 @@ altitudes, flaps, gear, trim, throttle and engines, brakes, nav, autopilot) must
   bright sky and dark terrain. The color setting offers green, white or amber.
 - **Caution and warning colors:** amber = caution, red = warning. These are the only non-HUD colors.
   Flashing at 2 Hz for new warnings for 3 s, then steady.
+- **Traffic caution (A3):** `TRAFFIC 2 O'CLOCK LOW 0.8 NM` is the clock position from the nose
+  (12 = ahead), `HIGH` / `LOW` beyond 300 ft (else `LEVEL`) and the distance. It shows for an
+  aircraft that would come within 0.3 NM and 500 ft in the next 30 s; the voice says "traffic" once
+  and time acceleration goes back to 1x. It is quiet on the ground and below 400 ft on final.
 - **Declutter levels** (Y button / Tab): `FULL` (everything), `STD` (no ladder numbers below ±10°, nav
   box reduced to one line), `MIN` (attitude, speed, altitude, FPV and warnings only).
 - **Feedback for every button:** a transient message (1.5 s, bottom center), e.g. `FLAPS 15`,
@@ -74,10 +78,10 @@ altitudes, flaps, gear, trim, throttle and engines, brakes, nav, autopilot) must
 | Status row 1 | 0, 434, 640, 18 | Throttle and engines, flaps, gear, trim (see §4) |
 | Status row 2 | 0, 456, 640, 18 | Speedbrake, reversers, brakes and parking brake, fuel, wind, flight time |
 | Time scale (U4) | `rightX() − 105`, 457, 18 × 12 | `2X`, `4X` or `8X` in amber, left of the flight time, while time acceleration is on; nothing at 1x. The same place in every declutter level (alone in STD and MIN), in the chase view and over the map page (`timeScaleRect`). |
-| Warnings | centered, y 300 | Highest priority first: `CRASH: <reason>`, `PULL UP`, `STALL`, `TERRAIN`, `SINK RATE`, `OVERSPEED`, `GEAR` (amber), `AP OFF` (amber flash), `PARK BRK` (amber while throttle > 50% and parking brake set), `PAUSED` |
+| Warnings | centered, y 300 | Highest priority first: `CRASH: <reason>`, `PULL UP`, `STALL`, `TERRAIN`, `SINK RATE`, `OVERSPEED`, `GEAR` (amber), `AP OFF` (amber flash), `PARK BRK` (amber while throttle > 50% and parking brake set), `PAUSED`, `TRAFFIC …` (amber, A3, §1) |
 | Messages | centered, y 330 | Transient feedback (§1) |
 | FPS readout | 16, 27, 140, 26 | Only with SHOW FPS (X3): `30 FPS 33.3 MS` and `CPU 14.1 MS` over the last second, white. Also over the map page and the chase view (`hudzones::kFpsReadout`). |
-| Mini nav | 118, 214, 140, 140 | Track-up route inset (H7), off unless `hud_mini_nav` is on (or in a QUICK FLIGHT). Aircraft symbol, magenta active leg, other legs white, next-waypoint distance, ETE, cross-track and a range ring. Hidden in MIN declutter and while the map page is open. |
+| Mini nav | 118, 214, 140, 140 | Track-up route inset (H7), off unless `hud_mini_nav` is on (or in a QUICK FLIGHT). Aircraft symbol, magenta active leg, other legs white, next-waypoint distance, ETE, cross-track and a range ring. Hidden in MIN declutter and while the map page is open. Warnings and messages are drawn over it, warnings on a dark plate. |
 
 ## 4. Status rows: required fields
 

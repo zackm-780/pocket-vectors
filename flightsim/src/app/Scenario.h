@@ -62,7 +62,8 @@ struct Scenario {
     // clear = true. Without the section the clouds setting and the METAR decide.
     world::CloudSetup clouds;
     // A1: [traffic] density = off|light|normal, seed, and ac1..ac12 = "type, lat, lon, ft MSL,
-    // true track, kt, seconds". Without the section a headless run has no traffic.
+    // true track, kt, seconds"; A3: acN_hold = 1 for one that never gives way to the player.
+    // Without the section a headless run has no traffic.
     traffic::TrafficSetup traffic;
     std::vector<ScriptEvent> inputs;  // sorted by time
 

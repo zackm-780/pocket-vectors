@@ -1177,6 +1177,32 @@ TEST_CASE("ui: the debrief's words and the best score here (U1)") {
     CHECK(debriefText(off, path).subtitle == "C172P");
 }
 
+TEST_CASE("ui: the debrief of a midair over a runway has no landing in it (A3)") {
+    const SyntheticNavDb nav;
+    const Runway* r = findRunway(nav.airport(), "27");
+    AircraftState s;
+    s.valid = true;
+    s.latDeg = r->thrLatDeg;
+    s.lonDeg = r->thrLonDeg;
+    s.altAglFt = 3000;
+    s.iasKt = s.gsKt = 100;
+    s.headingTrueRad = s.trackTrueRad = static_cast<float>(degToRad(r->headingTrueDeg));
+    LandingScorer scorer;
+    scorer.begin(AircraftProfile{}, s);
+    s.crashed = true;
+    scorer.update(s, 0.0, nav);
+    REQUIRE(scorer.last());
+
+    const DebriefText t = debriefText({*scorer.last(), 240.0, "c172p", "midair collision"}, "");
+    CHECK(t.title == "CRASHED");
+    CHECK(t.subtitle == "C172P");
+    CHECK(t.rows.empty());
+    CHECK(t.note == "MIDAIR COLLISION");
+    CHECK(t.noteWarn);
+    CHECK(t.time == "FLIGHT TIME 0:04");
+    CHECK(t.best.empty());
+}
+
 TEST_CASE("ui: the debrief's longest texts fit its panel (U1)") {
     using namespace debrieflayout;
     LandingContact c = goodContact();
