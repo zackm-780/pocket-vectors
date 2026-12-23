@@ -2,20 +2,25 @@
 // What a flight leaves on the card while it is flown: its flight log entry (U2, app/FlightLog.h) and
 // the resume files (U5, app/ResumeState.h). U1: it also scores the landings (app/LandingScore.h).
 // The app calls it when a flight starts, once per frame and on quit, in every run; only interactive
-// runs give it files to write.
+// runs give it files to write. U6: it also runs the flight's challenge (app/Challenge.h).
 //
 // One flight is one row in the log, however many times it is resumed: a flight that can be resumed
 // keeps its entry open (flightlog_open.csv) when the game quits. The entry is closed only when its
 // resume.ini is gone: when another flight has started, or at the next start of the game when there
 // is nothing left to resume.
 
+#include <functional>
 #include <string>
 
+#include "app/Challenge.h"  // U6
 #include "app/FlightLog.h"
 #include "app/LandingScore.h"  // U1
 #include "app/ResumeState.h"
 
 namespace fsim {
+
+// U6: the challenge with this id; false: there is none.
+using ChallengeLookup = std::function<bool(const std::string& id, Challenge& out)>;
 
 class FlightSession {
 public:
@@ -43,6 +48,16 @@ public:
     // U1: the flight's landing score, and its log entry so far.
     LandingScorer& landing() { return landing_; }
     const FlightLogEntry& entry() const { return recorder_.entry(); }
+    // U6: before started(). Empty path: the results are not written.
+    void setChallenges(ChallengeLookup find, std::string resultsPath) {
+        findChallenge_ = std::move(find);
+        resultsPath_ = std::move(resultsPath);
+    }
+    ChallengeRun& challenge() { return challenge_; }
+    // U6: the debrief is due (landing().debriefDue()) and challenge().active(): judges the flight.
+    // Unless a tour goes on (InProgress) the result is recorded, the challenge is over and there is
+    // nothing left to resume.
+    ChallengeDebrief finishChallenge();
 
 private:
     void recoverUnless(const std::string& startUtc);  // the open entry, when it is another flight
@@ -58,6 +73,9 @@ private:
     ResumeTracker tracker_;
     LandingScorer landing_;  // U1
     ResumeFile resume_;
+    ChallengeRun challenge_;  // U6
+    ChallengeLookup findChallenge_;
+    std::string resultsPath_;
     bool starting_ = false;      // between beforeStart() and started()
     bool resumeOnDisk_ = false;  // resume.ini holds this flight
     double lastSimS_ = 0;

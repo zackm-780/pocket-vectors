@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <utility>
 #include <vector>
 
 #include "app/Scenario.h"
@@ -10,6 +11,23 @@
 #include "core/Paths.h"
 
 namespace fsim {
+namespace {
+
+// U6: why a challenge was not passed, for the log.
+const char* failureWord(ChallengeOutcome o) {
+    switch (o) {
+    case ChallengeOutcome::Crashed: return "CRASHED";
+    case ChallengeOutcome::OffRunway: return "OFF RUNWAY";
+    case ChallengeOutcome::WrongAirport: return "WRONG AIRPORT";
+    case ChallengeOutcome::WrongRunway: return "WRONG RUNWAY";
+    case ChallengeOutcome::TooSlow: return "TOO SLOW";
+    case ChallengeOutcome::InProgress:
+    case ChallengeOutcome::Passed: break;
+    }
+    return "";
+}
+
+}  // namespace
 
 FlightLogEntry FlightSession::entryNow() const {
     FlightLogEntry e = recorder_.entry();
@@ -81,6 +99,30 @@ void FlightSession::started() {
                    recorder_.entry().airborneS > 0);
     resumeOnDisk_ = r != nullptr && !files_.resumeIni.empty();
     landing_.begin(sim_.profile(), s);  // U1: after the old flight's entry is closed
+    challenge_.stop();                  // U6
+    if (!sc.challengeId.empty()) {
+        Challenge c;
+        if (findChallenge_ && findChallenge_(sc.challengeId, c))
+            challenge_.begin(std::move(c));
+        else
+            LOG_WARN("challenge: '%s' not found, a normal flight", sc.challengeId.c_str());
+    }
+}
+
+ChallengeDebrief FlightSession::finishChallenge() {
+    ChallengeDebrief d{challenge_.challenge(), challenge_.judge(*landing_.last()), {}};
+    if (d.result.outcome == ChallengeOutcome::InProgress) return d;
+    d.news = recordChallenge(resultsPath_, d.challenge.id, d.result,
+                             formatUtcNow().substr(0, 10));  // the date
+    if (d.result.outcome == ChallengeOutcome::Passed)
+        LOG_INFO("challenge: %s %s %d", d.challenge.id.c_str(), medalLabel(d.result.medal),
+                 d.result.score);
+    else
+        LOG_INFO("challenge: %s %s", d.challenge.id.c_str(), failureWord(d.result.outcome));
+    challenge_.stop();
+    apply(ResumeTracker::Do::Remove);
+    tracker_.stop();
+    return d;
 }
 
 void FlightSession::apply(ResumeTracker::Do what) {
@@ -114,6 +156,7 @@ void FlightSession::frame(bool paused, bool gpwsWarning) {
         LOG_INFO("landing: %s  %s %s", text,
                  l.contact.onRunway ? l.contact.airportIdent.c_str() : "-",
                  l.contact.onRunway ? l.contact.runwayIdent.c_str() : "-");
+        challenge_.onContact(l, recorder_.entry().flightS);  // U6: before a crash closes the log
     }
     apply(tracker_.update(s, dtS, paused, gpwsWarning, nav_));
     if (s.crashed) {

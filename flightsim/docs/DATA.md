@@ -397,3 +397,51 @@ python3 flightsim/tools/nav/cifp.py --cifp auto --out data/nav [--airports KOTH,
 ```
 Each tool caches downloads under its `cache/` dir, can run offline from the cache, prints a summary
 (tiles written, size, time), and validates its output.
+
+## 9. Challenges
+
+A challenge is a normal scenario file (ARCHITECTURE section 9) plus a `[challenge]` section (U6,
+`src/app/Challenge.h`). The shipped ones are `assets/challenges/<id>.ini`; `--scenario` flies any
+file with the section. The id is the file's name (`a-z`, `0-9`, `_`, `-`). The scenario loader
+ignores the section. There are no inline comments.
+
+```ini
+[challenge]
+title = Coast breeze
+; two lines of at most 60 characters, separated by |
+brief = first line | second line
+; place in the list
+order = 2
+; landing | crosswind | instrument | night | glide | short_field (default landing)
+skill = crosswind
+; about how long it takes
+minutes = 4
+; airport, runway; the airport alone means any runway
+land_at = KOTH, 05
+; landing (the landing score, default) | touchdown_zone (that part alone, scaled to 100)
+score = landing
+; optional: flight time up to the touchdown
+max_minutes = 6
+; optional: a tour, different airports landed at in one flight (land_at is then optional)
+min_airports = 1
+; the score each medal needs: 0 < bronze < silver < gold <= 100
+bronze = 60
+silver = 75
+gold = 85
+```
+
+The title has at most 24 characters. A flight of a challenge ends when the aircraft has stopped after
+a landing, or a moment after a crash. No medal: a crash, a touchdown off the runway, too slow, or the
+wrong airport or runway.
+
+Results are kept in `conf/challenges.csv`, one row per challenge, rewritten when a challenge ends:
+
+```
+id,best_score,medal,tries,date
+coast_breeze,82,silver,3,2026-12-20
+```
+
+`best_score` is `-` while the challenge was never passed, `medal` is `none`, `bronze`, `silver` or
+`gold`, and `date` is that of the best score, else of the last try. A worse try keeps the best score
+and medal. Lines that do not parse are skipped, so a damaged file is replaced at the next result.
+

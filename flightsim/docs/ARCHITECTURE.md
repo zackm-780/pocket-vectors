@@ -563,6 +563,8 @@ altitude_ft = 0
 time_utc = 2026-06-21T18:00:00
 ; optional (U1, QUICK FLIGHT): route overlay and mini nav on for this flight only
 quick_flight = true
+; optional (U6): the flight is this challenge (DATA.md section 9)
+challenge = coast_breeze
 ; optional fuel (F6): full | auto (plan trip + 10 % + 45 min) | 40% | 9000 (lb); unset = as loaded
 fuel = full
 [wind]
