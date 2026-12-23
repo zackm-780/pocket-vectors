@@ -230,6 +230,43 @@ void TrafficSystem::tick(const PlayerView& player, double simTimeS) {
         createEnroute(player, simTimeS, false);
 }
 
+void TrafficSystem::setParked(int group, const ParkedAircraft* aircraft, int count) {
+    if (group < 0 || group >= kMaxParkedGroups) return;
+    ParkedGroup& g = parked_[static_cast<size_t>(group)];
+    int n = 0;
+    for (int i = 0; i < std::min(count, kMaxParked); ++i)
+        if (aircraft[i].typeIndex >= 0 && aircraft[i].typeIndex < typeCount())
+            g.aircraft[static_cast<size_t>(n++)] = aircraft[i];
+    if (n == 0 && g.count == 0) return;
+    g.count = n;
+    g.revision = ++parkedRevision_;
+
+    // The means from the first one, so that the antimeridian does not matter.
+    const TrafficPose first = n > 0 ? g.aircraft[0].pose : TrafficPose{};
+    double latDeg = 0, lonDeg = 0, altFt = 0;
+    for (int i = 0; i < n; ++i) {
+        const TrafficPose& p = g.aircraft[static_cast<size_t>(i)].pose;
+        latDeg += p.latDeg - first.latDeg;
+        lonDeg += wrap180(p.lonDeg - first.lonDeg);
+        altFt += p.altMslFt - first.altMslFt;
+    }
+    g.latDeg = first.latDeg + latDeg / std::max(n, 1);
+    g.lonDeg = wrap180(first.lonDeg + lonDeg / std::max(n, 1));
+    g.altMslFt = first.altMslFt + altFt / std::max(n, 1);
+
+    double radiusM = 0;
+    for (int i = 0; i < n; ++i) {
+        const ParkedAircraft& a = g.aircraft[static_cast<size_t>(i)];
+        const AircraftShape& s = type(a.typeIndex).shape;
+        const double halfSizeM = 0.5 * std::max(s.spanM, s.lengthM) + std::fabs(s.midXM);
+        const double awayM =
+            std::hypot(greatCircleDistM(g.latDeg, g.lonDeg, a.pose.latDeg, a.pose.lonDeg),
+                       ftToM(a.pose.altMslFt - g.altMslFt));
+        radiusM = std::max(radiusM, awayM + halfSizeM);
+    }
+    g.radiusM = static_cast<float>(radiusM);
+}
+
 int TrafficSystem::count() const {
     int n = 0;
     for (const TrafficAircraft& a : pool_) n += a.active() ? 1 : 0;
@@ -525,6 +562,7 @@ void TrafficSystem::clearPool(double simTimeS) {
         a = {};
         slots_[static_cast<size_t>(i)] = {};
     }
+    for (int i = 0; i < kMaxParkedGroups; ++i) setParked(i, nullptr, 0);
 }
 
 void TrafficSystem::post(TrafficEventKind kind, const TrafficAircraft& a, TrafficState from,

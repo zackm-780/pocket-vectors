@@ -12,6 +12,7 @@
 #include "core/TerrainQuery.h"
 #include "traffic/Callsigns.h"
 #include "traffic/Conflict.h"
+#include "traffic/ParkedAircraft.h"
 #include "traffic/TrafficPath.h"
 #include "traffic/TrafficTypes.h"
 
@@ -75,6 +76,12 @@ public:
     int typeCount() const { return static_cast<int>(types_.size()); }
     // Slot i as drawn: between the last two ticks, alpha 0..1.
     TrafficPose pose(int slot, double alpha) const;
+
+    // A6: who stands at airport `group` (0..kMaxParkedGroups - 1); the groups lie side by side.
+    const ParkedGroup& parked(int group) const { return parked_[static_cast<size_t>(group)]; }
+    // Copies the first kMaxParked (those of a type it does not have are left out). reset() and
+    // configure() empty the groups.
+    void setParked(int group, const ParkedAircraft* aircraft, int count);
 
     // A3: off its path, out of the player's way.
     bool givingWay(int slot) const;
@@ -239,6 +246,8 @@ private:
 
     std::array<TrafficAircraft, kMaxTraffic> pool_{};
     std::array<Slot, kMaxTraffic> slots_{};
+    std::array<ParkedGroup, kMaxParkedGroups> parked_{};
+    std::uint32_t parkedRevision_ = 0;  // the last one given out, never reset
     CandidateList light_, jet_;
     std::array<Removal, kRemovedRing> removals_{};
     int removalCount_ = 0;  // ever, since the reset

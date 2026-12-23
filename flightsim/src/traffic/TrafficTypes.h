@@ -85,7 +85,8 @@ struct TrafficOptions {
 // A3: the size of an aircraft for the hit test (Collision.h), as its external model is drawn.
 struct AircraftShape {
     float lengthM = 0, spanM = 0;
-    float midXM = 0;  // the middle of the fuselage, + = ahead of the reference point
+    float midXM = 0;    // the middle of the fuselage, + = ahead of the reference point
+    int triangles = 0;  // of its external model, gear down
 };
 
 // One kind of traffic aircraft: speeds and size from the game's own profile, the rest from
