@@ -705,11 +705,11 @@ SurfaceMove taxiBackMove(const FlowSite& s, double fromM, int side, double holdM
     return m;
 }
 
-ExitPlan chooseExit(const FlowSite& s, double fromM, const Spot* spots, int count) {
+ExitPlan chooseExit(const FlowSite& s, double fromM, const Spot* spots, int count, int preferSide) {
     const FieldRunways& runways = *s.runways;
     const double radiusM = std::max(15.0, 0.5 * s.type->wingspanM);
     const double wM = stopOffsetM(runways, s.runway);
-    const int preferred = apronSide(runways, s.runway);
+    const int preferred = preferSide ? preferSide : apronSide(runways, s.runway);
     const auto free = [&](int side, double xM) {
         // The last 60 m of the way off: not on or beside another runway.
         for (double outM = wM - kStopBesideM; outM <= wM; outM += 10) {
@@ -730,9 +730,12 @@ ExitPlan chooseExit(const FlowSite& s, double fromM, const Spot* spots, int coun
                 return false;
         return true;
     };
-    for (double onM = 0; fromM + onM + radiusM <= endOf(s).endM; onM += kRollOnM)
-        for (const int side : {preferred, -preferred})
-            if (free(side, fromM + onM + radiusM)) return {side, onM};
+    // A side asked for is worth rolling on for; the apron side only where both are free.
+    for (int pass = preferSide ? 0 : 1; pass < 2; ++pass)
+        for (double onM = 0; fromM + onM + radiusM <= endOf(s).endM; onM += kRollOnM)
+            for (const int side : {preferred, -preferred})
+                if ((pass == 1 || side == preferred) && free(side, fromM + onM + radiusM))
+                    return {side, onM};
     return {preferred, 0, false};
 }
 

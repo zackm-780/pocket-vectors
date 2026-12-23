@@ -133,7 +133,9 @@ struct ExitPlan {
     double rollOnM = 0;
     bool free = true;  // false: nowhere is, and this is the apron side at the end of the roll
 };
-ExitPlan chooseExit(const FlowSite& site, double fromM, const Spot* spots, int count);
+// preferSide: that side, however far on; else the other. 0: the apron side first at each place.
+ExitPlan chooseExit(const FlowSite& site, double fromM, const Spot* spots, int count,
+                    int preferSide = 0);
 
 // ---- future positions ---------------------------------------------------------------------------
 

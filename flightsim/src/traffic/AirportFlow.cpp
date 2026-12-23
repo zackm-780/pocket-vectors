@@ -40,6 +40,7 @@ constexpr double kNoLastsS = 2, kSlowFromNm = 4, kLongestFinalNm = 8;
 constexpr double kOffNm = 2, kOffM = 100, kOffFt = 100;  // given way: go around
 constexpr double kOffNearNm = 0.5, kOffNearM = 5, kOffNearFt = 30;
 constexpr double kPlayerStaysS = 60, kPlayerEntersS = 30;
+constexpr double kBesideM = 250;  // of the centerline: the player is watching from there
 constexpr float kRejectVr = 0.6f;
 // Leftovers.
 constexpr double kUnseenNm = 1.5, kSeenS = 90, kHoldS = 480;
@@ -400,6 +401,14 @@ struct AirportFlow::Impl {
         }
         return n;
     }
+    // One who watches from beside the runway keeps the view and the way back: not that side.
+    int exitSide(const Field& f, int runway) const {
+        if (!player().onGround) return 0;
+        const RunwayPos p = f.runways.position(runway, player().latDeg, player().lonDeg);
+        const RunwayEnd& r = f.runways[runway];
+        if (p.alongM < r.startM || p.alongM > r.endM || std::fabs(p.rightM) > kBesideM) return 0;
+        return p.rightM > 0 ? -1 : 1;
+    }
     // The landing, the exit and the times behind an air path flown from distM at startS. False when
     // the type can't land off it or finds no place to leave the runway.
     bool landing(const FlowSite& s, const Field& f, const AirPath& a, double distM, double startS,
@@ -407,7 +416,8 @@ struct AirportFlow::Impl {
         if (!landingMove(s, a.path.sample(a.path.lengthM()), out.move)) return false;
         std::array<Spot, kMaxTraffic + 1> taken;
         const double endM = out.move.alongM(out.move.durationS);
-        const ExitPlan exit = chooseExit(s, endM, taken.data(), spots(f, self, taken));
+        const ExitPlan exit =
+            chooseExit(s, endM, taken.data(), spots(f, self, taken), exitSide(f, s.runway));
         if (!exit.free) return false;
         out.etaS = startS + secondsToGo(a.path, distM, a.thrM, limitKt, gsKt);
         out.occS = pastThresholdS(a, *s.type) + out.move.durationS +
@@ -710,7 +720,8 @@ struct AirportFlow::Impl {
         const Field& f = fieldOf(p);
         const FlowSite s = site(p);
         std::array<Spot, kMaxTraffic + 1> taken;
-        ExitPlan exit = chooseExit(s, fromM, taken.data(), spots(f, &p, taken));
+        ExitPlan exit =
+            chooseExit(s, fromM, taken.data(), spots(f, &p, taken), exitSide(f, p.runway));
         if (!exit.free)  // nowhere is: at the far end
             exit.rollOnM = std::max(0.0, f.runways[p.runway].endM - fromM -
                                              std::max(15.0, 0.5 * s.type->wingspanM));
@@ -1126,7 +1137,8 @@ struct AirportFlow::Impl {
         const FlowSite s = site(f, f.runway, typeIndex);
         const double fromM = 0.5 * f.runways[f.runway].endM;
         std::array<Spot, kMaxTraffic + 1> taken;
-        const ExitPlan exit = chooseExit(s, fromM, taken.data(), spots(f, nullptr, taken));
+        const ExitPlan exit =
+            chooseExit(s, fromM, taken.data(), spots(f, nullptr, taken), exitSide(f, f.runway));
         const SurfaceMove m = vacateMove(s, fromM, exit.rollOnM, exit.side);
         const TrafficPose pose = m.pose(s, m.durationS);
         if (!exit.free) return false;
