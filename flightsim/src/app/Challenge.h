@@ -23,6 +23,9 @@ namespace fsim {
 class NavDatabase;
 struct Airport;
 struct Runway;
+namespace terrain {
+class TerrainPack;
+}
 
 enum class ChallengeSkill { Landing, Crosswind, Instrument, Night, Glide, ShortField };
 enum class ChallengeMeasure { Landing, TouchdownZone };  // what the score is
@@ -147,6 +150,10 @@ constexpr float kRandomRunwayFactor = 1.3f, kRandomRadiusNm = 150.0f, kRandomFin
 // Ground elevation (ft MSL) under a point, nullopt where the terrain pack has none. An empty
 // function: the terrain is not checked.
 using GroundElevFn = std::function<std::optional<float>(double latDeg, double lonDeg)>;
+
+// The ground from the pack's tiles, read where asked (the finest level there): the terrain service
+// only holds the tiles around the aircraft. Blocking file IO, for menus. `pack` must outlive it.
+GroundElevFn packGroundElevFn(const terrain::TerrainPack& pack);
 
 struct LandingSite {
     const Airport* airport = nullptr;

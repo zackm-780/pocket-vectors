@@ -193,6 +193,10 @@ TEST_CASE("conditions: a chosen weather beats the CLOUDS setting, except OFF") {
     CHECK(cloudModeForFlight(CloudMode::Overcast, chosen) == CloudMode::Auto);
     CHECK(cloudModeForFlight(CloudMode::Off, chosen) == CloudMode::Off);
     CHECK(cloudModeForFlight(CloudMode::Overcast, reported) == CloudMode::Overcast);
+    Scenario challenge = reported;  // U6: its clouds are its own
+    challenge.challengeId = "first_landing";
+    CHECK(cloudModeForFlight(CloudMode::Overcast, challenge) == CloudMode::Auto);
+    CHECK(cloudModeForFlight(CloudMode::Off, challenge) == CloudMode::Off);
 }
 
 TEST_CASE("conditions: wind speeds, and the side it comes from on runways 01, 18 and 36") {

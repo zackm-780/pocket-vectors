@@ -52,6 +52,43 @@ std::unique_ptr<Screen> makeFlightPlanScreen(const MenuSystem& menu);
 // `onYes` empty = information box with a single OK button.
 std::unique_ptr<Screen> makeConfirmScreen(const std::string& message,
                                           std::function<void(MenuSystem&)> onYes);
+// ---- U6: challenges -------------------------------------------------------------------------------
+
+// Gold, silver and bronze as drawn here and in the debrief; `none` without a medal.
+Color medalColor(Medal medal, const Color& none);
+// The installed pack has its airports, runways and approach.
+bool challengeFlyable(const MenuSystem& menu, const Challenge& c);
+
+// Layout in virtual px; x from the content's left edge (the tests check that the texts fit).
+namespace challengelayout {
+constexpr float kRowH = 22.0f;
+constexpr int kRows = 11;  // ten challenges and RANDOM LANDING; more scroll
+constexpr float kLengthRight = 326.0f, kMedalRight = 550.0f;  // the two right columns
+constexpr float kRuleY = 321.0f;                              // between the list and the details
+constexpr float kBriefY = 338.0f, kBriefStepY = 16.0f;        // baselines
+constexpr float kInfoY = 370.0f, kInfoStepY = 13.0f;
+constexpr int kInfoLines = 6;  // a long first line and weather take two each
+}  // namespace challengelayout
+
+struct ChallengeItem {                     // a row and its details
+    std::optional<Challenge> challenge;    // none: RANDOM LANDING
+    std::string title, length, medalText;  // "4 MIN"; "GOLD 92", "-", "NOT IN THIS DATA PACK"
+    Medal medal = Medal::None;
+    bool flyable = true;
+    std::string brief[kChallengeBriefLines];
+    std::vector<std::string> info;  // the small lines under the brief
+};
+struct ChallengeList {
+    std::string subtitle;
+    std::vector<ChallengeItem> items;  // RANDOM LANDING last
+    int selected = 0;                  // on opening
+};
+// What the screen shows: reads the challenge files and the results. `selectId` is selected when it
+// can be flown, else the first one without a medal.
+ChallengeList challengeList(const MenuSystem& menu, const std::string& selectId = "");
+std::unique_ptr<Screen> makeChallengeScreen(const MenuSystem& menu,
+                                            const std::string& selectId = "");
+
 // ---- U1: the debrief ------------------------------------------------------------------------------
 
 // Layout in virtual px from the panel's left edge (the tests check that the longest texts fit).
@@ -72,6 +109,10 @@ struct DebriefText {
     std::string note;              // the hint for the worst part, or the crash reason
     bool noteWarn = false;
     std::string time, best;  // best: the best score logged at this runway, empty = not shown
+    // U6: a challenge's medal line (empty otherwise); `best` is then the challenge's.
+    std::string medalLine;
+    Medal medal = Medal::None;
+    bool failed = false;
 };
 // What the screen shows. Reads the flight log for the best score (empty path: no log).
 DebriefText debriefText(const LandingDebrief& debrief, const std::string& flightLogPath);

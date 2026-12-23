@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <random>
 #include <utility>
 
@@ -18,6 +19,7 @@
 #include "core/Paths.h"
 #include "core/SyntheticNavDb.h"
 #include "core/Units.h"
+#include "world/terrain/TerrainPack.h"
 
 namespace fsim {
 namespace {
@@ -53,6 +55,7 @@ constexpr double kPistonBrakeFtps2 = 7.0, kOtherBrakeFtps2 = 8.0;
 constexpr float kNoVrefKt = 70.0f;
 constexpr double kFinalStepNm = 0.25, kFinalFirstNm = 0.5;
 constexpr double kMaxClearanceFt = 500.0;
+constexpr size_t kPackTilesKept = 6;  // a 5 NM final crosses two or three
 // ---------------------------------------------------------------------------------------------------
 
 bool validId(const std::string& id) {
@@ -381,6 +384,31 @@ float landingDistanceFt(const AircraftProfile& p) {
     const double brakeFtps2 =
         p.category == AircraftCategory::Piston ? kPistonBrakeFtps2 : kOtherBrakeFtps2;
     return static_cast<float>(airFt + vFtps * kFlareS + vFtps * vFtps / (2.0 * brakeFtps2));
+}
+
+GroundElevFn packGroundElevFn(const terrain::TerrainPack& pack) {
+    using Tile = std::shared_ptr<const terrain::TerrainTile>;
+    auto kept = std::make_shared<std::vector<Tile>>();  // the last tiles read, oldest first
+    return [&pack, kept](double latDeg, double lonDeg) -> std::optional<float> {
+        // A void or a damaged tile: the next coarser level answers, as in the terrain service.
+        for (int k = pack.finestLevelAt(latDeg, lonDeg); k >= 0; --k) {
+            const terrain::TileId id = terrain::tileAt(k, latDeg, lonDeg);
+            if (!pack.hasTile(id)) continue;
+            const auto hit = std::find_if(kept->begin(), kept->end(),
+                                          [&](const Tile& t) { return t->id == id; });
+            Tile tile = hit != kept->end() ? *hit : nullptr;
+            if (!tile) {
+                std::string error;
+                tile = pack.loadTile(id, false, error);
+                if (!tile) continue;
+                if (kept->size() >= kPackTilesKept) kept->erase(kept->begin());
+                kept->push_back(tile);
+            }
+            float elevM = 0;
+            if (tile->sampleHeightM(latDeg, lonDeg, elevM)) return static_cast<float>(mToFt(elevM));
+        }
+        return std::nullopt;
+    };
 }
 
 LandingSite pickRandomLanding(const NavDatabase& nav, double latDeg, double lonDeg, float neededFt,

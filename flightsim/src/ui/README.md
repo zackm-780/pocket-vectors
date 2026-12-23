@@ -15,19 +15,27 @@ the logic: `ListNav`, `OnScreenKeyboard`, `FlightSetup` and the screens are unit
 | `FlightConditions.*` | the CONDITIONS choices (time of day, weather, wind) to `Scenario` fields and back (`[conditions]`), SURPRISE ME, and the clock that moves the sun (U3) |
 | `MenuSystem.*` | screen stack, deferred navigation, canned screens (`--menu`), start / restart / quit results |
 | `SetupScreens.cpp`, `PlanScreens.cpp`, `FlightScreens.cpp` | main menu, new flight hub, aircraft, airport search, runway, start type, plan, plan files, approach; settings, pause menu, in-flight flight plan |
-| `DebriefScreen.cpp` | the debrief after a landing or a crash (U1) |
+| `DebriefScreen.cpp` | the debrief after a landing or a crash (U1), with a challenge's medal (U6) |
+| `ChallengeScreen.cpp` | the challenges and RANDOM LANDING (U6) |
 | `UiPainter.*` | theme (accent follows the HUD color setting), lists, keyboard, dialogs |
 
 ## Flow
 * No `--scenario` and no `--resume` on an interactive run (the device launch): main menu with
   `RESUME: C172P, 42 NM TO KOTH` when there is a flight to go on with (U5, `MenuEnv::loadResume`),
   else Fly last flight again (when `<conf>/last_flight.ini` exists), then Quick flight, New flight,
-  Flight log, Settings, Help, Quit. Without either, Quick flight is the first row. Quick flight (U1,
+  Challenges, Flight log, Settings, Help, Quit (Challenges is under New flight). Without either,
+  Quick flight is the first row. Quick flight (U1,
   `MenuSystem::quickFlightScenario`) is the c172p on a 6 NM ILS final to KPDX 28L, or XTST 27. `--scenario`
   runs go straight into the flight; headless runs never see a menu.
 * Debrief (U1, `MenuSystem::openDebrief`, over the flight): the score's five parts with a hint, or
   the crash reason, the flight time and the best score at this runway; Fly it again, Continue (not
   after a crash), New flight, Quit to menu.
+* Challenges (U6, `challengeList`): one row per file of `assets/challenges/` with its length and
+  best medal (`<conf>/challenges.csv`), dimmed when the data pack lacks an airport, runway or
+  approach, and RANDOM LANDING last (`MenuSystem::randomLandingScenario`, with the NEW FLIGHT
+  aircraft). The selected row's brief, aircraft, weather and medal scores are under the list; A
+  starts it. Its debrief has the medal line and Fly it again, Next challenge, Challenges, Quit to
+  menu; B goes to the list.
 * New flight hub: aircraft, airport (keyboard search, empty text shows the nearest airports),
   runway (both ends), start (runway, 2 / 6 / 10 NM final, in the air at an altitude), flight plan
   (`.fms` file, or a quick direct plan from the start airport to a destination runway), approach
@@ -54,5 +62,5 @@ screens that sit over a flight): `main`, `setup`, `aircraft`, `airport[:TEXT]` (
 N11b's plan edits over a flight: `directto:IDENT` (the search screen's Direct-To, then the flight
 resumes with its HUD message), `newdest:ICAO` (the KEEP ROUTE / CLEAR ROUTE prompt) and
 `flightplan:newdest:ICAO` (the FLIGHT PLAN screen after a CLEAR ROUTE, with its UNDO row),
-`help[:controls[:PAGE]|buttons|howto[:ID]|about]`. Example:
+`help[:controls[:PAGE]|buttons|howto[:ID]|about]`, `challenges[:ID]` (that one selected). Example:
 `flightsim --data-dir data --scenario assets/scenarios/c172_cruise_kpdx_koth_plan.ini --menu pause --frames 5 --screenshot /tmp/pause.png`.
