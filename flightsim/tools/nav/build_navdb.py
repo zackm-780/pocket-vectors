@@ -2,14 +2,16 @@
 """Build the flight sim nav database (DATA.md section 5-6).
 
 Sources: OurAirports CSVs (airports, runways, navaids), WMM2025 (magnetic variation grid) and,
-optionally, the FAA NASR 28-day subscription (ILS, fixes, airways). Downloads are cached under
-``cache/`` next to this script and the build can run entirely offline from that cache.
+optionally, the FAA NASR 28-day subscription (ILS, fixes, airways, airport operations).
+Downloads are cached under ``cache/`` next to this script and the build can run entirely offline
+from that cache.
 
 Examples:
     build_navdb.py --out data/nav                         # OurAirports + WMM
     build_navdb.py --out data/nav --faa-nasr auto         # + current FAA cycle, downloaded
     build_navdb.py --out data/nav --faa-nasr NASR.zip     # + a NASR CSV zip or directory
     build_navdb.py --out data/nav --offline --faa-nasr auto   # cache only, no network
+    build_navdb.py --out data/nav --faa-nasr auto --ops-bbox=-124.8,37.0,-120.8,48.2
 """
 from __future__ import annotations
 
@@ -154,7 +156,10 @@ def locate_nasr(arg: str, offline: bool, todayIso: str) -> tuple[nasr.NasrSource
         else:
             raise BuildError("--offline --faa-nasr auto: no complete NASR set in the cache")
         d = dt.datetime.strptime(pre, "%d_%b_%Y").date().isoformat()
+        subjects = [s for s in nasr.SUBJECTS + nasr.OPS_SUBJECTS
+                    if (CACHE / f"{pre}_{s}_CSV.zip").exists()]
     else:
+        subjects = list(nasr.SUBJECTS + nasr.OPS_SUBJECTS)
         dates: list[str] = []
         try:
             html = http_get(nasr.INDEX_URL, timeout=60).decode("utf-8", "replace")
@@ -166,7 +171,7 @@ def locate_nasr(arg: str, offline: bool, todayIso: str) -> tuple[nasr.NasrSource
         d = None
         for c in cycles + [x for x in _anchor_cycles(todayIso) if x not in cycles]:
             try:
-                for s in nasr.SUBJECTS:
+                for s in subjects:
                     url = nasr.csv_zip_url(c, s)
                     name = url.rsplit("/", 1)[1]
                     cached_download(name, url, False, None)
@@ -176,8 +181,8 @@ def locate_nasr(arg: str, offline: bool, todayIso: str) -> tuple[nasr.NasrSource
                 print(f"  note: NASR cycle {c} not downloadable ({ex}); trying previous", file=sys.stderr)
         if d is None:
             raise BuildError("could not download an FAA NASR cycle (use --faa-nasr <zip> or omit)")
-    # assemble a source over the three zips
-    paths = [CACHE / nasr.csv_zip_url(d, s).rsplit("/", 1)[1] for s in nasr.SUBJECTS]
+    # assemble a source over the subject zips
+    paths = [CACHE / nasr.csv_zip_url(d, s).rsplit("/", 1)[1] for s in subjects]
     holder = _MultiSource([nasr.NasrSource(p) for p in paths])
     return holder, d  # type: ignore[return-value]
 
@@ -210,7 +215,8 @@ class _MultiSource:
 # --------------------------------------------------------------------------------------------
 def build(out: Path, faaNasr: str | None, offline: bool, createdUtc: str | None,
           identHeading: bool = True, wmmYear: float | None = None, quiet: bool = False,
-          cifpSource: str | None = None, cifpAirports: str | None = None) -> dict:
+          cifpSource: str | None = None, cifpAirports: str | None = None,
+          opsBbox: tuple[float, float, float, float] | None = None) -> dict:
     t0 = time.time()
     log = (lambda *a: None) if quiet else (lambda *a: print(*a, flush=True))
     now = dt.datetime.now(dt.timezone.utc)
@@ -250,8 +256,11 @@ def build(out: Path, faaNasr: str | None, offline: bool, createdUtc: str | None,
     ils: list[dict] = []
     fixes: list[dict] = []
     airways: list[dict] = []
+    ops: list[dict] = []
+    opsDate = ""
     istats: Counter = Counter()
     astats: Counter = Counter()
+    ostats: Counter = Counter()
     wrote = {}
     if faaNasr:
         log(f"[4/5] FAA NASR ({faaNasr})")
@@ -273,6 +282,17 @@ def build(out: Path, faaNasr: str | None, offline: bool, createdUtc: str | None,
             airways, astats = nasr.build_airways(src.rows("AWY_SEG_ALT.csv"), fixes, navaids)
         elif src.has("AWY_SEG_ALT.csv"):
             print("  warning: airways need fixes.csv; airways.csv not written", file=sys.stderr)
+        missing = [n for n in nasr.OPS_FILES if not src.has(n)]
+        if missing:
+            print(f"  warning: {', '.join(missing)} not found; airport_ops.csv not written",
+                  file=sys.stderr)
+        else:
+            aptBase = src.rows("APT_BASE.csv")
+            ops, ostats = nasr.build_airport_ops(aptBase, src.rows("APT_RWY_END.csv"),
+                                                 src.rows("ATC_BASE.csv"), src.rows("FRQ.csv"),
+                                                 apByIdent, idMap, opsBbox)
+            if ops:
+                opsDate = aptBase[0].get("EFF_DATE", "").replace("/", "-") or nasrDate
         # has_ils: 1 if the airport has an NASR ILS/LOC record, 0 for other US-territory airports
         usC = {"US", "PR", "VI", "GU", "MP", "AS", "UM"}
         withIls = {r["airport_ident"] for r in ils}
@@ -298,6 +318,11 @@ def build(out: Path, faaNasr: str | None, offline: bool, createdUtc: str | None,
             write_csv(out / "fixes.csv", schema.FIXES_COLS, fixes)
         if airways:
             write_csv(out / "airways.csv", schema.AIRWAYS_COLS, airways)
+    if ops:
+        write_csv(out / "airport_ops.csv", schema.AIRPORT_OPS_COLS, ops)
+    else:
+        (out / "airport_ops.csv").unlink(missing_ok=True)
+    opsSource = f"airport_ops = {opsDate}\n" if ops else ""
     (out / "nav.ini").write_text(
         "[nav]\n"
         f"format = {schema.FORMAT_NAME}\n"
@@ -306,6 +331,7 @@ def build(out: Path, faaNasr: str | None, offline: bool, createdUtc: str | None,
         "[sources]\n"
         f"ourairports = {ourDate}\n"
         f"faa_nasr = {nasrDate}\n"
+        f"{opsSource}"
         "faa_cifp =\n"
         f"wmm = WMM2025, epoch used {year:.3f}\n"
         "[attribution]\n"
@@ -337,24 +363,45 @@ def build(out: Path, faaNasr: str | None, offline: bool, createdUtc: str | None,
         log(f"  fixes.csv    : {len(fixes):>7} rows")
         log(f"  airways.csv  : {len(airways):>7} rows ({astats['airways']} airways, "
             f"{astats['unresolved_points']} unresolved points)")
+        log(f"  airport_ops.csv : {len(ops):>4} rows")
     log("  magvar.bin   : 181 x 361 grid, epoch %.3f" % year)
     log("runway stats: " + ", ".join(f"{k}={v}" for k, v in sorted(rstats.items())))
     if istats:
         log("ils stats   : " + ", ".join(f"{k}={v}" for k, v in sorted(istats.items())))
+    if ostats:
+        log("ops stats   : " + ", ".join(f"{k}={v}" for k, v in sorted(ostats.items())))
     log("file sizes  : " + ", ".join(f"{p.name} {p.stat().st_size / 1024:.0f} KiB" for p in files))
     log(f"sources     : ourairports {ourDate}, faa_nasr {nasrDate or '-'}, WMM2025")
     log(f"elapsed     : {elapsed:.1f} s")
     return {"airports": len(airports), "runways": len(runways), "navaids": len(navaids),
-            "ils": len(ils), "fixes": len(fixes), "airways": len(airways), "stats": rstats}
+            "ils": len(ils), "fixes": len(fixes), "airways": len(airways), "airportOps": len(ops),
+            "stats": rstats}
+
+
+def parse_bbox(text: str) -> tuple[float, float, float, float]:
+    """"W,S,E,N" in degrees; west > east crosses 180, as in build_terrain.py."""
+    try:
+        west, south, east, north = (float(v) for v in text.split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r}: expected west,south,east,north in degrees")
+    if not (-180 <= west <= 180 and -180 <= east <= 180 and -90 <= south < north <= 90):
+        raise argparse.ArgumentTypeError(f"{text!r}: west/east within -180..180 and "
+                                         "-90 <= south < north <= 90")
+    return west, south, east, north
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", required=True, type=Path, help="output directory (created), e.g. data/nav")
     ap.add_argument("--faa-nasr", metavar="ZIP|DIR|auto", default=None,
-                    help="add FAA NASR data (ils.csv, fixes.csv, airways.csv). 'auto' downloads the "
-                         "current 28-day cycle CSV zips; or give a zip/directory that contains "
-                         "ILS_BASE.csv, FIX_BASE.csv, AWY_SEG_ALT.csv (nested zips are searched)")
+                    help="add FAA NASR data (ils.csv, fixes.csv, airways.csv, airport_ops.csv). "
+                         "'auto' downloads the current 28-day cycle CSV zips; or give a "
+                         "zip/directory that contains ILS_BASE.csv, FIX_BASE.csv, AWY_SEG_ALT.csv "
+                         "and, for airport_ops.csv, APT_BASE.csv, APT_RWY_END.csv, ATC_BASE.csv, "
+                         "FRQ.csv (nested zips are searched)")
+    ap.add_argument("--ops-bbox", metavar="W,S,E,N", type=parse_bbox, default=None,
+                    help="limit airport_ops.csv to this box in degrees; write it as "
+                         "--ops-bbox=W,S,E,N (default: every airport)")
     ap.add_argument("--offline", action="store_true",
                     help="never touch the network: use only files already in cache/")
     ap.add_argument("--no-ident-heading", action="store_true",
@@ -373,7 +420,7 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     try:
         build(a.out, a.faa_nasr, a.offline, a.created_utc, not a.no_ident_heading, a.magvar_epoch,
-              cifpSource=a.cifp, cifpAirports=a.cifp_airports)
+              cifpSource=a.cifp, cifpAirports=a.cifp_airports, opsBbox=a.ops_bbox)
     except BuildError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

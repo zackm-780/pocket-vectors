@@ -17,7 +17,7 @@
 | Elevation 90 m | Copernicus DEM **GLO-90**, bucket `copernicus-dem-90m` | Same as GLO-30 | W3 (world layer, GLO-30 gaps) |
 | Land cover | **ESA WorldCover 10 m 2021 v200**, bucket `esa-worldcover` (3°×3° tiles) | CC BY 4.0 | W3 |
 | Airports, runways, navaids | **OurAirports** CSVs: `airports.csv`, `runways.csv`, `navaids.csv` from `https://davidmegginson.github.io/ourairports-data/` | Public domain | N1 |
-| ILS, fixes, airways (US) | **FAA NASR** 28-day subscription, CSV format | US Government, public domain | N1 |
+| ILS, fixes, airways, airport operations (US) | **FAA NASR** 28-day subscription, CSV format | US Government, public domain | N1 |
 | Instrument procedures (US) | **FAA CIFP**, ARINC 424 | US Government, public domain | N4 |
 | Magnetic variation | **WMM2025** (NOAA NCEI) | Public domain | N1 |
 | Taxiways, aprons | **OpenStreetMap** `aeroway=taxiway / taxilane / apron` via the Overpass API, extracted by `tools/nav/osm_taxiways.py` ([TAXIWAYS.md](TAXIWAYS.md)) | **ODbL 1.0**: attribution "© OpenStreetMap contributors"; the extracted files are shared under ODbL (PLAN D23) | W8a |
@@ -39,6 +39,7 @@ data/
     nav.ini                      # §5.1
     airports.csv  runways.csv  navaids.csv
     ils.csv  fixes.csv  airways.csv          # US/FAA, optional
+    airport_ops.csv              # §5.11 towers, frequencies, pattern; US/FAA, optional
     taxiways.csv  aprons.csv  TAXIWAYS-ODbL.txt   # §5.8-5.10, OpenStreetMap (ODbL), optional
     magvar.bin                   # §6
     procedures/{ICAO}.proc       # §7 (N4)
@@ -150,6 +151,7 @@ created_utc = …
 [sources]
 ourairports = <download date>
 faa_nasr = <cycle effective date or empty>
+airport_ops = <cycle effective date; the line is there only with airport_ops.csv (§5.11)>
 faa_cifp = <cycle or empty>
 wmm = WMM2025, epoch used <decimal year>
 ```
@@ -219,6 +221,37 @@ wmm = WMM2025, epoch used <decimal year>
   rest of the pack keeps its own terms (a collective database, [TAXIWAYS.md](TAXIWAYS.md) §2).
   `nav.ini` `[sources]` gets `osm_taxiways = <extraction date>`.
 - Packs without these files (before 1.3) load unchanged: airports then draw a generic apron.
+
+### 5.11 `airport_ops.csv` (FAA NASR, US, optional)
+`airport_ident,tower_call,tower_hours,approach_call,tower_mhz,ground_mhz,ctaf_mhz,atis_mhz,pattern_alt_msl_ft,right_traffic`
+- One row per airport of `airports.csv` with anything to say, sorted by ident. Empty field =
+  unknown.
+- Sources (same cycle as §5.5–5.7): `APT_BASE` (`TWR_TYPE_CODE`, `ELEV`, `TPA`), `APT_RWY_END`
+  (`RIGHT_HAND_TRAFFIC_PAT_FLAG`), `ATC_BASE` (`TWR_CALL`, `TWR_HRS`,
+  `PRIMARY_APCH_RADIO_CALL`) and `FRQ`.
+- Join: `ICAO_ID` when the pack has that ident, else `ARPT_ID` mapped as for ILS. FAA ids get
+  reused, so the FAA position must lie within 3 NM of the pack's airport. If two match, the
+  nearer one counts. The other three files join by the FAA id.
+- `tower_call` (for example `NORTH BEND`, without `TOWER`): non-empty means the field has a tower
+  (`TWR_TYPE_CODE` starts with `ATCT`). Without one, `tower_call`, `tower_hours`, `tower_mhz` and
+  `ground_mhz` are empty.
+- `tower_hours`: local clock time as published (`0700-2100`, `24`). Some military fields publish
+  free text or UTC times.
+- `approach_call`: as published, also for fields without a tower. A name ending in `ARTCC` is a
+  center.
+- Frequencies are VHF voice in MHz (118 ≤ f < 137) from `FRQ` `FREQ_USE`: tower `LCL/P`, ground
+  `GND/P` (both with or without `IC`), CTAF, `ATIS` or `D-ATIS`. Of several: not a helicopter or
+  departure sector, then the initial contact one, then the lowest.
+- `pattern_alt_msl_ft`: `TPA` is a height above the field (FAA layout: "Traffic Pattern Altitude
+  (Whole Feet AGL)"), so the value is `ELEV` + `TPA`. A few rows hold MSL there: when `TPA` is
+  outside 400–2000 ft but `TPA` − `ELEV` is inside, `TPA` is used as it is. Otherwise empty.
+- `right_traffic`: runway idents with right-hand traffic, space separated (`28R 10R`). Water,
+  glider and helicopter ends are left out. A few may be missing from `runways.csv`.
+- What the game assumes when a value is unknown: pattern 1,000 ft above the field for light
+  aircraft and 1,500 ft for jets, left traffic, no tower.
+- Our packs limit the file to the region box (`build_navdb.py --ops-bbox`): the whole US is about
+  7,400 rows and 200 KB, `sea_sfo` under 10 KB.
+- Packs without this file load unchanged.
 
 ## 6. `magvar.bin`
 - Header: 8 bytes ASCII `MAGVAR01`, then little-endian `float32 epochYear`, `int16 latMinDeg(-90)`,

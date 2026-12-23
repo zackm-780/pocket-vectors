@@ -10,6 +10,7 @@ python3 build_navdb.py --out ../../data/nav --faa-nasr auto      # OurAirports +
 python3 build_navdb.py --out ../../data/nav                      # OurAirports + WMM2025 only
 python3 build_navdb.py --out ../../data/nav --offline --faa-nasr auto   # cache only, no network
 python3 build_navdb.py --out ../../data/nav --faa-nasr NASR_CSV.zip     # a zip/dir you downloaded yourself
+python3 build_navdb.py --out ../../data/nav --faa-nasr auto --ops-bbox=-124.8,37.0,-120.8,48.2   # airport_ops.csv for a region
 python3 validate_navdb.py ../../data/nav --spot-checks --wmm-selftest   # schema + KSFO/KPDX/KOTH checks
 python3 -m unittest -v                                           # offline unit tests (fixtures)
 ```
@@ -21,9 +22,9 @@ file sizes and timing. Output is deterministic (only `nav.ini` `created_utc` cha
 
 | File | Purpose |
 |---|---|
-| `build_navdb.py` | CLI: downloads (cached), orchestrates, writes `airports/runways/navaids/ils/fixes/airways.csv`, `nav.ini`, `magvar.bin` |
+| `build_navdb.py` | CLI: downloads (cached), orchestrates, writes `airports/runways/navaids/ils/fixes/airways/airport_ops.csv`, `nav.ini`, `magvar.bin` |
 | `ourairports.py` | OurAirports rows -> airports, runways (one row per landing direction), navaids |
-| `nasr.py` | FAA NASR CSV -> ils, fixes, airways; cycle/URL helpers |
+| `nasr.py` | FAA NASR CSV -> ils, fixes, airways, airport operations (DATA.md 5.11); cycle/URL helpers |
 | `wmm.py` | WMM2025 in pure Python, `magvar.bin` writer/reader, NOAA test-value self-test |
 | `navgeo.py`, `schema.py` | geodesy helpers; column lists (single source of truth) |
 | `cifp.py`, `cifp_proc.py` | FAA CIFP (ARINC 424-18) -> `procedures/{ICAO}.proc` (WP N4, see "CIFP" below); `.proc` model, writer, reference reader |
@@ -40,12 +41,15 @@ file sizes and timing. Output is deterministic (only `nav.ini` `created_utc` cha
 | WMM2025 coefficients | `https://www.ncei.noaa.gov/sites/default/files/2025-01/WMM2025COF.zip` (contains `WMM.COF`, `WMM2025_TEST_VALUES.txt`) | The old `ngdc.noaa.gov/geomag/WMM/data/WMM2025/...` path is 404. Test values: `https://www.ncei.noaa.gov/sites/default/files/2025-02/WMM2025_TEST_VALUES.txt`. Vendored in `wmm/`; epoch 2025.0, valid to 2030.0 |
 | FAA NASR landing page | `https://www.faa.gov/air_traffic/flight_info/aeronav/aero_data/NASR_Subscription/` | Links the current and next cycle as `.../NASR_Subscription/YYYY-MM-DD` |
 | FAA NASR CSV per subject | `https://nfdc.faa.gov/webContent/28DaySub/extra/DD_Mon_YYYY_{ILS,FIX,AWY}_CSV.zip` | e.g. `01_Oct_2026_ILS_CSV.zip` (0.7 MB), `..._FIX_CSV.zip` (3.6 MB), `..._AWY_CSV.zip` (1.0 MB). Cycle 2026-10-01 downloaded and parsed (real data) |
+| FAA NASR airport operations | the same URL with `{APT,ATC,FRQ}` | Cycle 2026-11-26 downloaded and parsed (2026-12-23) |
 
 `--faa-nasr auto` reads the landing page, picks the newest cycle whose effective date is <= today
 (falls back to 28-day arithmetic from 2026-10-01 if the page is unavailable, and to the previous
-cycle if the newest is not downloadable), downloads the three zips into `cache/`.
+cycle if the newest is not downloadable), downloads the six zips into `cache/`.
 `--faa-nasr <path>` accepts a zip or directory, searched recursively including nested zips, for
-`ILS_BASE.csv ILS_GS.csv ILS_DME.csv FIX_BASE.csv AWY_SEG_ALT.csv`. The other cycle bundles
+`ILS_BASE.csv ILS_GS.csv ILS_DME.csv FIX_BASE.csv AWY_SEG_ALT.csv` and, for `airport_ops.csv`,
+`APT_BASE.csv APT_RWY_END.csv ATC_BASE.csv FRQ.csv`. Without these four (also `--offline auto`
+with an older cache) the build warns and writes no `airport_ops.csv`. The other cycle bundles
 (`DD_Mon_YYYY_CSV.zip`) also work. The FAA unzips of the `.txt` flavour are NOT supported.
 
 ## CIFP: instrument procedures (WP N4)

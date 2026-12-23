@@ -18,6 +18,7 @@ from pathlib import Path
 import schema
 import wmm as wmmmod
 from navgeo import distance_m, initial_bearing_true_deg, M_PER_FT
+from ourairports import fnum
 
 
 class Report:
@@ -59,6 +60,8 @@ def _num(rep: Report, table: str, rowNo: int, row: dict, col: str, lo=None, hi=N
 
 
 MAX_ERRORS_PER_TABLE = 25
+# airport_ops.csv: a pattern altitude this far above the pack's airport elevation is plausible
+OPS_PATTERN_MIN_AGL_FT, OPS_PATTERN_MAX_AGL_FT = 300.0, 2500.0
 
 
 def validate(navDir: Path | str) -> Report:
@@ -104,6 +107,8 @@ def validate(navDir: Path | str) -> Report:
         _check_fixes(rep, tables["fixes.csv"])
     if "airways.csv" in tables:
         _check_airways(rep, tables["airways.csv"])
+    if "airport_ops.csv" in tables:
+        _check_airport_ops(rep, tables["airport_ops.csv"], ap, tables.get("runways.csv", []))
     _check_magvar(rep, d / "magvar.bin")
     return rep
 
@@ -254,6 +259,44 @@ def _check_airways(rep, rows):
     _limit(rep, e0, "airways.csv")
 
 
+def _check_airport_ops(rep, rows, ap, rwys):
+    e0 = len(rep.errors)
+    rw = {(r["airport_ident"], r["rwy_ident"]) for r in rwys}
+    seen = set()
+    missingRwy = 0
+    oddPattern: list[str] = []  # a warning: FAA altitude against OurAirports elevation
+    for i, r in enumerate(rows, 2):
+        ident = r["airport_ident"]
+        a = ap.get(ident)
+        if a is None:
+            rep.err(f"airport_ops.csv row {i}: unknown airport {ident}")
+        if ident in seen:
+            rep.err(f"airport_ops.csv row {i}: duplicate airport_ident {ident}")
+        seen.add(ident)
+        for c in ("tower_mhz", "ground_mhz", "ctaf_mhz", "atis_mhz"):
+            _num(rep, "airport_ops.csv", i, r, c, schema.VHF_MIN_MHZ, schema.VHF_MAX_MHZ,
+                 required=False)
+        patternFt = _num(rep, "airport_ops.csv", i, r, "pattern_alt_msl_ft", required=False)
+        elevFt = fnum(a["elev_ft"]) if a else None
+        if patternFt is not None and elevFt is not None and not (
+                OPS_PATTERN_MIN_AGL_FT <= patternFt - elevFt <= OPS_PATTERN_MAX_AGL_FT):
+            oddPattern.append(ident)
+        if not r["tower_call"] and any(r[c] for c in ("tower_hours", "tower_mhz", "ground_mhz")):
+            rep.err(f"airport_ops.csv row {i}: {ident} has tower columns without a tower_call")
+        for end in (r["right_traffic"] or "").split():
+            if not schema.LAND_RWY_IDENT_RE.match(end):
+                rep.err(f"airport_ops.csv row {i}: {ident} bad right_traffic runway {end!r}")
+            elif (ident, end) not in rw:
+                missingRwy += 1
+    if missingRwy:
+        rep.warn(f"airport_ops.csv: {missingRwy} right-traffic runways not in runways.csv")
+    if oddPattern:
+        rep.warn(f"airport_ops.csv: {len(oddPattern)} pattern altitudes outside "
+                 f"{OPS_PATTERN_MIN_AGL_FT:g}..{OPS_PATTERN_MAX_AGL_FT:g} ft above the airport "
+                 f"elevation ({', '.join(oddPattern[:5])})")
+    _limit(rep, e0, "airport_ops.csv")
+
+
 def _check_magvar(rep, p: Path):
     if not p.exists():
         rep.err("magvar.bin missing")
@@ -396,6 +439,15 @@ def spot_checks(navDir: Path | str, rep: Report) -> list[str]:
     for ident in ("PDX", "OTH"):
         n = [x for x in navaids if x["ident"] == ident and x["iso_country"] == "US"]
         out.append(f"INFO  navaid {ident}: " + ", ".join(f"{x['type']} {x['freq_khz']} kHz" for x in n))
+    # ---- airport operations: printed only, the FAA data changes every cycle
+    if (d / "airport_ops.csv").exists():
+        ops = {r["airport_ident"]: r for r in _read(d / "airport_ops.csv")}
+        for icao in ("KOTH", "KPDX"):
+            r = ops.get(icao)
+            out.append(f"INFO  {icao} airport_ops: "
+                       + (",".join(r[c] or "" for c in schema.AIRPORT_OPS_COLS) if r else "none"))
+    else:
+        out.append("SKIP  airport_ops.csv not present")
     return out
 
 
