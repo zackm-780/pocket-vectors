@@ -51,6 +51,7 @@
 #include "nav/PlanEdit.h"  // N11b
 #include "platform/Window.h"
 #include "sim/FuelPlan.h"                  // F6
+#include "sim/ProfileLoader.h"             // A2
 #include "ui/FlightConditions.h"           // U3
 #include "ui/MapPage.h"                    // H4
 #include "ui/MenuSystem.h"                 // H5
@@ -61,6 +62,7 @@
 #include "world/ExternalView.h"            // V1
 #include "world/Sky.h"                     // W4
 #include "world/TerrainRenderer.h"         // W2
+#include "world/TrafficRenderer.h"         // A2
 #include "world/Weather.h"                 // X1
 #include "world/WorldOverlay.h"            // W6
 #include "world/terrain/TerrainService.h"  // W1
@@ -129,6 +131,24 @@ private:
     double nextS_ = kIntervalS;
     unsigned resets_ = 0, created_ = 0, removed_ = 0;
 };
+
+// A2: the model kind of each traffic type, from the aircraft's own profile. At a flight's start.
+void loadTrafficModels(const Paths& paths, const traffic::TrafficSystem& tr,
+                       world::TrafficRenderer& renderer) {
+    std::vector<world::ExternalModelKind> kinds;
+    for (int i = 0; i < tr.typeCount(); ++i) {
+        AircraftProfile profile;
+        std::string error;
+        const std::string path = paths.asset("assets/aircraft/" + tr.type(i).id + ".ini");
+        if (loadAircraftProfile(path, profile, error)) {
+            kinds.push_back(world::externalModelFor(profile));
+        } else {
+            LOG_WARN("traffic: %s", error.c_str());
+            kinds.push_back(world::ExternalModelKind::Single);
+        }
+    }
+    renderer.setTypes(kinds);
+}
 
 void printSummary(const Simulation& sim, double simulatedS) {
     const AircraftState& s = sim.aircraft();
@@ -294,6 +314,9 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
     world::ExternalView externalView(window.gl(), window.flavor());  // V1
     if (!externalView.init()) LOG_WARN("external view: shader failed; no aircraft model");
     std::string externalViewProfile;  // profile id the model was built for
+    world::TrafficRenderer trafficRenderer(window.gl(), window.flavor());  // A2
+    if (!trafficRenderer.init()) LOG_WARN("traffic: shader failed; traffic stays invisible");
+    world::TrafficModelLimiter trafficLimiter;  // A2: fewer models on slow frames
     airports.setNavDatabase(&sim.navDb());
     airports.setTerrain(&sim.terrain());
     airports.setAtmosphere(&atmosphere);
@@ -856,13 +879,32 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         passEnd(PerfPass::Terrain);
         airports.render(camera, w, h, lightClockS);  // W5: after the ground; U4: flashers at 1x
         passEnd(PerfPass::Airports);
+        const bool cloudsOn = state != AppState::Menu && !mapShown;
+        // A2: traffic, before the clouds so that a layer covers what is behind it.
+        const bool trafficOn = sim.traffic().enabled();
+        world::TrafficDrawInputs trafficInputs{};  // also for the map symbols
+        double trafficMs = 0;
+        if (trafficOn) {
+            if (sim.traffic().typeCount() != trafficRenderer.typeCount())
+                loadTrafficModels(paths, sim.traffic(), trafficRenderer);
+            trafficInputs = world::trafficDrawInputs(sim.traffic(), sim.trafficAlpha());
+        }
+        if (trafficOn && cloudsOn) {
+            trafficRenderer.render(camera, w, h, trafficInputs, trafficLimiter.limit(), atmosphere,
+                                   clouds.deck(), lightClockS);
+            passEnd(PerfPass::Model);
+            trafficMs = perf.passMs[static_cast<int>(PerfPass::Model)];  // added back below
+        } else {
+            trafficRenderer.clearFrame();
+        }
         // W7 clouds (blended, no depth writes) before the chase model, so the aircraft stays in
         // view inside a cloud; a layer surface is always farther away than the model.
-        const bool cloudsOn = state != AppState::Menu && !mapShown;
         if (cloudsOn) clouds.render(camera, atmosphere);
         passEnd(PerfPass::Clouds);
-        if (chase) externalView.render(camera, view, atmosphere.light());  // V1: one draw
+        if (trafficOn && cloudsOn) trafficRenderer.renderAfterClouds(camera);  // A2: timed as Model
+        if (chase) externalView.render(camera, view, atmosphere.light());      // V1: one draw
         passEnd(PerfPass::Model);
+        perf.passMs[static_cast<int>(PerfPass::Model)] += trafficMs;  // A2
         {  // W6: route, vertical path, airports, runway outlines (at most 4 draws)
             // H10: route and path in AUTO show only at FULL declutter (a Y press applies next frame).
             const world::OverlayToggles layers = world::resolveOverlay(
@@ -901,13 +943,20 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
                 hudOptions.extraWarnings |= gpws.warnings();  // X2
                 navHud.setStates(hudNav, hudAp);
             }
+            world::TrafficSymbols trafficMarks;  // A2: for the map page and the mini nav
+            auto trafficSymbolsNow = [&]() -> const world::TrafficSymbols* {
+                if (!trafficOn) return nullptr;
+                const AircraftState& a = sim.aircraft();
+                trafficMarks = world::trafficSymbols(trafficInputs, a.latDeg, a.lonDeg, a.altMslFt);
+                return &trafficMarks;
+            };
             hud2d.begin(w, h);
             if (opt.glyphSheet)
                 drawGlyphSheet(hud2d);  // H1
             else if (mapShown) {        // H4
                 mapPage.draw(hud2d, sim.aircraft(), sim.navState(),
                              sim.navigator().hasPlan() ? &sim.navigator().plan() : nullptr,
-                             sim.navDb(), hudOptions.magVarDeg);
+                             sim.navDb(), hudOptions.magVarDeg, trafficSymbolsNow());
                 Hud::drawTimeScale(hud2d, hudOptions.timeScale);  // U4
             } else if (state != AppState::Menu) {
                 hud.draw(hud2d, camera, sim.aircraft(), sim.finalControls(), sim.profile(),
@@ -915,7 +964,7 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
                 if (!chase && miniNavShown(settings.miniNavOn(), hudOptions.declutter, false))
                     miniNav.draw(hud2d, sim.aircraft(), sim.navState(),
                                  sim.navigator().hasPlan() ? &sim.navigator().plan() : nullptr,
-                                 settings.hudMiniNavRangeNm);
+                                 settings.hudMiniNavRangeNm, trafficSymbolsNow());
                 worldOverlay.drawLabels(hud2d);  // W6
             }
             if (showFps && !opt.glyphSheet && state != AppState::Menu) {  // X3: the device has
@@ -972,10 +1021,18 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
             perf.drawCalls = (ts ? ts->drawCalls : 0) + airports.stats().drawCalls +  // X3c
                              clouds.lastDrawCalls() + (chase ? externalView.lastDrawCalls() : 0) +
                              worldOverlay.lastDrawCalls() + hudDraws;
-            if (perfSkipFrames > 0)
+            perf.drawCalls += trafficRenderer.stats().drawCalls;  // A2
+            perf.terrainTriangles += trafficRenderer.stats().triangles;
+            if (perfSkipFrames > 0) {
                 --perfSkipFrames;
-            else
+            } else {
                 frameStats.add(perf);
+                // A2: scripted runs keep the top limit, so they stay deterministic.
+                const bool flown =
+                    perf.scene == PerfScene::Cockpit || perf.scene == PerfScene::Chase;
+                if (interactive && trafficOn && flown && trafficLimiter.update(perf.frameMs))
+                    LOG_INFO("traffic: %d models at most (frame time)", trafficLimiter.limit());
+            }
         }
         perfSessionClockS += wallDtS;
         if (perfSessionClockS >= 120.0) {
