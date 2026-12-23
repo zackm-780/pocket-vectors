@@ -63,6 +63,7 @@ struct HudOptions {
     // U4: time acceleration; above 1 it shows in amber left of the flight time ("4X"), in every
     // declutter level and in the chase view.
     int timeScale = 1;
+    double flownBeforeS = 0;  // U5: flight time before the resume; the simulation starts at 0 again
 };
 
 // What each declutter level shows (HUD.md section 1). Attitude, speed, altitude, FPV, warnings and
@@ -229,7 +230,8 @@ struct StatusInputs {
     const ControlInputs* controls = nullptr;
     const AircraftProfile* profile = nullptr;
     float magVarDeg = 0;
-    int timeScale = 1;  // U4
+    int timeScale = 1;        // U4
+    double flownBeforeS = 0;  // U5
 };
 
 // Individual fields (also used directly by tests).

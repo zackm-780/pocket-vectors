@@ -637,6 +637,9 @@ TEST_CASE("hud: the time scale stands next to the flight time (U4)") {
     in.timeScale = 4;
     buildStatusRow2(in, f);
     CHECK(joined(f[kTime]) == "00:42:10");  // the 4X replaces the T+
+    in.flownBeforeS = 3600;                 // U5: a resumed flight goes on counting
+    buildStatusRow2(in, f);
+    CHECK(joined(f[kTime]) == "01:42:10");
 
     // It ends one cell before the time and starts after the widest WIND (slots 1.5 cells apart).
     const float adv = StrokeFont::advancePx(TextSize::M);
