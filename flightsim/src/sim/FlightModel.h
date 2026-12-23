@@ -8,6 +8,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "core/AircraftProfile.h"
 #include "core/AircraftState.h"
@@ -33,6 +34,13 @@ struct StartCondition {
     // F6: fuel on board at the start. fuelLbs > 0 wins (spread over the tanks by capacity), else
     // fuelFraction > 0 (of every tank's capacity), else the model's own load.
     float fuelLbs = 0, fuelFraction = 0;
+    // U5: pounds in each fuel tank (FlightModel::fuelTanksLbs()); wins over both when the count is
+    // the model's. The tanks are not at the same place, so the trim depends on which ones are full.
+    std::vector<float> fuelTanksLbs;
+    // U5: Cruise: >= 0 flies with this throttle. The trim then leaves the speed alone: a full-power
+    // climb or an idle descent that is not in balance goes on as it was. < 0: the trim finds the
+    // throttle that holds the speed.
+    float throttleNorm = -1;
 };
 
 class FlightModel {
@@ -74,6 +82,9 @@ public:
     void setWindNedFps(double northFps, double eastFps, double downFps);
     // Real sea-level pressure and the altimeter setting; fills AircraftState::altBaroOffsetFt.
     void setBaro(double qnhHpa, double altimeterSettingHpa);
+
+    // U5: pounds of fuel in each tank, in the model's order. Allocates: not for every step.
+    std::vector<float> fuelTanksLbs() const;
 
     // Direct JSBSim property access for tests and debugging only.
     double getProperty(const std::string& path) const;

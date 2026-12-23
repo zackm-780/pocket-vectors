@@ -112,7 +112,7 @@ struct FlightModel::Impl {
         return prop(pathFor(key, def, engine));
     }
     void bindProps();
-    bool trim();
+    bool trim(float throttleNorm);
     float terrainSlopeAlongTrack(const AircraftState& s) const;
     void installGroundCallback();  // F3
 
@@ -318,7 +318,35 @@ void FlightModel::Impl::bindProps() {
     }
 }
 
-bool FlightModel::Impl::trim() {
+bool FlightModel::Impl::trim(float throttleNorm) {
+    if (throttleNorm >= 0) {  // U5: everything but the speed, which the throttle does not hold
+        // As the trim's own throttle axis does: bring the engines to the speed they settle at.
+        auto settleEngines = [&]() {
+            auto prop = fdm->GetPropulsion();
+            for (size_t i = 0; i < prop->in.ThrottlePos.size(); ++i)
+                prop->in.ThrottlePos[i] = throttleNorm;
+            prop->GetSteadyState();
+        };
+        for (const bool lateral : {true, false}) {
+            for (int i = 0; i < engineCount; ++i) eng[i].throttleCmd.set(throttleNorm);
+            settleEngines();
+            JSBSim::FGTrim t(fdm.get(), JSBSim::tCustom);
+            t.AddState(JSBSim::tWdot, JSBSim::tAlpha);
+            t.AddState(JSBSim::tQdot, JSBSim::tPitchTrim);
+            if (lateral) {
+                t.AddState(JSBSim::tVdot, JSBSim::tPhi);
+                t.AddState(JSBSim::tPdot, JSBSim::tAileron);
+                t.AddState(JSBSim::tRdot, JSBSim::tRudder);
+            }
+            if (t.DoTrim()) {
+                settleEngines();
+                return true;
+            }
+            LOG_WARN("trim at throttle %.2f failed%s", static_cast<double>(throttleNorm),
+                     lateral ? ", trying pitch only" : "");
+            if (!fdm->RunIC()) return false;
+        }
+    }
     // Full trim (pitch, roll, yaw, sideslip) first; fall back to longitudinal only.
     for (int mode : {static_cast<int>(JSBSim::tFull), static_cast<int>(JSBSim::tLongitudinal)}) {
         try {
@@ -367,16 +395,27 @@ bool FlightModel::Impl::start(const AircraftProfile& prof, const StartCondition&
     {  // F6: fuel load before the trim, so the trim flies the right weight.
         auto prop = fdm->GetPropulsion();
         double capacity = 0;
+        size_t fuelTanks = 0;
         for (unsigned i = 0; i < prop->GetNumTanks(); ++i)
-            if (prop->GetTank(i)->GetType() == JSBSim::FGTank::ttFUEL)
+            if (prop->GetTank(i)->GetType() == JSBSim::FGTank::ttFUEL) {
                 capacity += prop->GetTank(i)->GetCapacity();
+                ++fuelTanks;
+            }
         fuelCapacityLbs = static_cast<float>(capacity);
         double fraction = -1;
         if (sc.fuelLbs > 0 && capacity > 0)
             fraction = std::min(1.0, static_cast<double>(sc.fuelLbs) / capacity);
         else if (sc.fuelFraction > 0)
             fraction = std::min(1.0, static_cast<double>(sc.fuelFraction));
-        if (fraction >= 0) {
+        if (fuelTanks > 0 && sc.fuelTanksLbs.size() == fuelTanks) {  // U5
+            size_t next = 0;
+            for (unsigned i = 0; i < prop->GetNumTanks(); ++i) {
+                auto tank = prop->GetTank(i);
+                if (tank->GetType() == JSBSim::FGTank::ttFUEL)
+                    tank->SetContents(std::clamp(static_cast<double>(sc.fuelTanksLbs[next++]), 0.0,
+                                                 tank->GetCapacity()));
+            }
+        } else if (fraction >= 0) {
             for (unsigned i = 0; i < prop->GetNumTanks(); ++i) {
                 auto tank = prop->GetTank(i);
                 if (tank->GetType() == JSBSim::FGTank::ttFUEL)
@@ -463,7 +502,7 @@ bool FlightModel::Impl::start(const AircraftProfile& prof, const StartCondition&
         // A failed trim must not leave half-solved controls behind: put them back.
         double thr0[kMaxEngines] = {0, 0, 0, 0};
         for (int i = 0; i < engineCount; ++i) thr0[i] = eng[i].throttleCmd.get();
-        const bool trimmed = trim();
+        const bool trimmed = trim(sc.throttleNorm);
         if (!trimmed) {
             LOG_WARN("could not trim %s; starting untrimmed", profile.id.c_str());
             for (int i = 0; i < engineCount; ++i) eng[i].throttleCmd.set(thr0[i]);
@@ -901,6 +940,16 @@ void FlightModel::setWindNedFps(double northFps, double eastFps, double downFps)
 void FlightModel::setBaro(double qnhHpa, double altimeterSettingHpa) {
     impl_->qnhHpa = qnhHpa;
     impl_->altimeterSettingHpa = altimeterSettingHpa;
+}
+
+std::vector<float> FlightModel::fuelTanksLbs() const {
+    std::vector<float> out;
+    if (!impl_->fdm) return out;
+    auto prop = impl_->fdm->GetPropulsion();
+    for (unsigned i = 0; i < prop->GetNumTanks(); ++i)
+        if (prop->GetTank(i)->GetType() == JSBSim::FGTank::ttFUEL)
+            out.push_back(static_cast<float>(prop->GetTank(i)->GetContents()));
+    return out;
 }
 
 void FlightModel::setProperty(const std::string& path, double value) {
