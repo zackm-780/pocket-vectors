@@ -612,7 +612,18 @@ void drawStatusRows(const Ctx& k) {
 // Warnings and messages
 // ---------------------------------------------------------------------------------------------
 
-void drawWarnings(const Ctx& k, const WarningTracker& tracker, std::uint32_t mask) {
+// A3: over an inset (the mini nav) each line gets a dark plate, or the inset's strokes show between
+// the letters and change how they read. The two plates meet, but neither covers the other line.
+void drawWarningPlate(Renderer2D& r, const char* text, TextSize size, float baselineY, bool first) {
+    constexpr float kSidePx = 4.0f;
+    const float above = first ? 2.0f : 3.0f, below = first ? 3.0f : 2.0f;
+    const float cap = StrokeFont::capHeightPx(size);
+    const float w = StrokeFont::measure(text, size) + 2.0f * kSidePx;
+    r.fillRect(r.centerX() - 0.5f * w, baselineY - cap - above, w, cap + above + below,
+               colors::kBlack.withAlpha(0.9f), FillMode::Front);
+}
+
+void drawWarnings(const Ctx& k, const WarningTracker& tracker, std::uint32_t mask, bool overInset) {
     WarningId list[4];
     const int n = sortedWarnings(mask, list, 4);
     int shown = 0;
@@ -624,12 +635,11 @@ void drawWarnings(const Ctx& k, const WarningTracker& tracker, std::uint32_t mas
         char text[40];
         formatWarning(text, sizeof text, list[i], k.s, k.opt.trafficText);
         const Color col = severityColor(warningSeverity(list[i]));
-        if (shown == 0)
-            k.r.text(k.r.centerX(), kWarningBaselinePx, text, TextSize::L, col, HAlign::Center,
-                     VAlign::Baseline);
-        else
-            k.r.text(k.r.centerX(), kWarningBaselinePx - 20, text, TextSize::M, col, HAlign::Center,
-                     VAlign::Baseline);
+        const bool first = shown == 0;
+        const TextSize size = first ? TextSize::L : TextSize::M;
+        const float y = first ? kWarningBaselinePx : kWarningBaselinePx - 20;
+        if (overInset) drawWarningPlate(k.r, text, size, y, first);
+        k.r.text(k.r.centerX(), y, text, size, col, HAlign::Center, VAlign::Baseline);
         ++shown;
     }
 }
@@ -672,7 +682,7 @@ void Hud::reset() {
 
 void Hud::draw(Renderer2D& r, const gfx::Camera& camera, const AircraftState& s,
                const ControlInputs& c, const AircraftProfile& p, const MessageQueue& messages,
-               const HudOptions& options) {
+               const HudOptions& options, HudOverlay* inset) {
     if (!s.valid) return;
     const HudVisibility vis = visibilityFor(options.declutter);
     const HudProjector proj(camera, s.latDeg, s.lonDeg);
@@ -698,7 +708,7 @@ void Hud::draw(Renderer2D& r, const gfx::Camera& camera, const AircraftState& s,
         }
         drawStatusRows(k);
         drawTimeScale(r, options.timeScale);  // U4
-        drawWarnings(k, warnings_, mask);
+        drawWarnings(k, warnings_, mask, false);
         drawMessages(k, messages);
         r.setLineWidth(2.0f);
         return;
@@ -723,12 +733,11 @@ void Hud::draw(Renderer2D& r, const gfx::Camera& camera, const AircraftState& s,
     drawStatusRows(k);
     drawTimeScale(r, options.timeScale);  // U4: in every declutter level
 
-    if (overlay_) {
-        const HudFrame frame{r, camera, proj, s, c, p, options, vis, base, hdgMag, nowS};
-        overlay_->draw(frame);
-    }
+    const HudFrame frame{r, camera, proj, s, c, p, options, vis, base, hdgMag, nowS};
+    if (overlay_) overlay_->draw(frame);
+    if (inset) inset->draw(frame);
 
-    drawWarnings(k, warnings_, mask);
+    drawWarnings(k, warnings_, mask, inset != nullptr);
     drawMessages(k, messages);
     r.setLineWidth(2.0f);
 }

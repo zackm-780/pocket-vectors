@@ -3,7 +3,9 @@
 // hook is called. No GL context needed.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstring>
+#include <vector>
 
 #include "core/MessageQueue.h"
 #include "core/Units.h"
@@ -118,6 +120,36 @@ struct CountingOverlay : HudOverlay {
     }
 };
 
+// A3: a blue box over the warning and message lines. A front fill, so that the order of the calls
+// decides what is on top (a back fill is under every stroke anyway).
+struct BoxInset : HudOverlay {
+    static constexpr float kX = 160, kY = 270, kW = 320, kH = 75;
+    int calls = 0;
+    void draw(const HudFrame& f) override {
+        ++calls;
+        f.r.fillRect(kX, kY, kW, kH, Color(0, 0, 1), FillMode::Front);
+    }
+};
+
+std::vector<Renderer2D::Vertex> batchOf(Scene& sc, HudOverlay* inset) {
+    sc.r2d.begin(640, 480);
+    sc.hud.draw(sc.r2d, sc.cam, sc.s, sc.c, sc.p, sc.msgs, sc.opt, inset);
+    sc.r2d.end();
+    const Renderer2D::Vertex* v = sc.r2d.batchData();
+    return {v, v + sc.r2d.batchVertexCount()};
+}
+
+// The box around some vertices.
+struct Extent {
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    void add(const Renderer2D::Vertex& v) {
+        x0 = std::min(x0, v.x);
+        y0 = std::min(y0, v.y);
+        x1 = std::max(x1, v.x);
+        y1 = std::max(y1, v.y);
+    }
+};
+
 }  // namespace
 
 TEST_CASE("hud: a frame is one batched draw call") {
@@ -226,4 +258,91 @@ TEST_CASE("hud: the cockpit batch with the ILS overlay stays under 40k vertices"
     CHECK(n > 20000);  // the full HUD: tapes, ladder, FMA, nav box, scales
     CHECK(n < 40000);
     CHECK(sc.r2d.stats().drawCalls == 1);
+}
+
+TEST_CASE("hud: an inset is drawn under the warnings and messages, and only in the cockpit") {
+    Scene sc;
+    sc.opt.extraWarnings = warningBit(WarningId::Traffic);
+    sc.opt.trafficText = "TRAFFIC 12 O'CLOCK LEVEL 1.5 NM";
+    sc.msgs.post("1X: TRAFFIC");
+    BoxInset inset;
+    const std::vector<Renderer2D::Vertex> without = batchOf(sc, nullptr);
+    const std::vector<Renderer2D::Vertex> with = batchOf(sc, &inset);
+    REQUIRE(inset.calls == 1);
+
+    // In draw order: the box, then a dark plate, then the amber of the warning, then the white of
+    // the message; and everything but the box and the plate is the picture without an inset.
+    auto isAmber = [](const Renderer2D::Vertex& v) {
+        return v.r == 255 && v.g > 150 && v.g < 220 && v.b < 60;
+    };
+    // Black at 0.9: the outlines are fainter and the panels are not this.
+    auto isPlate = [](const Renderer2D::Vertex& v) {
+        return v.r == 0 && v.g == 0 && v.b == 0 && v.a == 230;
+    };
+    CHECK(std::none_of(without.begin(), without.end(), isPlate));
+    int boxVertices = 0, plateVertices = 0, under = 0, amberOver = 0, whiteOver = 0;
+    Extent plate, amber;
+    std::size_t next = 0;
+    bool same = true;
+    for (const Renderer2D::Vertex& v : with) {
+        if (v.r == 0 && v.g == 0 && v.b == 255) {
+            ++boxVertices;
+            continue;
+        }
+        if (isPlate(v)) {
+            CHECK(boxVertices > 0);
+            CHECK(amberOver == 0);
+            ++plateVertices;
+            plate.add(v);
+            continue;
+        }
+        same = same && next < without.size() && std::memcmp(&v, &without[next], sizeof v) == 0;
+        ++next;
+        const bool inBox = v.x > BoxInset::kX && v.x < BoxInset::kX + BoxInset::kW &&
+                           v.y > BoxInset::kY && v.y < BoxInset::kY + BoxInset::kH;
+        const bool white = v.r == 255 && v.g == 255 && v.b == 255;
+        if (boxVertices > 0 && isAmber(v)) amber.add(v);
+        if (!inBox || !(isAmber(v) || white)) continue;
+        if (boxVertices == 0)
+            ++under;
+        else
+            ++(white ? whiteOver : amberOver);
+    }
+    CHECK(boxVertices > 0);
+    CHECK(under == 0);
+    CHECK(amberOver > 100);
+    CHECK(whiteOver > 50);
+    CHECK(same);
+    CHECK(next == without.size());
+    REQUIRE(plateVertices == 6);  // one rectangle for the one line
+    CHECK(plate.x0 < amber.x0);
+    CHECK(plate.x1 > amber.x1);
+    CHECK(plate.y0 < amber.y0);
+    CHECK(plate.y1 > amber.y1);
+
+    // Two lines, a plate each, and no plate over a line that is already there.
+    sc.opt.extraWarnings |= warningBit(WarningId::ApOff);
+    const std::vector<Renderer2D::Vertex> two = batchOf(sc, &inset);
+    std::vector<Renderer2D::Vertex> text;
+    Extent one;
+    int plates = 0, corners = 0, covered = 0;
+    for (const Renderer2D::Vertex& v : two) {
+        if (isAmber(v)) text.push_back(v);
+        if (!isPlate(v)) continue;
+        one.add(v);
+        if (++corners < 6) continue;
+        ++plates;
+        for (const Renderer2D::Vertex& a : text)
+            covered += a.x > one.x0 && a.x < one.x1 && a.y > one.y0 && a.y < one.y1 ? 1 : 0;
+        one = Extent{};
+        corners = 0;
+    }
+    CHECK(plates == 2);
+    CHECK(covered == 0);
+    sc.opt.extraWarnings = warningBit(WarningId::Traffic);
+
+    sc.opt.externalView = true;  // the chase view has no inset, and so no plate
+    const std::vector<Renderer2D::Vertex> chase = batchOf(sc, &inset);
+    CHECK(std::none_of(chase.begin(), chase.end(), isPlate));
+    CHECK(inset.calls == 2);
 }

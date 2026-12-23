@@ -132,6 +132,14 @@ private:
     unsigned resets_ = 0, created_ = 0, removed_ = 0;
 };
 
+// A3: the mini nav as Hud::draw's inset, so that warnings and messages are drawn over it. Lives on
+// the stack for one frame.
+template <class DrawFn> struct HudInset final : HudOverlay {
+    explicit HudInset(const DrawFn& fn) : drawFn(fn) {}
+    void draw(const HudFrame& frame) override { drawFn(frame.r); }
+    const DrawFn& drawFn;
+};
+
 // A2: the model kind of each traffic type, from the aircraft's own profile. At a flight's start.
 void loadTrafficModels(const Paths& paths, const traffic::TrafficSystem& tr,
                        world::TrafficRenderer& renderer) {
@@ -976,12 +984,16 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
                              sim.navDb(), hudOptions.magVarDeg, trafficSymbolsNow());
                 Hud::drawTimeScale(hud2d, hudOptions.timeScale);  // U4
             } else if (state != AppState::Menu) {
-                hud.draw(hud2d, camera, sim.aircraft(), sim.finalControls(), sim.profile(),
-                         messages, hudOptions);
-                if (!chase && miniNavShown(settings.miniNavOn(), hudOptions.declutter, false))
-                    miniNav.draw(hud2d, sim.aircraft(), sim.navState(),
+                const auto drawMiniNav = [&](Renderer2D& r) {
+                    miniNav.draw(r, sim.aircraft(), sim.navState(),
                                  sim.navigator().hasPlan() ? &sim.navigator().plan() : nullptr,
                                  settings.hudMiniNavRangeNm, trafficSymbolsNow());
+                };
+                HudInset inset(drawMiniNav);
+                const bool miniNavOn =
+                    !chase && miniNavShown(settings.miniNavOn(), hudOptions.declutter, false);
+                hud.draw(hud2d, camera, sim.aircraft(), sim.finalControls(), sim.profile(),
+                         messages, hudOptions, miniNavOn ? &inset : nullptr);
                 worldOverlay.drawLabels(hud2d);  // W6
             }
             if (showFps && !opt.glyphSheet && state != AppState::Menu) {  // X3: the device has
