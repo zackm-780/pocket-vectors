@@ -48,6 +48,7 @@ New module `src/traffic/`: logic only, no GL, no SDL, no JSBSim. Drawing is in `
 | `Collision.*`, `Conflict.*` | A3 | The hit test, the alert, traffic avoiding the player (sections 8, 9) |
 | `Callsigns.*`, `AirportOps.*` | A4 | Call signs (section 11), tower, hours, frequencies, pattern |
 | `PlayerIntent.*`, `RunwayBook.*` | A5a | What the player is doing, who uses which runway when (section 7) |
+| `FlowPaths.*` | A5b | The air paths around a runway, the motions on it, and where an aircraft will be |
 | `AirportFlow.*` | A5b | Arrivals, departures and the pattern (sections 5 to 7) |
 | `TaxiGraph.*`, `GroundFlow.*` | A6 | Taxi routes, parking, parked aircraft |
 | `RadioCalls.*`, `RadioQueue.*` | A7, A8 | What is said and when (section 10), the voice clips |
@@ -133,6 +134,11 @@ where a terrain climb would fall due in that time, judged from where it will be 
 the player is within 15 NM and below 10,000 ft above the field. At most two are active: the nearest
 one and, within 25 NM, the plan's destination. An airport that stops being active accepts no new
 aircraft; those it has finish or leave the bubble.
+
+**How busy an airport is:** a target of 5 aircraft at a large airport, 3 at one with an open tower,
+1 at a strip with a hard runway of 1,800 ft or more, none elsewhere. Half of that at night (the sun
+6° below the horizon) and half with TRAFFIC LIGHT; the seed decides what a half aircraft is. Large
+airports get mostly jets. Below 3 miles or a 1,000 ft ceiling there is no pattern traffic.
 
 With TRAFFIC LIGHT the scenario's own `acN` aircraft (section 13) can take the pool past 6, never
 past 12.
@@ -239,6 +245,33 @@ not departing, and neither is taxiing off.
 
 **Going around:** climb straight ahead to 500 ft, sidestep 0.3 NM away from the player and from any
 parallel runway, climb to pattern height, then fly the pattern again or, the second time, leave.
+Above 500 ft an approach is broken off instead: it turns away and leaves. So does one that would
+otherwise climb toward a player landing the other way. When neither side can be flown it climbs
+straight ahead; it never lands because it found no way out. Each has a reason: the book's, or *gave
+way to the player* when avoiding them (section 9) has moved it too far from its path to land.
+
+**Plans are whole.** An arrival appears only when its path, landing and exit fit and the book has
+room; a departure lines up only when its climb-out is clear. A plan stays 0.65 NM or 650 ft from
+where every other aircraft will be, worked out 5 s at a time (`FlightTrack`), so that 0.5 NM or 500
+ft is kept in flight. Enroute traffic gives way to airport traffic as it does to the player, only
+wider.
+
+What is behind a plan is looked at again when it is flown: a touch and go stops when a player has
+come in from the other end, one held while it lined up asks the book again, and one going round
+turns to its own side of a player who takes off below it. A departure looks 4 minutes along the line
+of a slower player ahead, everybody else 90 s.
+
+**How well it holds** (A5b, on a desktop): the card's 300 random runs of about 15 minutes keep every
+rule. Of 9,000 more that nothing was tuned on, 27 did not (0.3 %). In 12 an aircraft came within
+0.25 NM and 300 ft of the player; the nearest passed 0.04 NM away and 242 ft above. In 10 two
+aircraft came within 0.5 NM and 500 ft of each other, and in 5 the checker could not confirm the
+reason counted. Those traced were mostly a player turning toward an aircraft, or giving way to one
+that led toward another.
+
+**After landing** (until A6): brake to taxi speed, turn off at a right angle, on the side away from
+a player who watches from beside the runway, and stop 60 m from the edge. An aircraft nobody can see
+(more than 1.5 NM away or behind the player) is removed. One that has been in view for 90 s taxis
+back beside the runway to the hold short point and departs again, when the way is free.
 
 **The runway a flight starts on** has no traffic within 5 NM on final, and stays closed to traffic
 until the player has left it or been still for 60 s.
