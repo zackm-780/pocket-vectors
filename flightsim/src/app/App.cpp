@@ -85,6 +85,8 @@ void postHudLines(MessageQueue& q, const std::string& message, const std::string
 constexpr double kDefaultHeadlessDurationS = 60.0;
 constexpr int kDefaultScreenshotFrames = 60;
 constexpr double kFixedFrameDtS = 1.0 / 60.0;  // deterministic frame time when --frames is used
+constexpr double kLandingMessageS = 8.0;       // U1: the line with the score at touchdown
+constexpr int kLandingMessageTag = 1;          // U1: MessageQueue::drop
 
 void printSummary(const Simulation& sim, double simulatedS) {
     const AircraftState& s = sim.aircraft();
@@ -134,6 +136,7 @@ struct FlightHooks {
     // there a GPWS warning.
     std::function<void(bool, bool)> frame;
     std::function<bool(Scenario&)> loadResume;  // U5: the flight in conf/resume.ini, if any
+    FlightSession* session = nullptr;  // U1: its landing score, for the message and debrief
 };
 
 int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
@@ -437,17 +440,19 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         input.setPitchExpoOverride(sim.profile().pitchExpo);  // F9: the aircraft's pitch expo
         pilotControls.resetFlight();                          // F9: no auto-trim hold carried over
         holdResumedFlight();                                  // U5
+        messages.drop(kLandingMessageTag);                    // U1: the flight before's score
     };
     auto startOrReport = [&](const Scenario& sc) {
         std::string err;
         if (hooks.begin(sc, err)) {
             menu.close();
             flightStarted();
-        } else {
-            LOG_ERROR("%s", err.c_str());
-            for (char& c : err) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-            menu.showError(err);
+            return true;
         }
+        LOG_ERROR("%s", err.c_str());
+        for (char& c : err) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        menu.showError(err);
+        return false;
     };
     // U4: applies the time acceleration rules to this frame: the scale, the HUD and the message.
     auto updateTimeScale = [&](const ActionState& flightActions, bool paused, double frameDtS) {
@@ -545,7 +550,10 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
             postHudLines(messages, res.message, res.message2);  // N11b: and its second line
             if (res.settingsChanged) applySettings();
             switch (res.action) {
-            case MenuAction::StartFlight: startOrReport(res.scenario); break;
+            case MenuAction::StartFlight:
+                // U1: QUICK FLIGHT's view; not on a restart, so what the pilot turned off stays off.
+                if (startOrReport(res.scenario)) settings.setFlightView(res.scenario.quickFlight);
+                break;
             case MenuAction::RestartFlight: startOrReport(Scenario(sim.scenario())); break;
             case MenuAction::ResumeFlight: menu.close(); break;
             case MenuAction::Quit: quitRequested = true; break;
@@ -675,6 +683,25 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
             }
         }
         if (hooks.frame) hooks.frame(sim.paused(), gpws.warnings() != 0);  // U2, U5
+        if (hooks.session) {  // U1: the score at a touchdown, the debrief when it is over
+            LandingScorer& landing = hooks.session->landing();
+            if (landing.consumeNews()) {
+                messages.drop(kLandingMessageTag);
+                const LandingScore* score = landing.last();
+                if (score && !score->crashed) {
+                    char text[sizeof(Message::text)];
+                    landingMessage(*score, text, sizeof text);
+                    messages.postFor(text, kLandingMessageS, kLandingMessageTag);
+                }
+            }
+            // Time counts only while the flight is flown, so a menu holds the debrief back.
+            const double flownDtS = state == AppState::Flying && !menu.active() ? dtS : 0.0;
+            if (landing.debriefDue(sim.aircraft(), flownDtS) && settings.landingDebrief) {
+                mapShown = false;
+                menu.openDebrief({*landing.last(), hooks.session->entry().flightS, sim.profile().id,
+                                  sim.aircraft().crashReason});
+            }
+        }
         gpwsToneBuf.clear();
         {  // X2: GPWS-lite; text callouts go to the message queue, tones to S1
             gpws.update(sim.aircraft(), sim.profile(), &sim.navState(), sim.terrain(),
@@ -814,7 +841,7 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
             } else if (state != AppState::Menu) {
                 hud.draw(hud2d, camera, sim.aircraft(), sim.finalControls(), sim.profile(),
                          messages, hudOptions);
-                if (!chase && miniNavShown(settings.hudMiniNav, hudOptions.declutter, false))
+                if (!chase && miniNavShown(settings.miniNavOn(), hudOptions.declutter, false))
                     miniNav.draw(hud2d, sim.aircraft(), sim.navState(),
                                  sim.navigator().hasPlan() ? &sim.navigator().plan() : nullptr,
                                  settings.hudMiniNavRangeNm);
@@ -1055,7 +1082,7 @@ int App::run() {
         Scenario last = sim.scenario();
         last.aircraftId = sim.profile().id;
         writeLastFlight(lastFlightPath, last);
-        settings.lastAircraft = last.aircraftId;
+        if (!last.quickFlight) settings.lastAircraft = last.aircraftId;  // U1: not the c172p's
     };
     const auto flightBegins = [&]() {
         session.started();
@@ -1065,6 +1092,7 @@ int App::run() {
 
     FlightHooks hooks;
     hooks.loadResume = loadResumeFile;
+    hooks.session = &session;  // U1
     hooks.frame = [&](bool paused, bool gpwsWarning) { session.frame(paused, gpwsWarning); };
     hooks.begin = [&](const Scenario& sc, std::string& err) {
         session.beforeStart();
@@ -1080,7 +1108,10 @@ int App::run() {
         }
         return true;
     };
-    if (!startInMenu) flightBegins();  // --scenario / --resume start flying at once
+    if (!startInMenu) {  // --scenario / --resume start flying at once
+        settings.setFlightView(sim.scenario().quickFlight);  // U1
+        flightBegins();
+    }
     const int rc = options_.headless ? runHeadless(sim, options_, terrainSvc.get(), hooks.frame)
                                      : runWindowed(sim, options_, paths, terrainSvc.get(), settings,
                                                    hooks, startInMenu);
