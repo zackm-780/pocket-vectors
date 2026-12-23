@@ -37,7 +37,8 @@ struct AirPath {
 // runway: try the next variant. side: -1 left, +1 right. The first five end at a flare.
 // Straight in from lenNm, or joining from a side at 45 degrees.
 bool finalPath(const FlowSite& site, double lenNm, int side, AirPath& out);
-// From a liftoff liftM along the runway once round; finalNm and upwindExtraNm stretch it.
+// From a liftoff liftM along the runway once round; finalNm and upwindExtraNm stretch it (0: as
+// short as the type can fly it).
 bool patternPath(const FlowSite& site, double liftM, double finalNm, double upwindExtraNm,
                  AirPath& out);
 // 45 degrees onto the downwind at midfield, from lenNm outside it.
@@ -52,14 +53,25 @@ bool breakOffPath(const FlowSite& site, const TrafficPose& from, int side, AirPa
 bool departurePath(const FlowSite& site, double liftM, double turnDeg, double magVarDeg,
                    AirPath& out);
 
+// Speed along a path. limitKt is a limit on the IAS (0: none; keeping it at or above the type's
+// minKt is the caller's job): where the path is faster, the aircraft makes the limit's ground speed
+// there. The ground speed never changes by more than kMaxSpeedChangeKtps, limit or not.
+
 // One tick of kTrafficTickS along a path from `last`: the pose to drive.
 TrafficPose flyPath(const FlowSite& site, const TrafficPath& path, double& distM,
-                    const TrafficPose& last);
+                    const TrafficPose& last, double limitKt = 0);
+// Seconds from distM to toM along the path, stepped as FlightTrack::followPath steps. gsKt: the
+// ground speed now (0: the path's own there). Costs one path sample for each 5 s of the answer,
+// 10 to 25 us on the desktop for a whole 14 NM arrival: ask when a path or a limit is set and about
+// once a second per arrival, not every tick for all.
+double secondsToGo(const TrafficPath& path, double distM, double toM, double limitKt = 0,
+                   double gsKt = 0);
 
 // ---- on the runway ------------------------------------------------------------------------------
 
 // A motion on or just over a runway: lines and circles in the runway's frame, flown to a speed
-// profile, so that everything is a function of the time since it began. Made by the functions below.
+// profile, so that everything is a function of the time since it began. Made by the functions
+// below.
 struct SurfaceMove {
     struct Piece {
         double xM, yM, angleRad, lenM;  // where it begins; the angle is off the landing direction
@@ -116,6 +128,7 @@ struct Spot {
 struct ExitPlan {
     int side = 1;
     double rollOnM = 0;
+    bool free = true;  // false: nowhere is, and this is the apron side at the end of the roll
 };
 ExitPlan chooseExit(const FlowSite& site, double fromM, const Spot* spots, int count);
 
@@ -132,9 +145,11 @@ struct FlightTrack {  // where an aircraft will be, every kStepS of absolute sim
     long first = 0;                 // fixes[i] is at (first + i) * kStepS
     int count = 0;
 
-    // distM along the path at atS, from nowS on. Until atS it waits at the start of the path, on the
-    // ground when distM is 0.
-    void followPath(const TrafficPath& path, double distM, double atS, double nowS);
+    // distM along the path at atS, from nowS on. Until atS it is on its way there, back along the
+    // path at the speed it has at distM; with distM 0 it waits at the start, on the ground. limitKt
+    // and gsKt as for secondsToGo.
+    void followPath(const TrafficPath& path, double distM, double atS, double nowS,
+                    double limitKt = 0, double gsKt = 0);
     // Straight on as it is now (enroute, placed, the player).
     void straight(const TrafficPose& pose, double nowS, double durationS);
 };

@@ -122,8 +122,8 @@ struct Route {
     }
 };
 
-// Climb from startFt at what the type can, up to topFt, and from corner onGlide (the final) on be on
-// the glide path to the flare; before it, never higher than a descent to that corner allows.
+// Climb from startFt at what the type can, up to topFt, and from corner onGlide (the final) on be
+// on the glide path to the flare; before it, never higher than a descent to that corner allows.
 // onGlide -1: a path that only climbs. nearRunway: it starts there, so no terrain check at first.
 struct Heights {
     double startFt = 0, topFt = 0;
@@ -424,16 +424,78 @@ bool departurePath(const FlowSite& s, double liftM, double turnDeg, double magVa
     return true;
 }
 
+namespace {
+
+// The ground speed at distM under an IAS limit. The wind is read off the path's own sample there.
+double pacedGsKt(const TrafficPath& path, double distM, const TrafficPose& p, double limitKt) {
+    const double iasKt = path.iasKtAt(distM);
+    if (limitKt <= 0 || iasKt <= limitKt) return p.gsKt;
+    const double tasKt = tasKtFromIas(iasKt, p.altMslFt);
+    const double limitTasKt = tasKtFromIas(limitKt, p.altMslFt);
+    const double offRad = wrapPi(static_cast<double>(p.trackTrueRad) - p.headingTrueRad);
+    const double crossKt = tasKt * std::sin(offRad), tailKt = p.gsKt - tasKt * std::cos(offRad);
+    return tailKt + std::sqrt(std::max(0.0, limitTasKt * limitTasKt - crossKt * crossKt));
+}
+// Toward a ground speed at no more than kMaxSpeedChangeKtps.
+double towardKt(double fromKt, double toKt, double dtS) {
+    const double step = kMaxSpeedChangeKtps * dtS;
+    return fromKt + std::clamp(toKt - fromKt, -step, step);
+}
+
+// Steps along a path as flyPath does, seconds at a time and with one sample a step.
+struct Pacer {
+    const TrafficPath& path;
+    double limitKt, distM;
+    double gsKt = 0, targetKt = 0, wasTargetKt = 0;
+
+    Pacer(const TrafficPath& along, double fromM, double limit, double gsNowKt)
+        : path(along), limitKt(limit), distM(fromM) {
+        targetKt = wasTargetKt = pacedGsKt(path, distM, path.sample(distM), limitKt);
+        gsKt = gsNowKt > 0 ? gsNowKt : targetKt;
+    }
+    // What the next dtS covers: at the speed half way through, from how the target has been moving.
+    double reachM(double dtS) const {
+        const double aimKt = targetKt + 0.5 * (targetKt - wasTargetKt);
+        return ktToMps(towardKt(gsKt, aimKt, 0.5 * dtS)) * dtS;
+    }
+    TrafficPose step(double dtS) {
+        distM += reachM(dtS);
+        const TrafficPose p = path.sample(distM);
+        wasTargetKt = targetKt;
+        targetKt = pacedGsKt(path, distM, p, limitKt);
+        gsKt = towardKt(gsKt, targetKt, dtS);
+        return p;
+    }
+};
+
+}  // namespace
+
 TrafficPose flyPath(const FlowSite& s, const TrafficPath& path, double& distM,
-                    const TrafficPose& last) {
+                    const TrafficPose& last, double limitKt) {
     distM = std::min(distM + ktToMps(last.gsKt) * kTrafficTickS, path.lengthM());
     TrafficPose p = path.sample(distM);
+    const double gsKt = towardKt(last.gsKt, pacedGsKt(path, distM, p, limitKt), kTrafficTickS);
+    p.vsFpm = static_cast<float>(p.vsFpm * gsKt / p.gsKt);  // so that it stays on the path
+    p.gsKt = static_cast<float>(gsKt);
     // The nose comes round from where a motion on the runway left it.
     const double step = kPitchRate * kTrafficTickS;
     p.pitchRad = static_cast<float>(last.pitchRad +
                                     std::clamp<double>(p.pitchRad - last.pitchRad, -step, step));
     p.gearDown = !s.type->retractableGear || p.altMslFt - endOf(s).thrElevFt < 1000;
     return p;
+}
+
+double secondsToGo(const TrafficPath& path, double distM, double toM, double limitKt, double gsKt) {
+    constexpr double kStep = FlightTrack::kStepS;
+    toM = std::min(toM, path.lengthM());
+    if (path.empty() || distM >= toM) return 0;
+    Pacer pace(path, distM, limitKt, gsKt);
+    double tS = 0;
+    while (pace.distM + pace.reachM(kStep) < toM && tS < 7200) {
+        pace.step(kStep);
+        tS += kStep;
+    }
+    return tS + kStep * (toM - pace.distM) / pace.reachM(kStep);
 }
 
 // ---- on the runway ------------------------------------------------------------------------------
@@ -663,7 +725,7 @@ ExitPlan chooseExit(const FlowSite& s, double fromM, const Spot* spots, int coun
     for (double onM = 0; fromM + onM + radiusM <= endOf(s).endM; onM += kRollOnM)
         for (const int side : {preferred, -preferred})
             if (free(side, fromM + onM + radiusM)) return {side, onM};
-    return {preferred, 0};
+    return {preferred, 0, false};
 }
 
 // ---- future positions ---------------------------------------------------------------------------
@@ -678,25 +740,23 @@ void addFix(FlightTrack& track, const TrafficPose& p, bool airborne) {
 
 }  // namespace
 
-void FlightTrack::followPath(const TrafficPath& path, double distM, double atS, double nowS) {
+void FlightTrack::followPath(const TrafficPath& path, double distM, double atS, double nowS,
+                             double limitKt, double gsKt) {
     first = static_cast<long>(std::floor(nowS / kStepS));
     count = 0;
     if (path.empty()) return;
-    const double nowMps = ktToMps(path.sample(distM).gsKt);
-    double d = distM, tS = atS, mps = nowMps;
+    Pacer pace(path, distM, limitKt, gsKt);
+    const double nowMps = ktToMps(pace.gsKt);
+    double tS = atS;
     while (count < kFixes) {
         const double fixS = static_cast<double>(first + count) * kStepS;
         if (fixS <= atS) {
             addFix(*this, path.sample(std::max(0.0, distM - nowMps * (atS - fixS))), distM > 0);
             continue;
         }
-        // The speed half way there: close to flying it tick by tick.
-        d += ktToMps(path.sample(d + mps * 0.5 * (fixS - tS)).gsKt) * (fixS - tS);
+        addFix(*this, pace.step(fixS - tS), true);
         tS = fixS;
-        const TrafficPose p = path.sample(d);
-        mps = ktToMps(p.gsKt);
-        addFix(*this, p, true);
-        if (d >= path.lengthM()) break;
+        if (pace.distM >= path.lengthM()) break;
     }
 }
 
@@ -737,6 +797,11 @@ bool tracksClear(const FlightTrack& a, const FlightTrack& b, double fromS, doubl
         m.eastMps = wrap180(static_cast<double>(q[1].lonDeg) - p[1].lonDeg) * mPerDegLon - m.eastM;
         m.northMps = (static_cast<double>(q[1].latDeg) - p[1].latDeg) * kMPerDeg - m.northM;
         m.upFps = z1 - z0;
+        // Too far apart along either axis to meet within the interval.
+        const double sepM = nmToM(sepNm);
+        if (std::fabs(m.eastM) - std::fabs(m.eastMps) >= sepM ||
+            std::fabs(m.northM) - std::fabs(m.northMps) >= sepM)
+            continue;
         const double u = std::clamp(fromS / kStep - static_cast<double>(k), 0.0, 1.0);
         m.eastM += m.eastMps * u;
         m.northM += m.northMps * u;

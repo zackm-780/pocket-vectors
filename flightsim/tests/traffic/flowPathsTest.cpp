@@ -387,6 +387,11 @@ TEST_CASE("flow paths: the way off keeps clear of people, aircraft and other run
     CHECK(chooseExit(field->site, 600, spots, 1).side == 1);
     const ExitPlan on = chooseExit(field->site, 600, spots, 2);
     CHECK(on.rollOnM > 0);
+    CHECK(on.free);
+    const Spot everywhere[1] = {{field->runways.at(0, 600, 0), 1e6}};
+    const ExitPlan none = chooseExit(field->site, 600, everywhere, 1);
+    CHECK_FALSE(none.free);
+    CHECK(none.rollOnM == 0);
     // A second runway square across, where the roll would end.
     Airport crossed = field->airport;
     crossed.aprons.clear();
@@ -415,10 +420,14 @@ TEST_CASE("flow paths: the track is where the aircraft will be") {
             CAPTURE(wind.name);
             const auto field = std::make_unique<Field>(t, 11000, wind);
             auto path = newPath();
-            REQUIRE(finalPath(field->site, 14, 1, *path));
             const auto track = std::make_unique<FlightTrack>();
             const double nowS = 1002.3, atS = 1032.3;
+            const std::size_t before = fsim::test::allocationCount();
+            REQUIRE(patternPath(field->site, 900, 0, 0, *path));
+            REQUIRE(finalPath(field->site, 14, 1, *path));
             track->followPath(path->path, 0, atS, nowS);
+            chooseExit(field->site, 900, nullptr, 0);
+            CHECK(fsim::test::allocationCount() == before);
             REQUIRE(track->first == 200);
             CHECK_FALSE(track->fixes[1].airborne);
             double distM = 0, tS = atS, worstM = 0;
@@ -434,6 +443,75 @@ TEST_CASE("flow paths: the track is where the aircraft will be") {
             CHECK(worstM < 120);
             CHECK(distM > path->path.lengthM() - 500);
         }
+}
+
+TEST_CASE("flow paths: a speed limit, flown as the track and the time to go say") {
+    for (const char* id : {"A320", "c172p"})
+        for (const double offDeg : {30.0, 210.0})
+            for (const int side : {0, 1}) {
+                CAPTURE(id);
+                CAPTURE(offDeg);
+                CAPTURE(side);
+                const TrafficType& t = shippedTypes()[static_cast<size_t>(typeIndex(id))];
+                const auto field = std::make_unique<Field>(t, 11000, Wind{"", offDeg, 20});
+                auto path = newPath();
+                REQUIRE(finalPath(field->site, 14, side, *path));
+                const double thrM = path->thrM, limitKt = 1.2 * t.vrefKt;
+                const auto track = std::make_unique<FlightTrack>();
+                double distM = 0, nowS = 1000;
+                TrafficPose pose = path->path.sample(0);
+                double slowestKt = 1e9;
+                // To 8 NM, limited to 4 NM, then free again to the threshold.
+                const struct {
+                    double toM, limitKt;
+                } legs[3] = {{thrM - nmToM(8), 0}, {thrM - nmToM(4), limitKt}, {thrM, 0}};
+                for (const auto& leg : legs) {
+                    CAPTURE(leg.limitKt);
+                    track->followPath(path->path, distM, nowS, nowS, leg.limitKt, pose.gsKt);
+                    const double etaS =
+                        secondsToGo(path->path, distM, leg.toM, leg.limitKt, pose.gsKt);
+                    const double fromS = nowS;
+                    double worstM = 0, stepKt = 0, offFt = pose.altMslFt, pathOffFt = 0;
+                    int compared = 0;
+                    while (distM < leg.toM) {
+                        const TrafficPose next =
+                            flyPath(field->site, path->path, distM, pose, leg.limitKt);
+                        nowS += kTrafficTickS;
+                        stepKt = std::max(stepKt, std::fabs(double(next.gsKt) - pose.gsKt));
+                        offFt += next.vsFpm / 600.0;
+                        pathOffFt = std::max(pathOffFt, std::fabs(offFt - next.altMslFt));
+                        pose = next;
+                        if (leg.limitKt > 0) slowestKt = std::min<double>(slowestKt, pose.gsKt);
+                        // At the fixes of the track.
+                        const double k = nowS / FlightTrack::kStepS - double(track->first);
+                        const long i = std::lround(k);
+                        if (std::fabs(k - double(i)) > 0.009 || i >= track->count) continue;
+                        const FlightTrack::Fix& f = track->fixes[static_cast<size_t>(i)];
+                        ++compared;
+                        worstM = std::max(
+                            worstM, greatCircleDistM(pose.latDeg, pose.lonDeg, f.latDeg, f.lonDeg));
+                    }
+                    CHECK(compared > 5);
+                    // Where the path is faster, it makes the limit's ground speed by now.
+                    if (leg.limitKt > 0 && path->path.iasKtAt(distM) > leg.limitKt + 1) {
+                        const double tasKt = tasKtFromIas(limitKt, pose.altMslFt);
+                        const double toRad =
+                            degToRad(kHdgDeg + offDeg + 180) - double(pose.trackTrueRad);
+                        const double crossKt = 20 * std::sin(toRad);
+                        const double gsKt =
+                            20 * std::cos(toRad) + std::sqrt(tasKt * tasKt - crossKt * crossKt);
+                        CHECK(pose.gsKt == doctest::Approx(gsKt).epsilon(0.01));
+                    }
+                    CHECK(std::fabs(nowS - fromS - etaS) < 2);
+                    CHECK(worstM < 100);
+                    CHECK(stepKt <= kMaxSpeedChangeKtps * kTrafficTickS + 1e-4);
+                    CHECK(pathOffFt < 40);  // the vertical speed keeps it on the path
+                }
+                // It did slow down, and by enough to matter.
+                CHECK(slowestKt < path->path.sample(thrM - nmToM(6)).gsKt - 4);
+                CHECK(secondsToGo(path->path, 0, thrM, limitKt) >
+                      secondsToGo(path->path, 0, thrM) + 5);
+            }
 }
 
 TEST_CASE("flow paths: clear of each other, against small time steps") {
