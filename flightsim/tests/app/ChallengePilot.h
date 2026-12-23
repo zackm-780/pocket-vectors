@@ -31,6 +31,7 @@ public:
     static constexpr double kShortRunwayFt = 4000;  // shorter: cross the threshold low
     static constexpr double kShortTchFt = 25;
     static constexpr double kMaxBankDeg = 20;
+    static constexpr double kStickNeutralKt = 20;
     static constexpr double kJetTouchPitchDeg = 2, kJetIdleFt = 20;
     // Engine-out: the turning point is this far before the threshold, and the touchdown is
     // planned this far past it.
@@ -271,7 +272,10 @@ private:
         setThrottles(sim, throttle);
         c.speedbrakeNorm = p.hasSpeedbrake ? 1.f : 0.f;
         if (!p.hasSpeedbrake && sinceS > 2.0) c.flapDetent = 0;  // dump lift
-        c.elevatorNorm = pitchHoldElevator(s, sp_.rolloutPitchDeg, sp_.pitchKp, sp_.pitchKd);
+        // Slow: full brakes and the stick left alone, as a player stops.
+        c.elevatorNorm = s.gsKt < kStickNeutralKt
+                             ? 0.f
+                             : pitchHoldElevator(s, sp_.rolloutPitchDeg, sp_.pitchKp, sp_.pitchKd);
         const float rudder = headingHoldRudder(
             s, headingTrueDeg_ - clampd(crossFt(s) * 0.08, -5.0, 5.0), sp_.groundKp, sp_.groundKd);
         c.rudderNorm = c.steeringNorm = rudder;

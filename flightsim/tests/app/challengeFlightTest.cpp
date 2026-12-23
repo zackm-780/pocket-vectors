@@ -1,23 +1,19 @@
 // U6: the scripted challenge pilot (ChallengePilot.h). Without a data pack it lands a c172p in a
 // crosswind at the synthetic XTST. With FSIM_REAL_DATA_DIR=<data root> (nav/, terrain/) it also
-// flies every file of assets/challenges and prints what each landing scored; CI has no pack and
-// skips that part.
+// flies every file of assets/challenges, checks that each one passes with gold and prints the
+// scores; CI has no pack and skips that part.
 #include <doctest/doctest.h>
 
-#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <filesystem>
-#include <memory>
+#include <functional>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "ChallengePilot.h"
 #include "app/FlightSession.h"
 #include "core/FlatTerrain.h"
-#include "core/Ini.h"
 #include "core/SyntheticNavDb.h"
 #include "nav/NavDb.h"
 #include "world/AirportGeometry.h"
@@ -34,29 +30,29 @@ constexpr double kNearFieldNm = 15;  // a start is no farther from its airport
 struct Flown {
     LandingScore score;  // total 0 and no contact when it never landed
     bool landed = false, stopped = false, stoppedOnRunway = false;
-    double stopS = 0;  // flight time
+    bool debriefDue = false;  // the app would open the debrief now
+    double stopS = 0;         // flight time
 };
 
-// The pilot flies the started flight until it stands still (or crashes).
+// The pilot flies the started flight until the debrief is due, as the app ends one.
 Flown fly(Simulation& sim, FlightSession& session, ChallengePilot& pilot, const Runway& rwy,
           const std::function<void()>& pump) {
     Flown f;
     bool touched = false;
-    for (long i = 0; i < static_cast<long>(kGiveUpS * kSimHz); ++i) {
+    for (long i = 0; i < static_cast<long>(kGiveUpS * kSimHz) && !f.debriefDue; ++i) {
         pilot.update(sim);
         if (pump && i % (kSimHz / 4) == 0) pump();
         sim.stepOnce();
         session.frame(false, false);
         const AircraftState& s = sim.aircraft();
         touched = touched || s.wowAny;
-        if (s.crashed) break;
-        if (touched && s.gsKt < 1.0f) {
+        if (!f.stopped && touched && s.gsKt < 1.0f) {
             f.stopped = true;
-            break;
+            f.stopS = s.simTimeS;
         }
+        f.debriefDue = session.landing().debriefDue(s, 1.0 / kSimHz);
     }
     const AircraftState& s = sim.aircraft();
-    f.stopS = s.simTimeS;
     if (session.landing().last()) {
         f.score = *session.landing().last();
         f.landed = f.score.measured;
@@ -91,6 +87,7 @@ TEST_CASE("sim: challenge pilot lands a c172p at XTST 27 in a 10 kt crosswind") 
     const Runway* rwy = findRunway(nav.airport(), "27");
     ChallengePilot pilot(sim, *rwy, *fleetSpecFor("c172p"), false);
     const Flown f = fly(sim, session, pilot, *rwy, {});
+    CHECK(f.debriefDue);
     REQUIRE(f.landed);
     INFO("score " << f.score.total << ", sink " << f.score.contact.sinkFpm << " fpm, offset "
                   << f.score.contact.offsetM << " m, " << f.score.contact.distFt << " ft, "
@@ -113,34 +110,18 @@ TEST_CASE("sim: real data: every challenge can be flown") {
     overrides.dataDir = root;  // approaches (nav/procedures) come from the pack too
     const Paths packPaths = Paths::resolve(overrides);
 
-    std::vector<std::pair<int, std::string>> files;  // order, path
-    for (const auto& entry :
-         std::filesystem::directory_iterator(paths.asset("assets/challenges"))) {
-        std::string text;
-        REQUIRE(readTextFile(entry.path().string(), text));
-        Ini ini;
-        ini.loadText(text);
-        files.emplace_back(ini.getInt("challenge", "order", 0), entry.path().string());
-    }
-    std::sort(files.begin(), files.end());
-    REQUIRE(files.size() == 10);
+    const std::vector<Challenge> challenges = loadChallenges(paths.asset("assets/challenges"));
+    REQUIRE(challenges.size() == 10);
 
-    for (const auto& [order, path] : files) {
-        const std::string id = std::filesystem::path(path).stem().string();
+    for (const Challenge& challenge : challenges) {
+        const std::string& id = challenge.id;
         CAPTURE(id);
-        std::string text;
-        REQUIRE(readTextFile(path, text));
-        Ini ini;
-        ini.loadText(text);
-        Scenario sc;
-        REQUIRE_MESSAGE(parseScenario(text, sc, err), err);
-        const std::vector<std::string> landAt =
-            splitTrim(ini.getString("challenge", "land_at"), ',');
-        REQUIRE(!landAt.empty());
+        const Scenario& sc = challenge.scenario;
         const Airport* airport = nav.findAirport(sc.airportIdent);
         REQUIRE(airport);
-        REQUIRE(landAt[0] == sc.airportIdent);
-        const Runway* rwy = findRunway(*airport, landAt.size() > 1 ? landAt[1] : sc.runwayIdent);
+        REQUIRE(challenge.landAirport == sc.airportIdent);
+        const Runway* rwy = findRunway(
+            *airport, challenge.landRunway.empty() ? sc.runwayIdent : challenge.landRunway);
         REQUIRE(rwy);
 
         // As App's prepareGround: the airport's pads are on the terrain before the start.
@@ -150,9 +131,17 @@ TEST_CASE("sim: real data: every challenge can be flown") {
         Simulation sim(packPaths, nav, svc);
         sim.setTerrainPump([&svc](double lat, double lon) { svc.update(lat, lon); });
         FlightSession session(sim, nav, {});
+        session.setChallenges(
+            [&challenge](const std::string& wanted, Challenge& out) {
+                if (wanted != challenge.id) return false;
+                out = challenge;
+                return true;
+            },
+            "");  // no results file
         session.beforeStart();
         REQUIRE_MESSAGE(sim.init(sc, "", err), err);
         session.started();
+        REQUIRE(session.challenge().active());
         const AircraftState& s = sim.aircraft();
         const bool glide = s.fuelTotalLbs < 1.0f;  // dry tanks: the engine runs down and stops
         CHECK(glide == (id == "dead_stick"));
@@ -168,17 +157,19 @@ TEST_CASE("sim: real data: every challenge can be flown") {
         REQUIRE(spec);
         ChallengePilot pilot(sim, *rwy, *spec, glide);
         const Flown f = fly(sim, session, pilot, *rwy, [&] { svc.update(s.latDeg, s.lonDeg); });
+        REQUIRE(f.debriefDue);
+        const ChallengeResult result = session.finishChallenge().result;
         const LandingContact& c = f.score.contact;
-        std::printf("CHALLENGE %s score %d grade %c sink %.0f offset %.1f dist %.0f ias %.0f/%.0f "
-                    "bank %.1f crab %.1f time %.0f airport %s %s\n",
-                    id.c_str(), f.score.total, f.score.grade, c.sinkFpm, c.offsetM, c.distFt,
-                    c.iasKt, c.vrefKt, c.bankDeg, c.crabDeg, f.stopS, c.airportIdent.c_str(),
-                    c.runwayIdent.c_str());
+        std::printf("CHALLENGE %s %s %d, landing %d grade %c sink %.0f offset %.1f dist %.0f "
+                    "ias %.0f/%.0f bank %.1f crab %.1f time %.0f airport %s %s\n",
+                    id.c_str(), medalLabel(result.medal), challengeScore(challenge, f.score),
+                    f.score.total, f.score.grade, c.sinkFpm, c.offsetM, c.distFt, c.iasKt, c.vrefKt,
+                    c.bankDeg, c.crabDeg, f.stopS, c.airportIdent.c_str(), c.runwayIdent.c_str());
+        CHECK(result.outcome == ChallengeOutcome::Passed);
+        CHECK(result.medal == Medal::Gold);
         CHECK(f.landed);
         CHECK_FALSE(sim.aircraft().crashed);
         CHECK(sim.aircraft().engines[0].running != glide);
-        CHECK(c.airportIdent == landAt[0]);
-        if (landAt.size() > 1) CHECK(c.runwayIdent == landAt[1]);
         CHECK(f.stopped);
         CHECK(f.stoppedOnRunway);
     }
