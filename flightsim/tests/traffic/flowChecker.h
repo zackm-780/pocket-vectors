@@ -551,10 +551,14 @@ private:
                 on = onPavement(e, pos);
             } else {
                 on = upFt <= 50 && p.vsFpm < 0 && onPavement(e, pos, 10);
-                if (m.liftRunway == r && m.liftAirport == m.occAirport && upFt < 500 &&
-                    pos.alongM <= e.endM && std::fabs(pos.rightM) <= e.halfWidthM + 30) {
-                    on = true;
-                    m.lifting = true;
+                if (m.liftRunway == r && m.liftAirport == m.occAirport) {
+                    if (upFt < 500 && pos.alongM >= e.startM && pos.alongM <= e.endM &&
+                        std::fabs(pos.rightM) <= e.halfWidthM + 30) {
+                        on = true;
+                        m.lifting = true;
+                    } else {
+                        m.liftRunway = -1;  // gone from it, for good
+                    }
                 }
             }
             if (on) m.mask |= static_cast<std::uint16_t>(1u << r);
@@ -569,7 +573,8 @@ private:
                 -upFt, describe(c).c_str());
     }
 
-    // On a runway, or low over one: where a player who stands beside it has no say.
+    // On a runway, or low over one or its two ends (as far as "too close" reaches): where a player
+    // who stands beside it has no say, since TRAFFIC.md 7 lets traffic use that runway past it.
     bool atRunway(const TrafficPose& p) const {
         const int a = fieldOf(p);
         if (a < 0) return false;
@@ -578,12 +583,21 @@ private:
         for (int r = 0; r < f.rw.count(); ++r) {
             const RunwayEnd& e = f.rw[r];
             const RunwayPos pos = f.rw.position(r, p.latDeg, p.lonDeg);
+            const double endsM = nmToM(kTooCloseNm);
             if (p.onGround ? onPavement(e, pos)
-                           : upFt < 300 && std::fabs(pos.rightM) <= e.halfWidthM + 30 &&
-                                 pos.alongM >= e.startM - 200 && pos.alongM <= e.endM + 200)
+                           : upFt < kTooCloseFt && std::fabs(pos.rightM) <= e.halfWidthM + 30 &&
+                                 pos.alongM >= e.startM - endsM && pos.alongM <= e.endM + endsM)
                 return true;
         }
         return false;
+    }
+    // How long the player has been on a runway, -1 when it is on none.
+    double onRunwayForS() const {
+        double most = -1;
+        for (const Flags& flags : flags_)
+            for (const Flag& g : flags)
+                if (g.onSinceS >= 0) most = std::max(most, now_ - g.onSinceS);
+        return most;
     }
     bool onAnyRunway(const TrafficPose& p, double marginM) const {
         const int a = fieldOf(p);
@@ -616,15 +630,21 @@ private:
             if (open_.emplace(std::make_tuple(-1, c.id, 0LL), tick_).second) ++stats_.passedInto;
             return;
         }
-        const TrafficPose me = poseOf(p);
-        if (p.onGround && !onAnyRunway(me, 10) && atRunway(q)) {
+        // Passing a player who stands, or by that line would still stand, beside the runway.
+        TrafficPose held;
+        held.latDeg = latDeg;
+        held.lonDeg = lonDeg;
+        const bool beside =
+            (p.onGround && !onAnyRunway(poseOf(p), 10)) || (was.onGround && !onAnyRunway(held, 10));
+        if (beside && atRunway(q)) {
             if (open_.emplace(std::make_tuple(-2, c.id, 0LL), tick_).second) ++stats_.besideRunway;
             return;
         }
         add(Rule::TooClose, c.id, 0, -dNm,
-            "t=%.1f %.3f NM and %.0f ft from the player (%s, %.0f kt, %.0f ft msl): %s", now_, dNm,
-            upFt, p.onGround ? "on the ground" : "airborne", static_cast<double>(p.gsKt),
-            p.altMslFt, describe(c).c_str());
+            "t=%.1f %.3f NM and %.0f ft from the player (%s, %.0f kt, %.0f ft msl, on a runway for "
+            "%.0f s): %s",
+            now_, dNm, upFt, p.onGround ? "on the ground" : "airborne", static_cast<double>(p.gsKt),
+            p.altMslFt, onRunwayForS(), describe(c).c_str());
     }
     static TrafficPose poseOf(const PlayerView& p) {
         TrafficPose q;
@@ -667,7 +687,8 @@ private:
                 }
                 if (a.pose.onGround || b.pose.onGround || !(ma.everFlow || mb.everFlow)) continue;
                 const double upFt = std::fabs(a.pose.altMslFt - b.pose.altMslFt);
-                if (upFt > kSepFt) continue;
+                // "Closer than": two levels 500 ft apart are apart.
+                if (upFt > kSepFt - 0.5) continue;
                 const double dNm =
                     distNm(a.pose.latDeg, a.pose.lonDeg, b.pose.latDeg, b.pose.lonDeg);
                 stats_.worstAirNm = std::min(stats_.worstAirNm, dNm);
@@ -881,6 +902,9 @@ private:
         const RunwayPos mine = f.rw.position(runway, me.pose.latDeg, me.pose.lonDeg);
         const double etaS =
             now_ + std::max(0.0, -mine.alongM) / ktToMps(std::max(30.0f, me.pose.gsKt));
+        const bool final =
+            mine.alongM < 0 && std::fabs(mine.rightM) < 300 &&
+            std::fabs(wrap180(radToDeg(me.pose.headingTrueRad - f.rw[runway].courseTrueRad))) < 45;
         for (int r = 0; r < f.rw.count(); ++r) {
             if (!f.conflict(runway, r)) continue;
             const Flag& g = flags_[static_cast<size_t>(airport)][static_cast<size_t>(r)];
@@ -889,8 +913,11 @@ private:
                 if (now_ - g.onS <= 10) return true;
                 break;
             case BookReason::PlayerArriving: {
-                const double aheadByS = g.etaS - etaS;  // how long before the player we would be
-                if (now_ - g.arrivingS <= 10 && aheadByS < 150 && aheadByS > -150) return true;
+                // How long before the player we would be. Only a straight final says when; a lap
+                // still to be flown (after a touch and go) does not.
+                const double aheadByS = g.etaS - etaS;
+                if (now_ - g.arrivingS <= 10 && (!final || (aheadByS < 150 && aheadByS > -150)))
+                    return true;
                 break;
             }
             case BookReason::PlayerWaiting:
@@ -945,6 +972,15 @@ private:
 
 // ---- the harness --------------------------------------------------------------------------------
 
+inline bool longTests() {
+    const char* v = std::getenv("FSIM_LONG_TESTS");
+    return v != nullptr && v[0] == '1';
+}
+inline int envInt(const char* name, int otherwise) {
+    const char* v = std::getenv(name);
+    return v != nullptr ? std::atoi(v) : otherwise;
+}
+
 // TrafficSystem and AirportFlow driven as the game drives them, checked after every tick.
 class Harness {
 public:
@@ -974,7 +1010,9 @@ public:
         flow_->tick(*system_, {player, t, 1, destination_});
         system_->tick(player, t);
         checker_.step(snapshot(player));
-        if (trace_ && tick_ % 10 == 0) print(player);
+        if (trace_ && tick_ % 10 == 0 && t >= envInt("FSIM_ACC_FROM", 0) &&
+            t <= envInt("FSIM_ACC_TO", 1 << 30))
+            print(player);
     }
     void trace(bool on) { trace_ = on; }
     double simTimeS() const { return static_cast<double>(tick_) * kTrafficTickS; }
@@ -1138,14 +1176,5 @@ struct Tally {
         return std::string(head) + "\n  first " + r.first + "\n  worst " + r.worstText;
     }
 };
-
-inline bool longTests() {
-    const char* v = std::getenv("FSIM_LONG_TESTS");
-    return v != nullptr && v[0] == '1';
-}
-inline int envInt(const char* name, int otherwise) {
-    const char* v = std::getenv(name);
-    return v != nullptr ? std::atoi(v) : otherwise;
-}
 
 }  // namespace fsim::traffic::accept

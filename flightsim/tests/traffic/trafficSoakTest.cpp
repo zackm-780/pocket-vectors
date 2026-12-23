@@ -274,7 +274,9 @@ TEST_CASE("traffic acceptance: soak at XTST") {
     const double halfS = longTests() ? 3 * 3600 : 1800;
     Tally tally;
     const auto start = std::chrono::steady_clock::now();
+    const int only = envInt("FSIM_ACC_SEED", 0);
     for (int seed = 1; seed <= seeds; ++seed) {
+        if (only != 0 && seed != only) continue;
         TrafficRng rng(400 + static_cast<unsigned>(seed));
         rng.next();
         FlowConditions conditions;
@@ -294,6 +296,7 @@ TEST_CASE("traffic acceptance: soak at XTST") {
                 player = flying({field.latDeg, field.lonDeg}, field.elevFt + 3000, 120,
                                 rng.uniform(0, 360));
             }
+            h.trace(envInt("FSIM_ACC_TRACE", -1) == half);
             h.reset(player.view, static_cast<std::uint32_t>(seed * 10 + half));
             bool homeward = false;
             for (long tick = 0; tick < std::lround(halfS / kTrafficTickS); ++tick) {
@@ -318,18 +321,22 @@ TEST_CASE("traffic acceptance: soak at XTST") {
                        "seed " + std::to_string(seed) + (half == 0 ? " parked" : " out and back"),
                        h.flow().totals());
         }
-        const double hours = parked.hours + away.hours;
-        const double landings = (parked.landings + away.landings) / hours;
-        const double takeoffs = (parked.takeoffs + away.takeoffs) / hours;
+        // Each half by itself: the player is within 10 NM all through it, or comes and goes.
+        const double landings = parked.landings / parked.hours,
+                     takeoffs = parked.takeoffs / parked.hours;
+        const double awayLandings = away.landings / away.hours;
+        const double awayTakeoffs = away.takeoffs / away.hours;
         char line[240];
         std::snprintf(line, sizeof line,
-                      "soak seed %d: within 10 NM %.1f landings and %.1f takeoffs an hour (parked "
-                      "%u/%u in %.2f h, out and back %u/%u in %.2f h)",
-                      seed, landings, takeoffs, parked.landings, parked.takeoffs, parked.hours,
-                      away.landings, away.takeoffs, away.hours);
+                      "soak seed %d, landings/takeoffs an hour within 10 NM: parked %.1f/%.1f in "
+                      "%.2f h, out and back %.1f/%.1f in %.2f h",
+                      seed, landings, takeoffs, parked.hours, awayLandings, awayTakeoffs,
+                      away.hours);
         MESSAGE(line);
         CHECK(landings >= 6);
         CHECK(takeoffs >= 6);
+        CHECK(awayLandings >= 6);
+        CHECK(awayTakeoffs >= 6);
     }
     MESSAGE("soak took " << secondsSince(start) << " s; " << tally.summary());
     for (int i = 0; i < kRules; ++i) {
