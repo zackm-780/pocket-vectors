@@ -157,6 +157,7 @@ struct Outcome {
     double nearest = 1e9;  // as max(sideways / 0.3 NM, height / 500 ft): >= 1 never too close
     bool reallyClose = false;  // within 60 m and 100 ft
     double asideM = 0;         // the most it left its line
+    double asideMeetM = 0;     // and how far off it was at the meeting time
     double upFt = 0;           // the height off its path at the closest point
     bool gaveWay = false;
     bool alerted = false;
@@ -198,6 +199,12 @@ Outcome fly(World& world, Meeting m, bool hold, double afterS = 40) {
                   sweptHit(poseOf(last), poseOf(player.view), a.prev, a.cur, b747(), type.shape);
         double e = 0, n = 0, z = 0;
         relative(a.cur, player.view, e, n, z);
+        const LatLon onPath =
+            away({m.ac.latDeg, m.ac.lonDeg}, m.ac.trackTrueDeg, ktToMps(m.ac.gsKt) * world.tS);
+        const double asideM =
+            greatCircleDistM(onPath.latDeg, onPath.lonDeg, a.cur.latDeg, a.cur.lonDeg);
+        out.asideM = std::max(out.asideM, asideM);
+        if (std::fabs(world.tS - m.meetS) <= 0.5 * kTrafficTickS) out.asideMeetM = asideM;
         for (int k = 1; k <= 10; ++k) {
             const double f = k / 10.0;
             const double h = std::hypot(e0 + (e - e0) * f, n0 + (n - n0) * f);
@@ -213,10 +220,6 @@ Outcome fly(World& world, Meeting m, bool hold, double afterS = 40) {
         e0 = e;
         n0 = n;
         z0 = z;
-        const LatLon onPath =
-            away({m.ac.latDeg, m.ac.lonDeg}, m.ac.trackTrueDeg, ktToMps(m.ac.gsKt) * world.tS);
-        out.asideM = std::max(
-            out.asideM, greatCircleDistM(onPath.latDeg, onPath.lonDeg, a.cur.latDeg, a.cur.lonDeg));
     }
     return out;
 }
@@ -579,6 +582,70 @@ TEST_CASE("traffic: up or down, away from the player") {
     };
     CHECK(upFt(100) < -200);  // the player slightly above: down
     CHECK(upFt(-100) > 200);  // slightly below: up
+}
+
+TEST_CASE("traffic: too late for height alone, it also turns away") {
+    constexpr double kMeetS = 15, kReactS = 2, kTrackDeg = 90;
+    const double accel = kStdGravityMps2 * std::tan(degToRad(20));
+    struct Case {
+        const char* name;
+        double playerDeg, extraKt;
+    };
+    const Case cases[] = {{"head-on", 270, 0},
+                          {"from the left", 180, 0},
+                          {"from the right", 0, 0},
+                          {"overtaken", 90, 60}};
+    World world;
+    for (const char* id : {"c172p", "737"}) {
+        CAPTURE(id);
+        const TrafficType& t = shippedTypes()[static_cast<size_t>(typeIndex(id))];
+        const double gsKt = t.jet() ? 250 : 100, altFt = t.jet() ? 8000 : 3000;
+        // What the height change alone could make of it, and the step aside that there is time for:
+        // speeding up at g tan 20 deg to 0.4 of the ground speed or 60 m/s.
+        const double heightM =
+            ftToM(std::max(t.climbFpm, t.descentFpm) / 60.0 * (kMeetS - kReactS));
+        const double sideMps = std::min(0.4 * ktToMps(gsKt), 60.0);
+        const double rampS = std::min(sideMps / accel, kMeetS - kReactS);
+        const double asideM =
+            0.5 * accel * rampS * rampS + accel * rampS * (kMeetS - kReactS - rampS);
+        for (const Case& c : cases) {
+            CAPTURE(c.name);
+            const Meeting m =
+                meeting(id, altFt, kTrackDeg, gsKt, c.playerDeg, gsKt + c.extraKt, 0, kMeetS);
+            CHECK(fly(world, m, true).reallyClose);
+            const Outcome o = fly(world, m, false);
+            CHECK_FALSE(o.hit);
+            CHECK_MESSAGE(o.watch.broken == 0, o.watch.first);
+            CHECK(o.asideMeetM > asideM);
+            // Crossing, a step to the side counts for about 0.7 of itself.
+            CHECK(o.slantM > 1.5 * heightM);
+            char line[160];
+            std::snprintf(line, sizeof line,
+                          "%s %s: closest %.0f m (height alone %.0f m), aside %.0f m (over %.0f m)",
+                          id, c.name, o.slantM, heightM, o.asideMeetM, asideM);
+            MESSAGE(line);
+        }
+        // Head-on, the player 30 m to one side: away to the other, banked into the turn.
+        for (double side : {1.0, -1.0}) {  // of the aircraft, 1 = it goes to its right
+            CAPTURE(side);
+            // Heading east, a player 30 m north is on the left.
+            const Meeting m =
+                meeting(id, altFt, kTrackDeg, gsKt, 270, gsKt, 0, kMeetS, 0, 30 * side);
+            Player player = m.player;
+            world.start({m.ac}, player.view);
+            const LatLon from{m.ac.latDeg, m.ac.lonDeg};
+            const LatLon to = away(from, m.ac.trackTrueDeg, 20000);
+            double rollRad = 0;
+            while (world.tS < kMeetS) {
+                player.step();
+                world.step(player.view);
+                if (world.ticks == 10) rollRad = world.ac().cur.rollRad;
+            }
+            CHECK(rollRad * side > degToRad(5));
+            CHECK(side * crossTrackM({world.ac().cur.latDeg, world.ac().cur.lonDeg}, from, to) >
+                  asideM);
+        }
+    }
 }
 
 namespace {
