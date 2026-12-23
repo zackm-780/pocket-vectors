@@ -78,7 +78,8 @@ struct GiveWay {
     double clearS = 0;                            // how long there has been no conflict
     double floorFt = 0;                           // the lowest height over the terrain ahead
     double floorAgeS = 0;                         // when that was looked up
-    double startFt = 0;                           // the height it began to give way at
+    double startFt = 0;                           // the height a climb began to give way at
+    bool holds = false;                           // and may go back down to
 };
 
 // The same moment with one of the two on the chord to where its path takes it, which shows a turn

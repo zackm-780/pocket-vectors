@@ -1416,6 +1416,10 @@ struct AirportFlow::Impl {
     }
     // The pose for the coming tick and, in the air, where the path takes it: a turn shows there.
     void drive(const Plane& p) {
+        // One in view is not to make room for another. Once a second is often enough.
+        if (ticks % 10 == p.id % 10 &&
+            wouldBeSeen(p.pose, sys->type(p.typeIndex).wingspanM, player()))
+            sys->pinUntil(p.id, now + 2);
         const bool air = p.phase == FlowPhase::Approach || p.phase == FlowPhase::Outbound;
         const double mps = ktToMps(p.pose.gsKt);
         const double toM = std::min(p.path.path.lengthM(), p.distM + mps * kAheadS);
