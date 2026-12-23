@@ -46,7 +46,9 @@ constexpr double kBesideM = 250;  // of the centerline: the player is watching f
 constexpr float kRejectVr = 0.6f;
 // Leftovers.
 constexpr double kUnseenNm = 1.5, kSeenS = 90, kHoldS = 480;
-constexpr double kWayStepM = 20;  // how closely a way on the ground is looked along
+constexpr double kWayStepM = 20;   // how closely a way on the ground is looked along
+constexpr double kWayLookM = 150;  // of a taxiing one, ahead of it
+constexpr std::uint32_t kWayTicks = 5;
 // Stopped beside the runway and on the way to it, at a target up to kSmallTarget and above it.
 constexpr int kSmallTarget = 3, kMaxLeftovers = 2, kMaxLeftoversBusy = 4;
 constexpr double kGoneFt = 6000;  // ahead of a follower, airborne (RunwayBook)
@@ -103,8 +105,9 @@ struct Plane : FlowAircraft {
     // On the runway.
     SurfaceMove move, takeoff;  // takeoff: planned behind a line-up or a touch and go
     double moveS = 0;
-    double fromM = 0;  // of the line-up
-    int side = 1;      // of the line-up
+    bool halted = false;  // taxiing back: somebody is in the way
+    double fromM = 0;     // of the line-up
+    int side = 1;         // of the line-up
     bool touchAndGo = false, rejected = false;
     double turnDeg = 0;
     // The next circuit, planned on the downwind or behind a takeoff, with its place in the book.
@@ -783,7 +786,10 @@ struct AirportFlow::Impl {
             }
             break;
         case FlowPhase::TaxiingBack:
-            if (!wayClear(p, p.move, p.moveS)) {  // somebody got into the way: wait
+            // Looked at twice a second, each in its own tick: 4 m at taxi speed.
+            if ((ticks + static_cast<std::uint32_t>(&p - planes.data())) % kWayTicks == 0)
+                p.halted = !wayClear(p, p.move, p.moveS, kWayLookM);
+            if (p.halted) {
                 p.pose.gsKt = 0;
                 return;
             }
@@ -913,20 +919,29 @@ struct AirportFlow::Impl {
     }
     // ---- back to the hold short point ------------------------------------------------------------
 
-    // Whether nobody stands, and no other runway lies, on what is left of a way from fromS.
-    bool wayClear(const Plane& p, const SurfaceMove& m, double fromS) {
+    // Whether nobody stands on the next aheadM of a way from fromS.
+    bool wayClear(const Plane& p, const SurfaceMove& m, double fromS, double aheadM) {
         const Field& f = fieldOf(p);
         std::array<Spot, kMaxTraffic + 1> taken;
         const int n = spots(f, &p, taken);
+        std::array<RunwayPos, kMaxTraffic + 1> on;  // the way's own frame: no spherical sums
+        for (std::size_t i = 0; i < static_cast<std::size_t>(n); ++i)
+            on[i] = f.runways.position(p.runway, taken[i].at.latDeg, taken[i].at.lonDeg);
+        const double toM = std::min(m.lengthM, m.at(fromS).sM + aheadM);
         for (double d = m.at(fromS).sM;; d += kWayStepM) {
+            const SurfaceMove::At at = m.along(std::min(d, toM));
+            for (std::size_t i = 0; i < static_cast<std::size_t>(n); ++i)
+                if (std::hypot(at.xM - on[i].alongM, at.yM - on[i].rightM) < taken[i].clearM)
+                    return false;
+            if (d >= toM) return true;
+        }
+    }
+    // Whether a way stays off the other runways: they don't move, so this is asked once.
+    bool offRunways(const Plane& p, const SurfaceMove& m) {
+        const Field& f = fieldOf(p);
+        for (double d = 0;; d += kWayStepM) {
             const SurfaceMove::At at = m.along(std::min(d, m.lengthM));
             const LatLon where = f.runways.at(p.runway, at.xM, at.yM);
-            for (int i = 0; i < n; ++i) {
-                const Spot& spot = taken[static_cast<std::size_t>(i)];
-                if (greatCircleDistM(where.latDeg, where.lonDeg, spot.at.latDeg, spot.at.lonDeg) <
-                    spot.clearM)
-                    return false;
-            }
             for (int i = 0; i < f.runways.count(); ++i) {
                 if (i == p.runway || i == f.runways[p.runway].opposite) continue;
                 const RunwayEnd& r = f.runways[i];
@@ -949,13 +964,15 @@ struct AirportFlow::Impl {
         SurfaceMove roll;
         if (!takeoffMove(s, lu.alongM(lu.durationS), lu.endMps, roll)) return;
         const SurfaceMove back = taxiBackMove(s, atM, p.side, holdM);
-        if (atM - holdM < 2 * back.radiusM || !wayClear(p, back, 0)) return;
+        if (atM - holdM < 2 * back.radiusM || !offRunways(p, back) ||
+            !wayClear(p, back, 0, back.lengthM))
+            return;
         for (const Plane& q : planes)
             if (q.id != 0 && q.field == p.field && q.runway == p.runway && q.side == p.side &&
                 (q.phase == FlowPhase::LiningUp || q.phase == FlowPhase::TaxiingBack))
                 return;
         p.fromM = holdM;
-        p.rejected = false;
+        p.rejected = p.halted = false;
         begin(p, back, FlowPhase::TaxiingBack);
     }
 
