@@ -1,11 +1,13 @@
 #include "hud/MiniNav.h"
 
+#include <array>
 #include <cmath>
 #include <cstdio>
 
 #include "core/Units.h"
 #include "nav/FlyBy.h"
 #include "ui/MapPageLogic.h"
+#include "world/TrafficDrawList.h"  // A2
 
 namespace fsim {
 namespace {
@@ -19,6 +21,7 @@ constexpr Color kRing{0.7f, 0.9f, 0.75f, 0.4f};
 constexpr Color kTrack{0.30f, 1.0f, 0.40f};
 constexpr Color kOwn{0.95f, 0.95f, 0.30f};
 constexpr Color kText{0.90f, 1.0f, 0.92f};
+constexpr Color kTraffic{0.96f, 0.96f, 0.96f};  // A2, as on the map page
 
 Color legColor(MapLegKind kind) {
     if (kind == MapLegKind::Active) return kMagenta;
@@ -26,10 +29,53 @@ Color legColor(MapLegKind kind) {
     return kLeg;
 }
 
+// A2: diamonds with the height difference, those inside the box. All the diamonds first; then the
+// heights, nearest first, where they cover no diamond, no other height and not the own symbol.
+void drawTraffic(Renderer2D& r, const MapProjection& proj, const MiniNavBox& box, float mapTop,
+                 float mapH, const world::TrafficSymbols& traffic) {
+    struct Rect {
+        float x0, y0, x1, y1;
+    };
+    std::array<Rect, 2 * world::kMaxTrafficSymbols + 1> taken{};
+    int count = 0;
+    taken[static_cast<size_t>(count++)] = {proj.cx - 7, proj.cy - 7, proj.cx + 7, proj.cy + 7};
+    auto inside = [&](float x, float y) {
+        return x >= box.x + 2 && x <= box.x + box.w - 2 && y >= mapTop && y <= mapTop + mapH;
+    };
+    for (int i = 0; i < traffic.count; ++i) {
+        const world::TrafficSymbol& t = traffic.items[static_cast<size_t>(i)];
+        float x, y;
+        proj.toScreen(t.latDeg, t.lonDeg, x, y);
+        if (!inside(x, y)) continue;
+        r.fillTriangle({x - 3.5f, y}, {x, y - 3.5f}, {x + 3.5f, y}, kTraffic, FillMode::Front);
+        r.fillTriangle({x - 3.5f, y}, {x + 3.5f, y}, {x, y + 3.5f}, kTraffic, FillMode::Front);
+        taken[static_cast<size_t>(count++)] = {x - 3.5f, y - 3.5f, x + 3.5f, y + 3.5f};
+    }
+    r.setLineWidth(1.0f);
+    for (int i = 0; i < traffic.count; ++i) {
+        const world::TrafficSymbol& t = traffic.items[static_cast<size_t>(i)];
+        float x, y;
+        proj.toScreen(t.latDeg, t.lonDeg, x, y);
+        if (!inside(x, y)) continue;
+        const float w = StrokeFont::measure(t.heightText, TextSize::S);
+        const float ty = t.heightText[0] == '-' ? y + 5 : y - 13;
+        const Rect text{x - w * 0.5f, ty, x + w * 0.5f, ty + 9};
+        bool free = true;
+        for (int k = 0; k < count && free; ++k) {
+            const Rect& o = taken[static_cast<size_t>(k)];
+            free = !(text.x0 < o.x1 && text.x1 > o.x0 && text.y0 < o.y1 && text.y1 > o.y0);
+        }
+        if (!free) continue;
+        taken[static_cast<size_t>(count++)] = text;
+        r.text(x, ty, t.heightText, TextSize::S, kTraffic, HAlign::Center, VAlign::Top);
+    }
+}
+
 }  // namespace
 
 void MiniNav::draw(Renderer2D& r, const AircraftState& ac, const NavState& nav,
-                   const FlightPlan* plan, float fixedRangeNm) const {
+                   const FlightPlan* plan, float fixedRangeNm,
+                   const world::TrafficSymbols* traffic) const {
     const MiniNavBox box = kMiniNavBox;
     const MiniNavReadout info =
         miniNavReadout(ac.latDeg, ac.lonDeg, ac.gsKt, &nav, plan, fixedRangeNm);
@@ -110,6 +156,8 @@ void MiniNav::draw(Renderer2D& r, const AircraftState& ac, const NavState& nav,
             }
         }
     }
+
+    if (traffic) drawTraffic(r, proj, box, mapTop, mapH, *traffic);  // A2
 
     // Ground track. A one-minute vector is only a few pixels at the 20 NM cap, so keep it
     // long enough to read, and never past the range ring.

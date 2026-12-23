@@ -25,6 +25,10 @@
 
 namespace fsim {
 
+namespace world {
+struct TrafficSymbols;  // A2: world/TrafficDrawList.h
+}
+
 struct MapPageResult {
     bool close = false;
     int directToLeg = -1;  // >= 1: the app should call Navigator::directToLeg(directToLeg)
@@ -36,7 +40,8 @@ public:
     MapPageResult update(const ActionState& actions, const FlightPlan* plan);
 
     void draw(Renderer2D& r, const AircraftState& ac, const NavState& nav, const FlightPlan* plan,
-              const NavDatabase& db, float magVarDeg);
+              const NavDatabase& db, float magVarDeg,
+              const world::TrafficSymbols* traffic = nullptr);
 
     // State (also used by --map / --map-track and tests).
     void setZoomNm(float nm) { zoomIndex_ = mapZoomIndexForNm(nm); }
@@ -62,6 +67,7 @@ private:
                    float turnRadiusNm);
     void drawAirports(Renderer2D& r, const MapProjection& p);
     void drawNavaids(Renderer2D& r, const MapProjection& p);
+    void drawTraffic(Renderer2D& r, const MapProjection& p, const world::TrafficSymbols& traffic);
     void drawAircraft(Renderer2D& r, const MapProjection& p, const AircraftState& ac);
     void drawWind(Renderer2D& r, const MapProjection& p, const AircraftState& ac, float magVar);
     void drawPanel(Renderer2D& r, const FlightPlan* plan, const AircraftState& ac, float magVar);
