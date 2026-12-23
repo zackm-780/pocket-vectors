@@ -11,8 +11,9 @@
 #include "core/ControlInputs.h"
 #include "core/NavDatabase.h"
 #include "sim/FlightModel.h"
-#include "world/CloudsLogic.h"  // W7
-#include "world/Weather.h"      // X1
+#include "traffic/TrafficTypes.h"  // A1
+#include "world/CloudsLogic.h"     // W7
+#include "world/Weather.h"         // X1
 
 namespace fsim {
 
@@ -60,6 +61,9 @@ struct Scenario {
     // W7: [clouds] layer1..layer3 = "OVC 1500 3500" (cover, base and top ft above the field) or
     // clear = true. Without the section the clouds setting and the METAR decide.
     world::CloudSetup clouds;
+    // A1: [traffic] density = off|light|normal, seed, and ac1..ac12 = "type, lat, lon, ft MSL,
+    // true track, kt, seconds". Without the section a headless run has no traffic.
+    traffic::TrafficSetup traffic;
     std::vector<ScriptEvent> inputs;  // sorted by time
 
     // N5: optional navigation setup. `plan` is an .fms file (resolved like --scenario paths),

@@ -43,6 +43,10 @@ constexpr EnumName<world::CloudMode> kClouds[] = {  // W7
     {"auto", world::CloudMode::Auto},  {"off", world::CloudMode::Off},
     {"few", world::CloudMode::Few},    {"sct", world::CloudMode::Scattered},
     {"bkn", world::CloudMode::Broken}, {"ovc", world::CloudMode::Overcast}};
+constexpr EnumName<traffic::TrafficDensity> kTraffic[] = {  // A1
+    {"off", traffic::TrafficDensity::Off},
+    {"light", traffic::TrafficDensity::Light},
+    {"normal", traffic::TrafficDensity::Normal}};
 
 template <typename E, size_t N>
 bool parseEnum(const EnumName<E> (&table)[N], const std::string& text, E& out) {
@@ -209,6 +213,7 @@ int Settings::applyText(const std::string& text) {
     flag("external_view", externalView);  // V1
     choice("clouds", kClouds, clouds);    // W7
     num("cloud_base_ft", cloudBaseFt);
+    choice("traffic", kTraffic, traffic);                 // A1
     flag("gpws_voice", gpwsVoice);                        // S2
     integer("audio_buffer_samples", audioBufferSamples);  // S2 part A
     flag("perf_gpu_sync", perfGpuSync);                   // X3
@@ -316,6 +321,7 @@ std::vector<std::pair<std::string, std::string>> settingsPairs(const Settings& s
         {"external_view", b(s.externalView)},     // V1
         {"clouds", enumText(kClouds, s.clouds)},  // W7
         {"cloud_base_ft", fmtFloat(s.cloudBaseFt)},
+        {"traffic", enumText(kTraffic, s.traffic)},                      // A1
         {"gpws_voice", b(s.gpwsVoice)},                                  // S2
         {"audio_buffer_samples", std::to_string(s.audioBufferSamples)},  // S2 part A
         {"perf_gpu_sync", b(s.perfGpuSync)},                             // X3
@@ -497,6 +503,20 @@ std::string scenarioToIni(const Scenario& sc) {
             out += "layer" + std::to_string(i + 1) + " = " + world::cloudCoverName(l.cover) + " " +
                    num(l.baseAglFt);
             if (l.topAglFt > l.baseAglFt) out += " " + num(l.topAglFt);
+            out += "\n";
+        }
+    }
+    if (sc.traffic.set) {  // A1
+        out += "\n[traffic]\n";
+        if (sc.traffic.density)
+            out +=
+                std::string("density = ") + traffic::trafficDensityName(*sc.traffic.density) + "\n";
+        if (sc.traffic.seed) out += "seed = " + std::to_string(*sc.traffic.seed) + "\n";
+        for (size_t i = 0; i < sc.traffic.placed.size() && i < traffic::kMaxTraffic; ++i) {
+            const traffic::TrafficPlacement& p = sc.traffic.placed[i];
+            out += "ac" + std::to_string(i + 1) + " = " + p.typeId;
+            for (double v : {p.latDeg, p.lonDeg, p.altMslFt, p.trackTrueDeg, p.gsKt, p.durationS})
+                out += ", " + degrees(v);
             out += "\n";
         }
     }

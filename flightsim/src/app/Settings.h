@@ -57,6 +57,7 @@ struct Settings {
     // ovc = one layer at cloudBaseFt above the field (500..12000).
     world::CloudMode clouds = world::CloudMode::Auto;
     float cloudBaseFt = 2500.0f;
+    traffic::TrafficDensity traffic = traffic::TrafficDensity::Light;  // A1: other aircraft
     // S2: spoken GPWS callouts (off: the X2 tones).
     bool gpwsVoice = true;
     // S2 part A: audio buffer in samples, read at start. 0 = automatic (1024 under PortMaster,
