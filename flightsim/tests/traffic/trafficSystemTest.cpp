@@ -598,6 +598,39 @@ TEST_CASE("traffic: a smaller database leaves no airport of the old one in use")
     CHECK(strangers == 0);
 }
 
+TEST_CASE("traffic: a short route with the player halfway is not taken") {
+    // Two airports 27 NM apart and nothing else: neither end is 15 NM from a player between them,
+    // so the lines go through one airport, and through the other only by chance.
+    VectorNavDb db;
+    for (const double eastNm : {-13.5, 13.5}) {
+        db.add("R" + std::to_string(db.airports.size()), at(0, eastNm));
+        addRunway(db.airports.back(), 90, 3500, true);
+    }
+    const FlatTerrain terrain;
+    auto system = std::make_unique<TrafficSystem>();
+    system->configure(normalOptions(), db, terrain, shippedTypes());
+    const Player player = flying(at(0, 0), 3000, 100, 0);
+    int made = 0, throughBoth = 0;
+    for (std::uint32_t seed = 0; seed < 100; ++seed) {
+        system->reset(player.view, seed);
+        for (const TrafficAircraft& a : system->aircraft()) {
+            if (!a.active()) continue;
+            ++made;
+            bool both = true;
+            for (const Airport& f : db.airports) {
+                const double brgRad =
+                    initialBearingTrueRad(a.cur.latDeg, a.cur.lonDeg, f.latDeg, f.lonDeg);
+                const double offRad = std::fabs(wrapPi(brgRad - a.cur.trackTrueRad));
+                both = both && (std::min(offRad, kPi - offRad) < degToRad(0.5) ||
+                                nmBetween(a.cur.latDeg, a.cur.lonDeg, f.latDeg, f.lonDeg) < 1);
+            }
+            throughBoth += both ? 1 : 0;
+        }
+    }
+    CHECK(made > 300);
+    CHECK(throughBoth * 10 < made);
+}
+
 TEST_CASE("traffic: the same seed gives the same traffic") {
     World a, b, c;
     Player pa = circling(), pb = circling(), pc = circling();
@@ -660,6 +693,56 @@ TEST_CASE("traffic: enroute traffic stays clear of the player's path") {
         CHECK(broken == 0);
         CHECK(seen > 300);
     }
+}
+
+TEST_CASE("traffic: high ground all round, and no climb while a new one must stay clear") {
+    // A rim of 14,000 ft round the player, its foot far enough out for climbs to fall due after the
+    // 3 minutes for many, and at once for others.
+    class Rim : public FlatTerrain {
+    public:
+        double footNm = 0;
+        float elevationM(double latDeg, double lonDeg) const override {
+            const double outNm = nmBetween(latDeg, lonDeg, kLat0Deg, kLon0Deg) - footNm;
+            return static_cast<float>(ftToM(2000 + 12000 * std::clamp(outNm / 4, 0.0, 1.0)));
+        }
+    };
+    const VectorNavDb db = gridNavDb();
+    Rim rim;
+    auto system = std::make_unique<TrafficSystem>();
+    int seen = 0, early = 0, later = 0, broken = 0;
+    for (const double footNm : {28.0, 34.0, 40.0}) {
+        rim.footNm = footNm;
+        system->configure(normalOptions(), db, rim, shippedTypes());
+        for (std::uint32_t seed = 0; seed < 40; ++seed) {
+            Player player = flying(at(0, 0), 3000 + (seed * 613) % 6000, 110, (seed * 37) % 360);
+            system->reset(player.view, seed);
+            std::array<TrafficAircraft, kMaxTraffic> born = system->aircraft();
+            for (const TrafficAircraft& a : born) seen += a.active() ? 1 : 0;
+            std::array<bool, kMaxTraffic> climbed{};
+            for (long tick = 1; tick <= 3600; ++tick) {
+                player.step();
+                system->tick(player.view, static_cast<double>(tick) * kTrafficTickS);
+                const bool first = static_cast<double>(tick) * kTrafficTickS <= kSeparationS;
+                for (size_t i = 0; i < kMaxTraffic; ++i) {
+                    const TrafficAircraft& a = system->aircraft()[i];
+                    if (!born[i].active() || a.id != born[i].id) continue;
+                    if (!climbed[i] && a.cur.altMslFt > born[i].cur.altMslFt + 1) {
+                        climbed[i] = true;
+                        ++(first ? early : later);
+                    }
+                    if (first &&
+                        nmBetween(a.cur.latDeg, a.cur.lonDeg, player.view.latDeg,
+                                  player.view.lonDeg) < kSeparationNm - 0.01 &&
+                        std::fabs(a.cur.altMslFt - player.view.altMslFt) < kSeparationFt - 1)
+                        ++broken;
+                }
+            }
+        }
+    }
+    CHECK(seen > 300);
+    CHECK(later > 30);
+    CHECK(early == 0);
+    CHECK(broken == 0);
 }
 
 TEST_CASE("traffic: high ground") {

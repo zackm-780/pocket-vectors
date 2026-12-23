@@ -124,7 +124,8 @@ reach none are created. `XTST` is used only when it is the only airport. At most
 **Enroute height** is within 6,000 ft of the player's and at least 1,000 ft from it when created,
 no more than 4,000 ft above the type's cruise height; light aircraft stay below 10,000 ft, jets fly
 above it. An aircraft is only created when, for the next 3 minutes along the player's present track,
-speed and climb, it stays 1,000 ft or 2 NM away.
+speed and climb, it stays 1,000 ft or 2 NM away. It is level for that, so it is also not created
+where a terrain climb would fall due in that time, judged from where it will be by then.
 
 **Airports:** arrivals, departures and pattern traffic run only at an *active* airport. Active means
 the player is within 15 NM and below 10,000 ft above the field. At most two are active: the nearest

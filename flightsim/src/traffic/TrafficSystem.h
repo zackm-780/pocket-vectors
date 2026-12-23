@@ -175,7 +175,7 @@ private:
                   double targetAltFt, bool climbing, TrafficPath& out) const;
     void followRoute(int slot);
     float highestTerrainFt(const Route& route, double fromM, double reachNm, double stepNm) const;
-    void lookAhead(const Route& route, double fromM, int first, Look& out) const;
+    void lookAhead(const Route& route, double fromM, Look& out) const;
     double groundSpeedKt(const TrafficType& type, double altMslFt, double trackTrueRad) const;
     Finals playerFinals(const PlayerView& player) const;
     void addFinals(const std::vector<Field>& fields, const PlayerView& player, Finals& out) const;

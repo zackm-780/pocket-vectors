@@ -87,12 +87,18 @@ double climbFtPerNm(const TrafficType& t, double gsKt) {
     return t.climbFpm * 60.0 / (gsKt * kClimbMargin);
 }
 
-// The highest of the floors floorFt[first, count) that cannot wait: it is above levelFt, and from
-// altFt a climb begun leadNm later would not be over it kClearBeforeNm before. levelFt when none.
-double dueFloorFt(const float* floorFt, int first, int count, double altFt, double levelFt,
-                  double ftPerNm, double leadNm) {
+// What goes by before a climb shows: the level start of layRoute, the wait for the next look, and a
+// far sample's spacing (that much later a peak between two samples is seen).
+double climbLeadNm(double gsKt) {
+    return kFarStepNm + gsKt * (kLeadS + kLookPeriodS) / 3600.0;
+}
+
+// The highest of the floors floorFt[0, count) that cannot wait: it is above levelFt, and from altFt
+// a climb begun leadNm later would not be over it kClearBeforeNm before. levelFt when none.
+double dueFloorFt(const float* floorFt, int count, double altFt, double levelFt, double ftPerNm,
+                  double leadNm) {
     double dueFt = levelFt;
-    for (int i = first; i < count; ++i) {
+    for (int i = 0; i < count; ++i) {
         const double roomNm = std::max(0.0, lookNm(i) - kClearBeforeNm - leadNm);
         if (floorFt[i] > dueFt && floorFt[i] - altFt > ftPerNm * roomNm) dueFt = floorFt[i];
     }
@@ -345,10 +351,10 @@ float TrafficSystem::highestTerrainFt(const Route& route, double fromM, double r
     return static_cast<float>(mToFt(highestM));
 }
 
-// The terrain plus kTerrainClearFt under each sample, from sample `first` on.
-void TrafficSystem::lookAhead(const Route& route, double fromM, int first, Look& out) const {
+// The terrain plus kTerrainClearFt under each sample of a look from fromM.
+void TrafficSystem::lookAhead(const Route& route, double fromM, Look& out) const {
     static_assert(lookNm(kLookSamples - 1) == kAheadNm);
-    for (int i = first; i < kLookSamples; ++i) {
+    for (int i = 0; i < kLookSamples; ++i) {
         const LatLon p = pointFrom(route.originLatDeg, route.originLonDeg, route.bearingTrueRad,
                                    fromM + nmToM(lookNm(i)));
         out[static_cast<size_t>(i)] =
@@ -418,7 +424,7 @@ void TrafficSystem::followRoute(int slot) {
                                       s.route.bearingTrueRad, {a.cur.latDeg, a.cur.lonDeg});
     const TrafficType& t = type(a.typeIndex);
     Look look;
-    lookAhead(s.route, alongM, 0, look);
+    lookAhead(s.route, alongM, look);
     const double highestFt = *std::max_element(look.begin(), look.end());
     double targetFt = s.cruiseAltFt;
     if (highestFt > s.cruiseAltFt) {
@@ -427,11 +433,8 @@ void TrafficSystem::followRoute(int slot) {
         const double topFt = levelOver(s.cruiseAltFt, highestFt);
         const double gsKt =
             std::max<double>(a.cur.gsKt, groundSpeedKt(t, topFt, a.cur.trackTrueRad));
-        // The level start of layRoute, the wait for the next look, and a far sample's spacing:
-        // that much later a peak between two samples is seen.
-        const double leadNm = kFarStepNm + gsKt * (kLeadS + kLookPeriodS) / 3600.0;
-        const double dueFt = dueFloorFt(look.data(), 0, kLookSamples, a.cur.altMslFt, s.cruiseAltFt,
-                                        climbFtPerNm(t, gsKt), leadNm);
+        const double dueFt = dueFloorFt(look.data(), kLookSamples, a.cur.altMslFt, s.cruiseAltFt,
+                                        climbFtPerNm(t, gsKt), climbLeadNm(gsKt));
         targetFt = levelOver(s.cruiseAltFt, dueFt);
     }
     if (targetFt <= s.cruiseAltFt && s.path.lengthM() - s.distM >= nmToM(kExtendNm)) return;
@@ -556,12 +559,19 @@ bool TrafficSystem::createEnroute(const PlayerView& player, double simTimeS, boo
         pointFrom(origin.latDeg, origin.lonDeg, route.bearingTrueRad, nextStationM(alongM));
     const double trackRad = initialBearingTrueRad(pos.latDeg, pos.lonDeg, next.latDeg, next.lonDeg);
     const double magDeg = wrap360(radToDeg(trackRad) - nav_->magVarDeg(pos.latDeg, pos.lonDeg));
-    const double terrainFt = highestTerrainFt(route, alongM, kCreateLookNm, kCreateStepNm);
-    // Further on the terrain only has to be within reach of a climb.
-    int beyond = 0;
-    while (lookNm(beyond) <= kCreateLookNm) ++beyond;
+    // A new one must stay level while it has to stay clear of the player: no climb may be due even
+    // from where it is by then. Where none is due there none was before (every sample only comes
+    // nearer), and what it has passed by then is below it. One look for all levels, from where the
+    // fastest of them would be: farther on only takes more care.
+    const double ceilingFt =
+        std::min(t.jet() ? kJetTopFt : kLightTopFt, player.altMslFt + kEnrouteBandFt);
+    const double levelNm =
+        groundSpeedKt(t, ceilingFt, trackRad) * (kSeparationS + kLookPeriodS) / 3600.0;
+    const double terrainFt =
+        highestTerrainFt(route, alongM, std::max(kCreateLookNm, levelNm), kCreateStepNm);
     Look look;
-    lookAhead(route, alongM, beyond, look);
+    lookAhead(route, alongM + nmToM(levelNm), look);
+    const double highestFt = *std::max_element(look.begin(), look.end());
     const bool east = magDeg < 180;
     const double firstFt =
         t.jet() ? (east ? kJetFloorFt : kJetFloorFt + 1000) : (east ? 1500.0 : 2500.0);
@@ -579,9 +589,11 @@ bool TrafficSystem::createEnroute(const PlayerView& player, double simTimeS, boo
             continue;
         pose.altMslFt = altFt;
         pose.gsKt = static_cast<float>(groundSpeedKt(t, altFt, trackRad));
-        const double leadNm = kFarStepNm + pose.gsKt * (kLeadS + kLookPeriodS) / 3600.0;
-        if (dueFloorFt(look.data(), beyond, kLookSamples, altFt, altFt, climbFtPerNm(t, pose.gsKt),
-                       leadNm) <= altFt &&
+        // The gradient and the lead as followRoute will take them.
+        const double gsKt =
+            std::max<double>(pose.gsKt, groundSpeedKt(t, levelOver(altFt, highestFt), trackRad));
+        if (dueFloorFt(look.data(), kLookSamples, altFt, altFt, climbFtPerNm(t, gsKt),
+                       climbLeadNm(gsKt)) <= altFt &&
             clearOfPlayer(pose, player, kSeparationS))
             levels[static_cast<size_t>(levelCount++)] = altFt;
     }
