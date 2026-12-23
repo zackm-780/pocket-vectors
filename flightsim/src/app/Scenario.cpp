@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <iterator>
+#include <limits>
 
 #include "core/Geo.h"
 #include "core/Ini.h"
@@ -40,6 +42,42 @@ bool parseDoubleStrict(const std::string& s, double& out) {
     char* end = nullptr;
     out = std::strtod(s.c_str(), &end);
     return end != s.c_str() && *end == '\0';
+}
+
+// A1: a whole number that fits the traffic seed; no sign, no fraction.
+bool parseSeed(const std::string& s, std::uint32_t& out) {
+    if (s.empty() || s.find_first_not_of("0123456789") != std::string::npos) return false;
+    const unsigned long long v = std::strtoull(s.c_str(), nullptr, 10);
+    if (v > std::numeric_limits<std::uint32_t>::max()) return false;
+    out = static_cast<std::uint32_t>(v);
+    return true;
+}
+
+// A1: "type, lat, lon, ft MSL, true track, kt, seconds". The reason for a failure is in `why`.
+bool parsePlacement(const std::string& text, traffic::TrafficPlacement& out, std::string& why) {
+    const std::vector<std::string> parts = splitTrim(text, ',');
+    if (parts.size() != 7 || parts[0].empty()) {
+        why = "expected <type>, <lat>, <lon>, <ft MSL>, <true track>, <kt>, <seconds>";
+        return false;
+    }
+    out.typeId = parts[0];
+    double* const fields[] = {&out.latDeg,       &out.lonDeg, &out.altMslFt,
+                              &out.trackTrueDeg, &out.gsKt,   &out.durationS};
+    for (size_t i = 0; i < std::size(fields); ++i) {
+        if (!parseDoubleStrict(parts[i + 1], *fields[i]) || !std::isfinite(*fields[i])) {
+            why = "'" + parts[i + 1] + "' is not a number";
+            return false;
+        }
+    }
+    if (std::abs(out.latDeg) > 90 || std::abs(out.lonDeg) > 180)
+        why = "latitude must be -90..90 and longitude -180..180";
+    else if (out.trackTrueDeg < 0 || out.trackTrueDeg > 360)
+        why = "true track must be 0..360";
+    else if (out.gsKt < 0)
+        why = "speed must not be negative";
+    else if (out.durationS <= 0)
+        why = "seconds must be positive";
+    return why.empty();
 }
 
 }  // namespace
@@ -124,6 +162,40 @@ bool parseScenario(const std::string& iniText, Scenario& out, std::string& error
             s.clouds.layers.push_back(layer);
             s.clouds.set = true;
         }
+    }
+
+    s.traffic = traffic::TrafficSetup{};  // A1
+    s.traffic.set = ini.hasSection("traffic");
+    if (ini.has("traffic", "density")) {
+        const std::string text = ini.getString("traffic", "density");
+        traffic::TrafficDensity density;
+        if (!traffic::parseTrafficDensity(toLower(text), density)) {
+            error = "[traffic] density: expected off|light|normal (got '" + text + "')";
+            return false;
+        }
+        s.traffic.density = density;
+    }
+    if (ini.has("traffic", "seed")) {
+        const std::string text = ini.getString("traffic", "seed");
+        std::uint32_t seed = 0;
+        if (!parseSeed(text, seed)) {
+            error = "[traffic] seed: expected a whole number, 0 or more (got '" + text + "')";
+            return false;
+        }
+        s.traffic.seed = seed;
+    }
+    for (int i = 1; i <= traffic::kMaxTraffic; ++i) {
+        const std::string key = "ac" + std::to_string(i);
+        if (!ini.has("traffic", key)) continue;
+        const std::string text = ini.getString("traffic", key);
+        traffic::TrafficPlacement placement;
+        std::string why;
+        if (!parsePlacement(text, placement, why)) {
+            error = "[traffic] " + key + ": " + why + " (got '" + text + "')";
+            return false;
+        }
+        placement.number = i;
+        s.traffic.placed.push_back(std::move(placement));
     }
 
     s.conditions.time = toLower(ini.getString("conditions", "time"));  // U3

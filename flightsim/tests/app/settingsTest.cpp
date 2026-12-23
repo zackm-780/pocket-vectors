@@ -90,6 +90,7 @@ TEST_CASE("settings: round trip of every key") {
     s.landingDebrief = false;                  // U1
     s.overlayRoute = world::OverlayMode::Off;  // H10
     s.overlayVpath = world::OverlayMode::On;
+    s.traffic = traffic::TrafficDensity::Normal;  // A1
     REQUIRE(s.save(t.file("settings.ini")));
 
     Settings r;
@@ -106,6 +107,7 @@ TEST_CASE("settings: round trip of every key") {
     CHECK_FALSE(r.landingDebrief);
     CHECK(r.overlayRoute == world::OverlayMode::Off);
     CHECK(r.overlayVpath == world::OverlayMode::On);
+    CHECK(r.traffic == traffic::TrafficDensity::Normal);
 }
 
 TEST_CASE(
@@ -422,6 +424,20 @@ TEST_CASE("settings: landing_debrief is on by default and reads off (U1)") {
     CHECK(s.applyText("[settings]\nlanding_debrief = false\n") == 0);
     CHECK_FALSE(s.landingDebrief);
     CHECK(s.toKeyValueText().find("landing_debrief = false") != std::string::npos);
+}
+
+TEST_CASE("settings: traffic is light by default, reads off and normal, rejects others (A1)") {
+    Settings s;
+    CHECK(s.traffic == traffic::TrafficDensity::Light);
+    CHECK(s.applyText("[settings]\ntraffic = off\n") == 0);
+    CHECK(s.traffic == traffic::TrafficDensity::Off);
+    CHECK(s.applyText("[settings]\ntraffic = NORMAL\n") == 0);
+    CHECK(s.traffic == traffic::TrafficDensity::Normal);
+    log::setStderrEnabled(false);
+    CHECK(s.applyText("[settings]\ntraffic = heavy\n") == 1);  // rejected, kept
+    log::setStderrEnabled(true);
+    CHECK(s.traffic == traffic::TrafficDensity::Normal);
+    CHECK(s.toKeyValueText().find("traffic = normal") != std::string::npos);
 }
 
 TEST_CASE("settings: the view of a quick flight is shown and never saved (U1)") {

@@ -3,10 +3,12 @@
 // pilot controls -> autopilot -> flight model -> nav (ARCHITECTURE section 3). Owns no window or
 // GL, so tests and --headless runs use it directly.
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "app/Scenario.h"
 #include "app/SpawnGate.h"  // F3
@@ -20,8 +22,9 @@
 #include "core/TerrainQuery.h"
 #include "nav/Navigator.h"  // N5
 #include "sim/FlightModel.h"
-#include "sim/SpeedbrakeArm.h"  // F10
-#include "world/Weather.h"      // X1
+#include "sim/SpeedbrakeArm.h"      // F10
+#include "traffic/TrafficSystem.h"  // A1
+#include "world/Weather.h"          // X1
 
 namespace fsim {
 
@@ -53,6 +56,23 @@ public:
     float altimeterSettingHpa() const { return altimeterSettingHpa_; }
     void setAltimeterSettingHpa(float hpa);
     void stepAltimeter(int steps, bool inHg);
+
+    // A1: traffic. The defaults (the TRAFFIC setting, a new seed) stand for what the scenario does
+    // not say, from the next init() on. Without them there is none.
+    void setTrafficDefaults(traffic::TrafficDensity density, std::uint32_t seed) {
+        trafficDefault_ = density;
+        trafficSeedDefault_ = seed;
+    }
+    // The setting changed in flight: a jump to the new density, unless the scenario has one of its
+    // own. True when the pool was filled again.
+    bool setTrafficDensity(traffic::TrafficDensity density);
+    const traffic::TrafficSystem& traffic() const { return traffic_; }
+    // Where the present moment lies between the last two traffic ticks, 0..1, for drawing.
+    double trafficAlpha() const;
+    // How often the pool was filled afresh; the traffic counters start again each time.
+    unsigned trafficResets() const { return trafficResets_; }
+    // The longest traffic tick (wall time) since this was last asked.
+    double takeTrafficTickMaxUs();
 
     // Advance by wall-clock time using the fixed-step accumulator; returns steps executed.
     int advance(double wallDtS);
@@ -96,6 +116,12 @@ public:
 
 private:
     bool initNavigation(std::string& error);  // N5
+    // A1
+    bool initTraffic(std::string& error);
+    bool loadTraffic(std::string& why);  // the type list, read on first need
+    void fillTraffic();
+    void tickTraffic();
+    traffic::PlayerView playerView() const;
 
     const Paths& paths_;
     const NavDatabase& nav_;
@@ -127,6 +153,15 @@ private:
     bool haveMetar_ = false;
     float altimeterSettingHpa_ = 1013.25f;
     world::WeatherOptions weatherOptions_;
+    // A1
+    traffic::TrafficSystem traffic_;
+    std::vector<traffic::TrafficType> trafficTypes_;
+    traffic::TrafficDensity trafficDefault_ = traffic::TrafficDensity::Off;
+    traffic::TrafficDensity trafficDensity_ = traffic::TrafficDensity::Off;  // of this flight
+    std::uint32_t trafficSeedDefault_ = 1, trafficSeed_ = 1;
+    int trafficSteps_ = 0;  // in which sim time advanced, since the last tick
+    unsigned trafficResets_ = 0;
+    double trafficTickMaxUs_ = 0;
 };
 
 }  // namespace fsim
