@@ -38,6 +38,9 @@ constexpr int kSearchAirports = 16;
 constexpr float kSearchRadiusNm = 5.0f;
 constexpr float kHardWidthFt = 75, kSoftWidthFt = 100;  // unknown width, as AirportGeometry
 constexpr float kMinCrabGsKt = 5.0f;                    // slower: the track means nothing
+// A crash without the wheels has a place on a runway only this low. A belly landing is at about 11 ft
+// (B747, 787-8); a midair collision can be anywhere above one.
+constexpr float kBellyMaxAglFt = 50.0f;
 // ---------------------------------------------------------------------------------------------------
 
 // 1 up to `full`, 0 from `zero` on.
@@ -369,7 +372,7 @@ void LandingScorer::onCrash(const AircraftState& s, const NavDatabase& nav, bool
             crash.contact = last_.contact;
             crash.measured = true;
         }
-    } else if (haveAir_) {  // no wheel contact: a belly landing, or terrain
+    } else if (haveAir_ && s.altAglFt < kBellyMaxAglFt) {  // no wheels: a belly landing, terrain
         crash.contact = contactAt(s, nav);
         crash.measured = crash.contact.onRunway;
     }
