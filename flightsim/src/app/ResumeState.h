@@ -1,7 +1,7 @@
 #pragma once
 // U5: resume where you left off. conf/resume.ini is the scenario the flight started from (so RESTART
 // FLIGHT still works) plus a [resume] section: where the aircraft was and what it was doing.
-// conf/resume_plan.fms is the flight plan at that moment.
+// conf/resume_plan.fms (or resume_plan2.fms) is the flight plan at that moment.
 //
 //   ResumeState     the [resume] section. captureResume() fills it from a running simulation;
 //                   Simulation::init() puts it back (start condition, controls, plan, autopilot).
@@ -67,7 +67,8 @@ struct ResumeState {
         AltConstraint alt;  // an .fms file only has "at"
     };
     std::vector<PlanLeg> legs;
-    LatLon legFix;  // the active leg's fix
+    int approachStartLeg = -1;  // in legs; -1: no approach
+    LatLon legFix;              // the active leg's fix
     Navigator::Guidance guidance;
 
     AutopilotState ap;  // switches, modes and bugs only
@@ -139,15 +140,17 @@ private:
 // ---- files --------------------------------------------------------------------------------------------
 class ResumeFile {
 public:
-    ResumeFile(std::string iniPath, std::string planPath)
-        : iniPath_(std::move(iniPath)), planPath_(std::move(planPath)) {}
-    // Writes the plan (only when it changed) and then the state, each with writeFileAtomic.
+    ResumeFile(std::string iniPath, const std::string& planPath);
+    // Writes the plan (only when it changed) and then the state, each with writeFileAtomic. A new
+    // plan goes to the other one of two files (resume_plan.fms, resume_plan2.fms): until the new
+    // state is there too, the last good save keeps its own plan.
     bool save(const Simulation& sim, const std::string& logRow);
     void remove();
     const std::string& path() const { return iniPath_; }
 
 private:
-    std::string iniPath_, planPath_;
+    std::string iniPath_, planPaths_[2];
+    int planInUse_ = -1;      // the one resume.ini names; -1: not looked up yet
     std::string planOnDisk_;  // what save() wrote last
 };
 

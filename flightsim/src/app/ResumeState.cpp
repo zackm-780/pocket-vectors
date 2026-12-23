@@ -77,7 +77,8 @@ bool altLeg(LegType t) {
 bool holdLeg(LegType t) {
     return t == LegType::HM || t == LegType::HA || t == LegType::HF;
 }
-// The types an edit turns into each other (a Direct-To makes a DF, a rejoin a TF).
+// What an edit makes of any leg that ends at a fix, a course, an arc or a hold too: a Direct-To a
+// DF, a rejoin a TF. The type is then in the file, not in the procedure.
 bool straightLeg(LegType t) {
     return t == LegType::IF || t == LegType::TF || t == LegType::DF;
 }
@@ -93,8 +94,10 @@ PlanLeg planLegOf(const Leg& l) {
 }
 
 bool sameLeg(const PlanLeg& saved, const Leg& l) {
-    return saved.ident == oneWord(l.to.ident) && saved.missedApproach == l.missedApproach &&
-           altLeg(saved.type) == altLeg(l.type) && holdLeg(saved.type) == holdLeg(l.type);
+    if (saved.ident != oneWord(l.to.ident) || saved.missedApproach != l.missedApproach)
+        return false;
+    if (straightLeg(saved.type)) return l.type != LegType::CA && l.type != LegType::VA;
+    return altLeg(saved.type) == altLeg(l.type) && holdLeg(saved.type) == holdLeg(l.type);
 }
 
 // Which of `legs` are the saved ones, in order; empty when they are not all there. Matched from the
@@ -330,6 +333,7 @@ ResumeState captureResume(const Simulation& sim, const std::string& logRow, std:
         r.cruiseAltFt = plan.cruiseAltFt;
         r.distToDestNm = sim.navState().distToDestNm;
         for (const Leg& l : plan.legs) r.legs.push_back(planLegOf(l));
+        r.approachStartLeg = plan.approachStartLeg;
         const Waypoint& fix = plan.legs[static_cast<size_t>(r.guidance.activeLeg)].to;
         r.legFix = LatLon{fix.latDeg, fix.lonDeg};
     }
@@ -382,6 +386,7 @@ std::string resumeToIni(const ResumeState& r) {
         num("dist_to_dest_nm", r.distToDestNm);
         flag("transition_auto", r.autoTransition);
         text("legs", legsText(r.legs));
+        num("approach_leg", r.approachStartLeg);
         num("leg_index", g.activeLeg);
         num("leg_lat_deg", r.legFix.latDeg);
         num("leg_lon_deg", r.legFix.lonDeg);
@@ -463,6 +468,7 @@ bool parseResume(const Ini& ini, ResumeState& out, std::string& error) {
         in.number("dist_to_dest_nm", r.distToDestNm, 0, 25000);
         in.flag("transition_auto", r.autoTransition);
         if (!parseLegs(in.text("legs"), r.legs) || r.legs.size() < 2) in.fail("legs");
+        in.number("approach_leg", r.approachStartLeg, -1, static_cast<double>(r.legs.size()) - 1);
         in.number("leg_index", g.activeLeg, 0, static_cast<double>(r.legs.size()) - 1);
         in.number("leg_lat_deg", r.legFix.latDeg, -90, 90);
         in.number("leg_lon_deg", r.legFix.lonDeg, -180, 180);
@@ -575,20 +581,16 @@ ResumePlan restoreResumePlan(const ResumeState& r, const NavDatabase& nav,
     if (r.autoTransition) plan.approachTransition.clear();
     Navigator::Guidance g = r.guidance;
     const std::vector<size_t> kept = matchLegs(r.legs, plan.legs);
-    if (!kept.empty()) {
+    if (!kept.empty() && (r.approachStartLeg < 0 || plan.approachStartLeg >= 0)) {
         std::vector<Leg> legs;
-        int approachStart = -1;
         for (size_t i = 0; i < kept.size(); ++i) {
             Leg l = plan.legs[kept[i]];
-            if (straightLeg(l.type) && straightLeg(r.legs[i].type)) l.type = r.legs[i].type;
+            if (straightLeg(r.legs[i].type)) l.type = r.legs[i].type;
             l.alt = r.legs[i].alt;
-            if (approachStart < 0 && plan.approachStartLeg >= 0 &&
-                static_cast<int>(kept[i]) >= plan.approachStartLeg)
-                approachStart = static_cast<int>(i);
             legs.push_back(std::move(l));
         }
         plan.legs = std::move(legs);
-        plan.approachStartLeg = approachStart;
+        plan.approachStartLeg = r.approachStartLeg;
         const Waypoint& fix = plan.legs[static_cast<size_t>(g.activeLeg)].to;
         if (distNm(LatLon{fix.latDeg, fix.lonDeg}, r.legFix) <= kSameFixNm) {
             navigator.restoreGuidance(g);
@@ -614,7 +616,7 @@ ResumePlan restoreResumePlan(const ResumeState& r, const NavDatabase& nav,
     }
     LOG_WARN("resume plan: not the same legs as before; flying to %s", active.ident.c_str());
     Leg& leg = plan.legs[static_cast<size_t>(best)];
-    if (straightLeg(leg.type) && straightLeg(active.type)) leg.type = active.type;
+    if (straightLeg(active.type)) leg.type = active.type;
     g.activeLeg = best;
     navigator.restoreGuidance(g);
     return ResumePlan::Changed;
@@ -706,27 +708,48 @@ ResumeTracker::Do ResumeTracker::quit(const AircraftState& s) const {
 
 // ---- files --------------------------------------------------------------------------------------------------
 
+ResumeFile::ResumeFile(std::string iniPath, const std::string& planPath)
+    : iniPath_(std::move(iniPath)), planPaths_{planPath, planPath + "2"} {
+    const size_t dot = planPath.rfind(".fms");
+    if (dot != std::string::npos) planPaths_[1] = planPath.substr(0, dot) + "2.fms";
+}
+
 bool ResumeFile::save(const Simulation& sim, const std::string& logRow) {
+    const auto fileName = [](const std::string& path) {
+        const size_t slash = path.find_last_of("/\\");
+        return slash == std::string::npos ? path : path.substr(slash + 1);
+    };
+    if (planInUse_ < 0) {  // the first save: which plan file does an older resume.ini name?
+        Ini old;
+        planInUse_ =
+            old.loadFile(iniPath_) && old.getString("resume", "plan", "") == fileName(planPaths_[0])
+                ? 0
+                : 1;  // so that the first plan goes to resume_plan.fms
+    }
     std::string planText;
     Scenario sc = sim.scenario();
     sc.inputs.clear();
     sc.resume = captureResume(sim, logRow, planText);
+    int plan = planInUse_;
     if (!planText.empty()) {
         if (planText != planOnDisk_) {
-            planOnDisk_.clear();
-            if (!writeFileAtomic(planPath_, planText)) return false;
-            planOnDisk_ = planText;
+            plan = 1 - planInUse_;
+            if (!writeFileAtomic(planPaths_[plan], planText)) return false;
         }
-        const size_t slash = planPath_.find_last_of("/\\");
-        sc.resume->planPath = slash == std::string::npos ? planPath_ : planPath_.substr(slash + 1);
+        sc.resume->planPath = fileName(planPaths_[plan]);
     }
-    return writeFileAtomic(iniPath_, scenarioToIni(sc));
+    if (!writeFileAtomic(iniPath_, scenarioToIni(sc))) return false;
+    if (plan != planInUse_) std::remove(planPaths_[planInUse_].c_str());
+    planInUse_ = plan;
+    planOnDisk_ = planText;
+    return true;
 }
 
 void ResumeFile::remove() {
     planOnDisk_.clear();
+    planInUse_ = 1;
     std::remove(iniPath_.c_str());
-    std::remove(planPath_.c_str());
+    for (const std::string& path : planPaths_) std::remove(path.c_str());
 }
 
 bool loadResume(const std::string& path, const NavDatabase& nav, const std::string& aircraftDir,

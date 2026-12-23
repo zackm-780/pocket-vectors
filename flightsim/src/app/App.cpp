@@ -1042,7 +1042,7 @@ int App::run() {
     FlightSession session(sim, navDb,
                           {paths.conf("flightlog.csv"), paths.conf("flightlog_open.csv"),
                            paths.conf("resume.ini"), paths.conf("resume_plan.fms")});
-    if (interactiveRun) session.recover(haveResume ? &resumable : nullptr);
+    if (interactiveRun) session.recover();
     const auto rememberFlight = [&]() {  // P3
         Scenario last = sim.scenario();
         last.aircraftId = sim.profile().id;
@@ -1060,7 +1060,7 @@ int App::run() {
     if (interactiveRun)
         hooks.frame = [&](bool paused, bool gpwsWarning) { session.frame(paused, gpwsWarning); };
     hooks.begin = [&](const Scenario& sc, std::string& err) {
-        if (interactiveRun) session.beforeStart(sc);  // U2: before the simulation forgets it
+        session.beforeStart();
         prepareGround(sc);
         applyWeatherOptions();  // X1
         if (!initFlight(sc, "", err)) return false;
@@ -1073,10 +1073,7 @@ int App::run() {
         }
         return true;
     };
-    if (!startInMenu) {  // --scenario / --resume start flying at once
-        if (interactiveRun) session.beforeStart(scenario);
-        flightBegins();
-    }
+    if (!startInMenu) flightBegins();  // --scenario / --resume start flying at once
     const int rc = options_.headless ? runHeadless(sim, options_, terrainSvc.get())
                                      : runWindowed(sim, options_, paths, terrainSvc.get(), settings,
                                                    hooks, startInMenu);

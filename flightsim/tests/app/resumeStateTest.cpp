@@ -306,6 +306,94 @@ TEST_CASE("sim: resume brings back the plan, the approach and the active leg aft
     check("LOC selected by hand");
 }
 
+TEST_CASE("sim: resume after a Direct-To any leg of an approach flies the same line") {
+    const TempDir dir("direct_to");
+    // The FAA procedure: courses, a missed approach with a course to a fix and a hold there.
+    const auto start = [](RealNavFixture& f) {
+        Scenario sc;
+        REQUIRE(
+            parseScenario("[scenario]\naircraft = c172p\nairport = KPDX\nrunway = 10R\n"
+                          "start = cruise\naltitude_ft = 7500\nplan = assets/plans/KPDX-KOTH.fms\n"
+                          "approach = I05-Z\n[autopilot]\nengage = ap nav alt\nalt_bug_ft = 7500\n",
+                          sc, f.error));
+        REQUIRE_MESSAGE(f.sim.init(sc, "", f.error), f.error);
+        f.run(5);
+    };
+    const auto compare = [&](RealNavFixture& a) {
+        RealNavFixture b;
+        a.run(5);
+        saveAndResume(a, b, dir);
+        for (int i = 0; i < 2; ++i) {
+            const NavState &m = a.sim.navState(), &n = b.sim.navState();
+            CHECK(b.sim.navigator().plan().activeLeg == a.sim.navigator().plan().activeLeg);
+            CHECK(std::fabs(n.crossTrackNm - m.crossTrackNm) < 0.02);
+            CHECK(courseDiffDeg(static_cast<double>(n.desiredTrackTrueDeg),
+                                static_cast<double>(m.desiredTrackTrueDeg)) < 0.5);
+            CHECK(n.distToWptNm == doctest::Approx(m.distToWptNm).epsilon(0.01));
+            a.run(5);
+            b.run(5);
+        }
+    };
+    RealNavFixture first;
+    start(first);
+    const FlightPlan filed = first.sim.navigator().plan();
+    const int n = static_cast<int>(filed.legs.size());
+    int courses = 0, holds = 0;
+    for (int i = filed.approachStartLeg; i < n; ++i) {
+        const Leg& leg = filed.legs[static_cast<size_t>(i)];
+        if (leg.type == LegType::CA || leg.type == LegType::VA) continue;  // no fix to go to
+        CAPTURE(i);
+        CAPTURE(leg.to.ident);
+        courses += leg.type == LegType::CF;
+        holds += leg.type == LegType::HM;
+        RealNavFixture a;
+        start(a);
+        Navigator& navigator = a.sim.navigator();
+        const PlanEditResult r =
+            directToLegIndex(navigator.plan(), i, planEditContext(a.sim.aircraft()));
+        REQUIRE_MESSAGE(navigator.applyEdit(r, a.sim.aircraft().simTimeS), r.message);
+        compare(a);
+    }
+    CHECK(courses > 0);
+    CHECK(holds > 0);
+
+    // To a fix the plan has left behind, joining the approach after it.
+    const PlanEditContext context = planEditContext(first.sim.aircraft());
+    const auto comesAgain = [&](int i) {
+        for (int j = i + 1; j < n; ++j)
+            if (filed.legs[static_cast<size_t>(j)].to.ident ==
+                filed.legs[static_cast<size_t>(i)].to.ident)
+                return true;
+        return false;
+    };
+    int at = filed.approachStartLeg;
+    while (at < n - 2 && comesAgain(at)) ++at;
+    Navigator& navigator = first.sim.navigator();
+    REQUIRE(navigator.applyEdit(directToLegIndex(navigator.plan(), at + 1, context), 0));
+    REQUIRE(navigator.applyEdit(
+        directTo(navigator.plan(), filed.legs[static_cast<size_t>(at)].to, context), 0));
+    REQUIRE(navigator.plan().approachStartLeg == 2);
+    compare(first);
+}
+
+TEST_CASE("sim: resume keeps a course or a hold that an edit made a straight leg") {
+    const TempDir dir("straight");
+    RealNavFixture a;
+    Scenario sc;
+    REQUIRE(parseScenario("[scenario]\naircraft = c172p\nairport = KPDX\nrunway = 10R\n"
+                          "start = cruise\naltitude_ft = 7500\nplan = assets/plans/KPDX-KOTH.fms\n"
+                          "approach = I05-Z\n",
+                          sc, a.error));
+    REQUIRE_MESSAGE(a.sim.init(sc, "", a.error), a.error);
+    // Any leg with a fix: a straight type is taken from the file, whatever the procedure says.
+    FlightPlan& plan = a.sim.navigator().editPlan();
+    for (const LegType was : {LegType::CF, LegType::HM})
+        for (Leg& l : plan.legs)
+            if (l.type == was) l.type = LegType::TF;
+    RealNavFixture b;
+    saveAndResume(a, b, dir);  // compares the types
+}
+
 TEST_CASE("sim: resume without its plan flies the present heading") {
     const TempDir dir("lost_plan");
     SimFixture a, b;
@@ -517,6 +605,59 @@ TEST_CASE("sim: a resume below the terrain is refused, the flight itself starts"
     CHECK(f.sim.init(sc, "", error));
 }
 
+TEST_CASE("sim: a new plan does not touch the last good save until the new one is complete") {
+    const TempDir dir("two_plans");
+    SimFixture a;
+    REQUIRE(a.initText(lnavIni("c172p", 4500, "engage = ap nav alt\nalt_bug_ft = 4500\n")));
+    a.run(5);
+    const std::string ini = dir.file("resume.ini");
+    const std::string one = dir.file("resume_plan.fms"), two = dir.file("resume_plan2.fms");
+    const auto edit = [&]() {
+        Navigator& nav = a.sim.navigator();
+        REQUIRE(nav.applyEdit(directToLegIndex(nav.plan(), 2, planEditContext(a.sim.aircraft())),
+                              a.sim.aircraft().simTimeS));
+        a.run(5);
+    };
+    const auto resumes = [&]() {
+        Scenario sc;
+        std::string error;
+        SimFixture b;
+        REQUIRE_MESSAGE(loadScenario(ini, sc, error), error);
+        REQUIRE_MESSAGE(b.sim.init(sc, "", error), error);
+        return b.sim.resumePlan() == ResumePlan::Restored;
+    };
+    std::string oldIni, oldPlan;
+    {
+        ResumeFile file(ini, one);
+        REQUIRE(file.save(a.sim, "ROW"));
+        CHECK(fileExists(one));
+        CHECK_FALSE(fileExists(two));
+        CHECK(resumes());
+        const std::string used = fileExists(one) ? one : two;
+        oldIni = readText(ini);
+        oldPlan = readText(used);
+        edit();
+        REQUIRE(file.save(a.sim, "ROW"));
+        CHECK(fileExists(one) != fileExists(two));
+        CHECK_FALSE(fileExists(used));  // the new plan went to the other name
+        CHECK(resumes());
+        // The power goes after the new plan and before the new state.
+        writeText(used, oldPlan);
+        writeText(ini, oldIni);
+        CHECK(resumes());
+    }
+    // The next session does not write over the plan its resume.ini names either.
+    ResumeFile file(ini, one);
+    const std::string used = oldIni.find("resume_plan2.fms") != std::string::npos ? two : one;
+    edit();
+    REQUIRE(file.save(a.sim, "ROW"));
+    CHECK_FALSE(fileExists(used));
+    CHECK(fileExists(used == one ? two : one));
+    CHECK(resumes());
+    file.remove();
+    CHECK_FALSE((fileExists(ini) || fileExists(one) || fileExists(two)));
+}
+
 TEST_CASE("sim: saving a resume file is quick") {
     const TempDir dir("time");
     SimFixture f;
@@ -703,15 +844,14 @@ struct Game {
     std::string resumePath;
     explicit Game(const TempDir& dir)
         : session(f.sim, f.nav, filesIn(dir)), resumePath(dir.file("resume.ini")) {
-        Scenario r;
-        session.recover(loadFile(r) ? &r : nullptr);
+        session.recover();
     }
     bool loadFile(Scenario& out) {
         std::string error;
         return loadResume(resumePath, f.nav, f.paths.asset("assets/aircraft"), nullptr, out, error);
     }
     void start(const Scenario& sc) {
-        session.beforeStart(sc);
+        session.beforeStart();
         std::string error;
         REQUIRE_MESSAGE(f.sim.init(sc, "", error), error);
         session.started();
@@ -822,7 +962,7 @@ TEST_CASE("sim: a flight that is not resumed is closed in the log as before") {
         Game g(dir);
         Scenario r;
         REQUIRE(g.loadFile(r));
-        g.session.beforeStart(r);
+        g.session.beforeStart();
         r.resume.reset();
         std::string error;
         REQUIRE(g.f.sim.init(r, "", error));
@@ -830,6 +970,52 @@ TEST_CASE("sim: a flight that is not resumed is closed in the log as before") {
         REQUIRE(readFlightLog(log).size() == 1);
         CHECK(readFlightLog(log)[0].outcome == "GAME CLOSED");
         CHECK_FALSE(fileExists(g.resumePath));
+    }
+    SUBCASE("another flight fails to start: the one before is still there, once") {
+        Game g(dir);
+        g.start(cruise());
+        g.fly(61);
+        const std::string saved = readText(g.resumePath);
+        Scenario bad = cruise();
+        bad.airportIdent = "NONE";
+        std::string error;
+        g.session.beforeStart();
+        REQUIRE_FALSE(g.f.sim.init(bad, "", error));
+        g.session.frame(true, false);  // the simulation is not that flight any more
+        CHECK(readText(g.resumePath) == saved);
+        CHECK(readFlightLog(log).empty());
+        SUBCASE("resumed") {
+            g.resume();
+            g.fly(5);
+            g.start(cruise());
+        }
+        SUBCASE("quit, then another flight") {
+            g.session.quit();
+            CHECK(readText(g.resumePath) == saved);
+            CHECK(readFlightLog(log).empty());
+            Game next(dir);
+            next.start(cruise());
+        }
+        CHECK(readFlightLog(log).size() == 1);
+    }
+    SUBCASE("resume.ini cannot be flown for now: the entry waits for it") {
+        flyAndLeave(false);
+        std::string text = readText(dir.file("resume.ini"));
+        const std::string good = text;
+        replaceOnce(text, "aircraft = c172p", "aircraft = not_installed");
+        writeText(dir.file("resume.ini"), text);
+        {
+            Game g(dir);
+            Scenario r;
+            CHECK_FALSE(g.loadFile(r));
+            CHECK(readFlightLog(log).empty());
+        }
+        writeText(dir.file("resume.ini"), good);
+        Game g(dir);
+        g.resume();
+        g.fly(5);
+        g.start(cruise());
+        CHECK(readFlightLog(log).size() == 1);
     }
     SUBCASE("resumed from the menu of the same session: the entry goes on") {
         Game g(dir);
@@ -864,6 +1050,7 @@ TEST_CASE("sim: a crash removes the resume files, an unusual attitude keeps the 
     REQUIRE(g.f.sim.aircraft().crashed);
     CHECK_FALSE(fileExists(g.resumePath));
     CHECK_FALSE(fileExists(dir.file("resume_plan.fms")));
+    CHECK_FALSE(fileExists(dir.file("resume_plan2.fms")));
     REQUIRE(readFlightLog(dir.file("flightlog.csv")).size() == 1);
     g.session.quit();
     CHECK(readFlightLog(dir.file("flightlog.csv")).size() == 1);

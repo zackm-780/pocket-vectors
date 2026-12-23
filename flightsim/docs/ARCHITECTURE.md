@@ -516,7 +516,7 @@ struct ActionState {
 - **Conf root** (writable): desktop `~/.config/flightsim/`; device `<port>/conf/`. Holds
   `settings.ini`, `controls.ini`, the log, the flight log (`flightlog.csv`; `flightlog_open.csv` is
   the flight not finished yet), the last flight (`last_flight.ini`: its start) and where it was left
-  (U5: `resume.ini`, `resume_plan.fms`).
+  (U5: `resume.ini`, and its plan in `resume_plan.fms` or `resume_plan2.fms`).
 - **Resume (U5):** `resume.ini` is the scenario of the original flight plus a `[resume]` section
   (`src/app/ResumeState.h`), written every 60 s of flight, on pause and on quit, only from a stable
   point, with `writeFileAtomic`. `Simulation::init` puts it back in its usual order: start
