@@ -351,8 +351,21 @@ private:
         const double widthPx = system_.type(a.typeIndex).wingspanM / slantM * kViewPxPerRad;
         check(widthPx < 1.0, "appeared in view", a);
     }
-    // Height for the direction, over the terrain, and off the player's final.
+    // Height for the direction, over the terrain, off the player's final, on a route that passes
+    // the player, and not next to another aircraft.
     void checkNew(const TrafficAircraft& a, const PlayerView& player) {
+        const LatLon pos{a.cur.latDeg, a.cur.lonDeg};
+        LatLon onward;
+        destinationPoint(pos.latDeg, pos.lonDeg, a.cur.trackTrueRad, nmToM(100), onward.latDeg,
+                         onward.lonDeg);
+        // 0.1 NM: the path's first track is in its flat frame.
+        check(std::fabs(crossTrackM({player.latDeg, player.lonDeg}, pos, onward)) <= nmToM(10.1),
+              "route does not pass the player", a);
+        for (const TrafficAircraft& b : system_.aircraft())
+            check(!b.active() || b.id == a.id ||
+                      std::fabs(b.cur.altMslFt - a.cur.altMslFt) >= 999 ||
+                      nmBetween(b.cur.latDeg, b.cur.lonDeg, pos.latDeg, pos.lonDeg) >= 2.95,
+                  "created next to another", a);
         const TrafficType& t = system_.type(a.typeIndex);
         const double altFt = a.cur.altMslFt;
         const double magDeg = wrap360(radToDeg(a.cur.trackTrueRad) - kMagVarDeg);

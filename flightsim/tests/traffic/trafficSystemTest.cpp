@@ -495,6 +495,109 @@ TEST_CASE("traffic: nobody on the runway or final of a strip too short for traff
     checkRunwayStaysClear(w, w.db.airports.back());
 }
 
+TEST_CASE("traffic: nothing appears in flight on the player's runway or final") {
+    World w;
+    // A long runway well above the ground around it: enroute heights reach down to its final.
+    w.db.add("H01", at(14, 14));
+    w.db.airports.back().elevFt = 3000;
+    addRunway(w.db.airports.back(), 240, 13000, true);
+    w.system->configure(normalOptions(), w.db, w.terrain, shippedTypes());
+    const Runway& runway = w.db.airports.back().runways.front();
+
+    // At one end of it, and far out on a long final: from both, the ring new aircraft appear in
+    // takes in part of what has to stay free.
+    Player atEnd = parkedAt(w.db.airports.back());
+    atEnd.view.latDeg = runway.thrLatDeg;
+    atEnd.view.lonDeg = runway.thrLonDeg;
+    LatLon fix;
+    destinationPoint(runway.thrLatDeg, runway.thrLonDeg, degToRad(runway.headingTrueDeg + 180.0),
+                     nmToM(9.5), fix.latDeg, fix.lonDeg);
+    const Player onFinal = flying(fix, runway.thrElevFt + mToFt(nmToM(9.5) * std::tan(degToRad(3))),
+                                  70, runway.headingTrueDeg, -370);
+
+    for (const Player& start : {atEnd, onFinal}) {
+        CAPTURE(start.view.onGround);
+        Rules rules(*w.system, w.db, w.terrain);
+        Player player = start;
+        Flight flight{*w.system, rules, player};
+        for (std::uint32_t seed = 0; seed < 100; ++seed) {
+            player = start;
+            flight.reset(seed);
+            for (int minute = 0; minute < 15; ++minute) {
+                player = start;  // back to where it was: it never gets to the runway
+                flight.run(60);
+            }
+        }
+        CHECK_MESSAGE(rules.broken == 0, rules.first);
+        CHECK(rules.created > 700);  // 400 of them from the resets
+    }
+}
+
+TEST_CASE("traffic: a pinned aircraft stays past 15 NM until the pin runs out") {
+    World w;
+    TrafficSystem& s = *w.system;
+    Player player = flying(at(0, 0), 3000, 0, 0);
+    s.reset(player.view, 1);
+    REQUIRE(s.count() > 0);
+    std::uint32_t id = 0;
+    for (const TrafficAircraft& a : s.aircraft())
+        if (a.active()) id = a.id;
+    s.pinUntil(id, 60.05);
+    const Player away = flying(at(0, -60), 3000, 0, 0);
+    for (int tick = 1; tick <= 600; ++tick) s.tick(away.view, tick * kTrafficTickS);
+    const TrafficAircraft* a = find(s, id);
+    REQUIRE(a != nullptr);
+    CHECK(nmBetween(a->cur.latDeg, a->cur.lonDeg, away.view.latDeg, away.view.lonDeg) > 15);
+    s.tick(away.view, 601 * kTrafficTickS);
+    CHECK(find(s, id) == nullptr);
+}
+
+TEST_CASE("traffic: a smaller database leaves no airport of the old one in use") {
+    const VectorNavDb big = gridNavDb();
+    VectorNavDb small;
+    for (const LatLon& p : {at(-33, 4), at(71, -12), at(-9, -93)}) {
+        small.add("S" + std::to_string(small.airports.size()), p);
+        addRunway(small.airports.back(), 35, 10000, true);
+    }
+    const FlatTerrain terrain;
+    auto system = std::make_unique<TrafficSystem>();
+    // Whether the line of its track goes through an airport of the small database.
+    const auto fromSmall = [&small](const TrafficAircraft& a) {
+        for (const Airport& f : small.airports) {
+            const double brgRad =
+                initialBearingTrueRad(a.cur.latDeg, a.cur.lonDeg, f.latDeg, f.lonDeg);
+            const double offRad = std::fabs(wrapPi(brgRad - a.cur.trackTrueRad));
+            if (std::min(offRad, kPi - offRad) < degToRad(0.5) ||
+                nmBetween(a.cur.latDeg, a.cur.lonDeg, f.latDeg, f.lonDeg) < 1)
+                return true;
+        }
+        return false;
+    };
+    int jets = 0, strangers = 0;
+    for (std::uint32_t seed = 1; seed <= 10; ++seed) {
+        // At 8,000 ft both lists of airports are made.
+        Player player = flying(at(0, 0), 8000, 0, 0);
+        system->configure(normalOptions(), big, terrain, shippedTypes());
+        system->reset(player.view, seed);
+        // Low down the reset makes only the one for light aircraft; the other one comes later.
+        player.view.altMslFt = 3000;
+        system->configure(normalOptions(), small, terrain, shippedTypes());
+        system->reset(player.view, seed);
+        player.view.altMslFt = 8000;
+        for (int tick = 1; tick <= 18000; ++tick) {
+            system->tick(player.view, tick * kTrafficTickS);
+            if (tick % 100 != 0) continue;
+            for (const TrafficAircraft& a : system->aircraft()) {
+                if (!a.active()) continue;
+                jets += system->type(a.typeIndex).jet() ? 1 : 0;
+                strangers += fromSmall(a) ? 0 : 1;
+            }
+        }
+    }
+    CHECK(jets > 100);
+    CHECK(strangers == 0);
+}
+
 TEST_CASE("traffic: the same seed gives the same traffic") {
     World a, b, c;
     Player pa = circling(), pb = circling(), pc = circling();
