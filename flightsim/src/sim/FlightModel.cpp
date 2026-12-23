@@ -919,6 +919,13 @@ void FlightModel::step(const ControlInputs& in, double dtS) {
     impl_->refresh(state_);
 }
 
+void FlightModel::crash(const char* reason) {  // A3
+    if (!impl_->ready || state_.crashed || state_.simTimeS <= kGraceAfterStartS) return;
+    impl_->declareCrash(state_, reason, state_.vsFpm);
+    state_.crashed = true;
+    std::memcpy(state_.crashReason, impl_->crashReason, sizeof state_.crashReason);
+}
+
 void FlightModel::setTerrain(const TerrainQuery* terrain) {
     impl_->terrain = terrain;
     impl_->installGroundCallback();  // F3: a running model switches its ground right away
