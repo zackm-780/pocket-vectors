@@ -97,6 +97,142 @@ public:
     }
 };
 
+// Ground at 2,000 ft with 11,000 ft mountains of 6 NM half-width, raised during a test: a cone, or a
+// ridge of the same profile right across the way.
+class MountainTerrain : public FlatTerrain {
+public:
+    static constexpr double kGroundFt = 2000, kPeakFt = 11000, kHalfNm = 6;
+    struct Mountain {
+        LatLon centre;
+        double peakFt = kPeakFt;
+    };
+    bool ridge = false;
+    double bearingTrueRad = 0;  // across which a ridge lies
+    std::vector<Mountain> mountains;
+
+    float elevationM(double latDeg, double lonDeg) const override {
+        double ft = kGroundFt;
+        for (const Mountain& m : mountains) {
+            double nm = nmBetween(latDeg, lonDeg, m.centre.latDeg, m.centre.lonDeg);
+            if (ridge)
+                nm *= std::fabs(std::cos(
+                    initialBearingTrueRad(m.centre.latDeg, m.centre.lonDeg, latDeg, lonDeg) -
+                    bearingTrueRad));
+            if (nm < kHalfNm)
+                ft = std::max(ft, kGroundFt + (m.peakFt - kGroundFt) * (1 - nm / kHalfNm));
+        }
+        return static_cast<float>(ftToM(ft));
+    }
+};
+
+struct MountainRun {
+    bool jet = false;
+    double tailKt = 0;
+    double lowestFt = 1e9;       // over the surface below
+    double lowestAheadFt = 1e9;  // over anything within 4.5 NM ahead
+    int jumps = 0;               // ticks that moved or climbed more than the type can
+    int levelParts = 0;          // times the climb stopped and went on
+    double earlyNm = 0;          // the climb began this far before the last place it could
+    double topFt = 0;
+};
+
+// Follows one aircraft of a fresh fill over a mountain peakNm ahead of it. `tail`: with a 45 kt wind
+// behind it. `second`: once it is climbing, a higher one appears, just near enough to be due at once
+// (the player then flies low enough for light aircraft only).
+MountainRun flyAtMountain(std::uint32_t seed, double peakNm, bool ridge, bool tail, bool second) {
+    VectorNavDb db = gridNavDb();
+    MountainTerrain terrain;
+    terrain.ridge = ridge;
+    auto system = std::make_unique<TrafficSystem>();
+    const Player player = flying(at(-10, -25), second ? 5000 : 7500, 100, 20);
+    const auto pick = [&]() -> const TrafficAircraft& {
+        system->reset(player.view, seed);
+        REQUIRE(system->count() > 0);
+        return system->aircraft()[static_cast<size_t>(seed) % static_cast<size_t>(system->count())];
+    };
+    TrafficOptions options = normalOptions();
+    system->configure(options, db, terrain, shippedTypes());
+    if (tail) {
+        options.wind.fromTrueDeg =
+            static_cast<float>(wrap360(radToDeg(pick().cur.trackTrueRad) + 180.0));
+        options.wind.kt = 45;
+        system->configure(options, db, terrain, shippedTypes());
+    }
+    const TrafficAircraft was = pick();
+    const TrafficType type = system->type(was.typeIndex);
+    MountainRun out;
+    out.jet = type.jet();
+    out.tailKt =
+        -options.wind.kt * std::cos(degToRad(options.wind.fromTrueDeg) - was.cur.trackTrueRad);
+
+    const LatLon start{was.cur.latDeg, was.cur.lonDeg};
+    const auto ahead = [&](const LatLon& from, double trackRad, double nm) {
+        LatLon p;
+        destinationPoint(from.latDeg, from.lonDeg, trackRad, nmToM(nm), p.latDeg, p.lonDeg);
+        return p;
+    };
+    const auto elevationFt = [&](const LatLon& p) {
+        return mToFt(terrain.elevationM(p.latDeg, p.lonDeg));
+    };
+    terrain.bearingTrueRad = was.cur.trackTrueRad;
+    terrain.mountains.push_back({ahead(start, was.cur.trackTrueRad, peakNm)});
+
+    TrafficPose last = was.cur;
+    double flownNm = 0, beganNm = -1;
+    bool level = false;
+    double endNm = peakNm + 8;
+    for (long tick = 1; tick <= 40000 && flownNm < endNm; ++tick) {
+        const TrafficAircraft* a = find(*system, was.id);
+        REQUIRE(a != nullptr);
+        system->tick(beside(*a), static_cast<double>(tick) * kTrafficTickS);
+        a = find(*system, was.id);
+        REQUIRE(a != nullptr);
+        const LatLon here{a->cur.latDeg, a->cur.lonDeg};
+        const double movedM = greatCircleDistM(last.latDeg, last.lonDeg, here.latDeg, here.lonDeg);
+        const double riseFt = a->cur.altMslFt - last.altMslFt;
+        if (movedM > ktToMps(a->cur.gsKt) * kTrafficTickS + 1.0 || riseFt < -0.01 ||
+            riseFt > type.climbFpm / 600.0 + 0.01)
+            ++out.jumps;
+        flownNm += mToNm(movedM);
+        last = a->cur;
+        if (riseFt > 0.01) {
+            if (beganNm < 0) beganNm = flownNm;
+            if (level) ++out.levelParts;
+            level = false;
+        } else if (beganNm >= 0) {
+            level = true;
+        }
+        out.lowestFt = std::min(out.lowestFt, a->cur.altMslFt - elevationFt(here));
+        if (tick % 10 == 0)
+            for (double nm = 0; nm <= 4.5; nm += 0.25)
+                out.lowestAheadFt =
+                    std::min(out.lowestAheadFt,
+                             a->cur.altMslFt - elevationFt(ahead(here, a->cur.trackTrueRad, nm)));
+        if (second && beganNm >= 0 && terrain.mountains.size() == 1 &&
+            a->cur.altMslFt > was.cur.altMslFt + 2000) {
+            // As near as a climb that goes on at the speed of 17,000 ft can still manage.
+            const double peakFt = MountainTerrain::kPeakFt + 2000;
+            const double gsKt = tasKtFromIas(type.cruiseKt, 17000) + out.tailKt;
+            const double atNm =
+                5.2 + (peakFt + 2000 - a->cur.altMslFt) / (type.climbFpm * 60.0 / (gsKt * 1.1));
+            terrain.mountains.push_back({ahead(here, a->cur.trackTrueRad, atNm), peakFt});
+            endNm = std::max(endNm, flownNm + atNm + 8);
+        }
+    }
+    out.topFt = last.altMslFt;
+    // The last place a climb could begin and still be 2,000 ft over everything 5 NM before it, at
+    // the gradient up there.
+    const double ftPerNm = type.climbFpm * 60.0 / (last.gsKt * 1.1);
+    double latestNm = 1e9;
+    for (double nm = 0; nm <= endNm; nm += 0.25) {
+        const double needFt =
+            elevationFt(ahead(start, was.cur.trackTrueRad, nm)) + 2000 - was.cur.altMslFt;
+        if (needFt > 0) latestNm = std::min(latestNm, nm - 5.0 - needFt / ftPerNm);
+    }
+    if (beganNm >= 0) out.earlyNm = latestNm - beganNm;
+    return out;
+}
+
 bool samePose(const TrafficPose& a, const TrafficPose& b) {
     return a.latDeg == b.latDeg && a.lonDeg == b.lonDeg && a.altMslFt == b.altMslFt &&
            a.headingTrueRad == b.headingTrueRad && a.pitchRad == b.pitchRad &&
@@ -512,6 +648,74 @@ TEST_CASE("traffic: high ground") {
             ++climbs;
         }
         CHECK(climbs == 20);
+    }
+    SUBCASE("an 11,000 ft mountain several climb steps up") {
+        for (const bool ridge : {false, true})
+            for (const bool tail : {false, true})
+                for (const double peakNm : {45.0, 65.0}) {
+                    CAPTURE(ridge);
+                    CAPTURE(tail);
+                    CAPTURE(peakNm);
+                    int light = 0, jets = 0;
+                    for (std::uint32_t seed = 1; seed <= 24; ++seed) {
+                        CAPTURE(seed);
+                        const MountainRun r = flyAtMountain(seed, peakNm, ridge, tail, false);
+                        (r.jet ? jets : light)++;
+                        if (tail) CHECK(r.tailKt > 35);
+                        CHECK(r.jumps == 0);
+                        CHECK(r.levelParts == 0);
+                        CHECK(r.lowestFt >= 1900);
+                        CHECK(r.topFt >= MountainTerrain::kPeakFt + 1999.9);
+                        CHECK(r.topFt <= MountainTerrain::kPeakFt + 4000);
+                        // First seen at the far end of the look: in time by the rule, not early.
+                        if (peakNm > 55) {
+                            CHECK(r.lowestAheadFt >= 1900);
+                            CHECK(r.earlyNm <= 10);
+                        }
+                    }
+                    CHECK(light >= 8);
+                    CHECK(jets >= 8);
+                }
+    }
+    SUBCASE("a higher one found while climbing: the climb just goes on") {
+        for (std::uint32_t seed = 1; seed <= 20; ++seed) {
+            CAPTURE(seed);
+            const MountainRun r = flyAtMountain(seed, 45, true, seed % 2 == 0, true);
+            CHECK(r.jumps == 0);
+            CHECK(r.levelParts == 0);
+            CHECK(r.lowestFt >= 1900);
+            CHECK(r.topFt >= MountainTerrain::kPeakFt + 2000 + 1999.9);
+        }
+    }
+    SUBCASE("too high to climb over further on: not created") {
+        // A wall all round, further off than the 35 NM that must be below a new aircraft.
+        class Wall : public FlatTerrain {
+        public:
+            float elevationM(double latDeg, double lonDeg) const override {
+                return nmBetween(latDeg, lonDeg, kLat0Deg, kLon0Deg) > 48
+                           ? static_cast<float>(ftToM(60000))  // no type climbs that
+                           : 0.0f;
+            }
+        };
+        const VectorNavDb db = gridNavDb();
+        const Wall wall;
+        auto system = std::make_unique<TrafficSystem>();
+        system->configure(normalOptions(), db, wall, shippedTypes());
+        const Player player = flying(at(0, 0), 3000, 100, 0);
+        int made = 0, towardWall = 0;
+        for (std::uint32_t seed = 0; seed < 200; ++seed) {
+            system->reset(player.view, seed);
+            for (const TrafficAircraft& a : system->aircraft()) {
+                if (!a.active()) continue;
+                ++made;
+                LatLon p;
+                destinationPoint(a.cur.latDeg, a.cur.lonDeg, a.cur.trackTrueRad, nmToM(54),
+                                 p.latDeg, p.lonDeg);
+                if (wall.elevationM(p.latDeg, p.lonDeg) > 0) ++towardWall;
+            }
+        }
+        CHECK(made > 100);
+        CHECK(towardWall == 0);
     }
 }
 

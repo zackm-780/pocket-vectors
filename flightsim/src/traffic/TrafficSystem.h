@@ -100,6 +100,9 @@ private:
     // within the 120 s it counts.
     static constexpr int kRemovedRing = 16;
     static constexpr int kMaxFinals = 16;
+    // Terrain floors along a route ahead: 0.5 NM apart to 5 NM, then 1 NM apart to 55 NM.
+    static constexpr int kLookSamples = 61;
+    using Look = std::array<float, kLookSamples>;
 
     // An airport a route may start or end at, listed by configure().
     struct Field {
@@ -169,9 +172,10 @@ private:
     int pickType(const PlayerView& player);
     bool pickRoute(const TrafficType& type, const PlayerView& player, Route& out);
     bool layRoute(const Route& route, const TrafficType& type, const TrafficPose& from,
-                  double targetAltFt, TrafficPath& out) const;
+                  double targetAltFt, bool climbing, TrafficPath& out) const;
     void followRoute(int slot);
     float highestTerrainFt(const Route& route, double fromM, double reachNm, double stepNm) const;
+    void lookAhead(const Route& route, double fromM, int first, Look& out) const;
     double groundSpeedKt(const TrafficType& type, double altMslFt, double trackTrueRad) const;
     Finals playerFinals(const PlayerView& player) const;
     void addFinals(const std::vector<Field>& fields, const PlayerView& player, Finals& out) const;

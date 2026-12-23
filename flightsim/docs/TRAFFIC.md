@@ -173,12 +173,15 @@ faster, no new aircraft appear at airports; those already flying carry on.
   cruise speed. `assets/traffic/types.ini` adds how often each one appears, its climb and descent
   rate, and which runways it accepts (length, hard surface). A 787 never shows up at a 3,000 ft
   strip.
-- **Terrain:** enroute height is at least 2,000 ft above the highest terrain ahead
-  (`TerrainQuery::elevationM`, which never blocks): 35 NM of the route when an aircraft is created,
-  then 5 NM or the distance the type needs for one 2,000 ft climb step, whichever is longer (with a
-  tailwind 5 NM are too short for a C172). Aircraft made with `TrafficSystem::add` (A4 to A6) get
-  neither this climb nor the next stretch: their paths are the caller's job. A pattern or approach
-  that would pass less than 500 ft above terrain, outside the last 2 NM to the runway, is not used.
+- **Terrain:** an enroute aircraft is at least 2,000 ft above any terrain on its route by the time it
+  is 5 NM from it (`TerrainQuery::elevationM`, which never blocks). Once a second it looks along the
+  route, every 0.5 NM to 5 NM and then every 1 NM to 55 NM. It starts to climb when waiting any
+  longer would be too late at the type's rate and the speed up there, so a far mountain waits its
+  turn, and it climbs in 2,000 ft steps. An aircraft is only created when the first 35 NM of its
+  route are 2,000 ft below it and what follows, to 55 NM, can still be climbed over in time.
+  Aircraft made with `TrafficSystem::add` (A4 to A6) get neither this climb nor the next stretch:
+  their paths are the caller's job. A pattern or approach that would pass less than 500 ft above
+  terrain, outside the last 2 NM to the runway, is not used.
 - **Cruise altitudes:** VFR and IFR by direction of flight (magnetic track 0–179 odd thousands,
   180–359 even; VFR plus 500 ft).
 
