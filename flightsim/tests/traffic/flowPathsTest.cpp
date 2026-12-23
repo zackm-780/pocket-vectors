@@ -511,6 +511,9 @@ TEST_CASE("flow paths: a speed limit, flown as the track and the time to go say"
                 CHECK(slowestKt < path->path.sample(thrM - nmToM(6)).gsKt - 4);
                 CHECK(secondsToGo(path->path, 0, thrM, limitKt) >
                       secondsToGo(path->path, 0, thrM) + 5);
+                // The whole arrival is in the track: past its end everything reads as clear.
+                track->followPath(path->path, 0, 1000, 1000, limitKt);
+                CHECK(track->count < FlightTrack::kFixes);
             }
 }
 

@@ -135,7 +135,7 @@ ExitPlan chooseExit(const FlowSite& site, double fromM, const Spot* spots, int c
 // ---- future positions ---------------------------------------------------------------------------
 
 struct FlightTrack {  // where an aircraft will be, every kStepS of absolute sim time
-    static constexpr int kFixes = 144;  // 12 minutes
+    static constexpr int kFixes = 216;  // 18 minutes: a slowed light single on a long final
     static constexpr double kStepS = 5;
     struct Fix {
         float latDeg, lonDeg, altFt;
