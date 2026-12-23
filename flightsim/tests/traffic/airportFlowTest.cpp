@@ -579,6 +579,35 @@ TEST_CASE("airport flow: a player holding short gets a gap") {
     }
 }
 
+TEST_CASE("airport flow: one that is watched off the runway taxis back and takes off again") {
+    int back = 0, offAgain = 0;
+    for (std::uint32_t seed = 1; seed <= 3; ++seed) {
+        World w;
+        w.onGround(1500, 400);  // beside the middle, looking across
+        w.player.view.trackTrueRad = w.player.view.headingTrueRad = 0;
+        w.start(seed);
+        std::map<std::uint32_t, FlowPhase> was;
+        std::map<std::uint32_t, bool> taxied;
+        for (int i = 0; i < 12000; ++i) {
+            w.tick();
+            for (int slot = 0; slot < kMaxTraffic; ++slot) {
+                const FlowAircraft& a = w.flow.aircraft(slot);
+                if (!a.id) continue;
+                if (a.phase == FlowPhase::TaxiingBack) taxied[a.id] = true;
+                if (a.phase == FlowPhase::Rolling && was[a.id] == FlowPhase::LiningUp &&
+                    taxied.count(a.id))
+                    ++offAgain;
+                was[a.id] = a.phase;
+            }
+        }
+        CAPTURE(seed);
+        CHECK_MESSAGE(w.broken.empty(), w.broken);
+        back += static_cast<int>(taxied.size());
+    }
+    CHECK(back >= 3);
+    CHECK(offAgain >= 2);
+}
+
 TEST_CASE("airport flow: a takeoff is rejected when the player pulls onto the runway") {
     int seen = 0;
     for (std::uint32_t seed = 1; seed <= 4; ++seed) {

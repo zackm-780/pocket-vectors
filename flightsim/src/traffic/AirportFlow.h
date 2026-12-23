@@ -50,8 +50,9 @@ enum class FlowPhase : std::uint8_t {
     Stopped,  // off the runway, waiting to be unseen
     HoldShort,
     LiningUp,
-    Rolling,  // takeoff, touch and go, or a takeoff given up
-    Outbound  // departing or breaking off
+    Rolling,     // takeoff, touch and go, or a takeoff given up
+    Outbound,    // departing or breaking off
+    TaxiingBack  // beside the runway, back to the hold short point
 };
 const char* flowPhaseName(FlowPhase phase);
 

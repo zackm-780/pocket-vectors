@@ -687,14 +687,21 @@ SurfaceMove vacateMove(const FlowSite& s, double fromM, double rollOnM, int side
     return m;
 }
 
-SurfaceMove lineUpMove(const FlowSite& s, double fromM, int side, bool turnRound) {
+SurfaceMove lineUpMove(const FlowSite& s, double fromM, int side) {
     const double wM = stopOffsetM(*s.runways, s.runway), toward = -side * kPi / 2;
     SurfaceMove m = moveFrom(s, fromM, side * wM, 0);
-    // A half circle toward the landing direction first.
-    if (turnRound) m.piece(m.radiusM * kPi, side * kPi / 2, -side);
     m.piece(wM - m.radiusM, toward, 0);
     m.piece(m.radiusM * kPi / 2, toward, side);
     taxi(m, kTurnMps);
+    return m;
+}
+
+SurfaceMove taxiBackMove(const FlowSite& s, double fromM, int side, double holdM) {
+    SurfaceMove m = moveFrom(s, fromM, side * stopOffsetM(*s.runways, s.runway), 0);
+    m.piece(m.radiusM * kPi / 2, side * kPi / 2, side);
+    m.piece(fromM - holdM - 2 * m.radiusM, side * kPi, 0);
+    m.piece(m.radiusM * kPi / 2, side * kPi, side);
+    taxi(m, 0);
     return m;
 }
 

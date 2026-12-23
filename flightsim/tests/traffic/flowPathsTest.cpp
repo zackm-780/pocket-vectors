@@ -146,7 +146,7 @@ TEST_CASE("flow paths: every kind for every type, on every runway it takes, in e
                     SurfaceMove landing, takeoff;
                     note(landingMove(s, atEnd(*path), landing), "landing");
                     const double startM = s.runways->operator[](0).startM + 25;
-                    const SurfaceMove lineUp = lineUpMove(s, startM, 1, false);
+                    const SurfaceMove lineUp = lineUpMove(s, startM, 1);
                     const double fromM = lineUp.alongM(lineUp.durationS);
                     if (!note(takeoffMove(s, fromM, lineUp.endMps, takeoff), "takeoff")) continue;
                     const double liftM = takeoff.alongM(takeoff.durationS);
@@ -234,7 +234,7 @@ TEST_CASE("flow paths: landing, takeoff and the way off, on long runways and the
                 CHECK(vacate.pose(s, vacate.durationS).gsKt < 0.1);
 
                 SurfaceMove takeoff;
-                const SurfaceMove lineUp = lineUpMove(s, r.startM + 25, exit.side, false);
+                const SurfaceMove lineUp = lineUpMove(s, r.startM + 25, exit.side);
                 REQUIRE(takeoffMove(s, lineUp.alongM(lineUp.durationS), lineUp.endMps, takeoff));
                 CHECK(takeoff.alongM(takeoff.durationS) <= 0.8 * r.endM);
                 // A takeoff given up stops on the runway.
@@ -261,17 +261,20 @@ TEST_CASE("flow paths: no jump from the arrival round to the next landing") {
             const ExitPlan exit = chooseExit(s, alongM, nullptr, 0);
             move = vacateMove(s, alongM, exit.rollOnM, exit.side);
             flight.run(move, "vacating");
-            SurfaceMove back = lineUpMove(s, move.alongM(move.durationS), exit.side, true);
-            flight.run(back, "lining up again");
-            // Off again from there if the runway left is long enough; else from the start.
-            alongM = back.alongM(back.durationS);
-            if (!takeoffMove(s, alongM, back.endMps, move)) {
-                flight.started = false;
-                back = lineUpMove(s, field->runways[0].startM + 25, exit.side, false);
-                flight.run(back, "lining up");
-                alongM = back.alongM(back.durationS);
-                REQUIRE(takeoffMove(s, alongM, back.endMps, move));
-            }
+            const double holdM = field->runways[0].startM + 25;
+            SurfaceMove back = taxiBackMove(s, move.alongM(move.durationS), exit.side, holdM);
+            flight.run(back, "taxiing back");
+            CHECK(back.pose(s, back.durationS).gsKt < 0.1);
+            const SurfaceMove lineUp = lineUpMove(s, holdM, exit.side);
+            const RunwayPos at = field->where(back.pose(s, back.durationS));
+            const RunwayPos hold = field->where(lineUp.pose(s, 0));
+            CHECK(at.alongM == doctest::Approx(hold.alongM).epsilon(0.001));
+            CHECK(at.rightM == doctest::Approx(hold.rightM).epsilon(0.001));
+            CHECK(back.pose(s, back.durationS).headingTrueRad ==
+                  doctest::Approx(lineUp.pose(s, 0).headingTrueRad));
+            flight.run(lineUp, "lining up");
+            alongM = lineUp.alongM(lineUp.durationS);
+            REQUIRE(takeoffMove(s, alongM, lineUp.endMps, move));
             flight.run(move, "roll");
             REQUIRE(patternPath(s, move.alongM(move.durationS), 0, 0, *path));
             flight.fly(*path, "pattern");

@@ -117,9 +117,11 @@ bool takeoffMove(const FlowSite& site, double fromM, double speedMps, SurfaceMov
 SurfaceMove brakeMove(const FlowSite& site, double fromM, double speedMps);
 // After a landing: rollOnM further, a right angle to the side and a stop clear of the runway.
 SurfaceMove vacateMove(const FlowSite& site, double fromM, double rollOnM, int side);
-// From beside the runway at fromM onto the centerline, rolling. turnRound: from a stop after
-// vacateMove, which faces away; else from the hold short point, which faces the runway.
-SurfaceMove lineUpMove(const FlowSite& site, double fromM, int side, bool turnRound);
+// From the hold short point at fromM, which faces the runway, onto the centerline, rolling.
+SurfaceMove lineUpMove(const FlowSite& site, double fromM, int side);
+// From a stop after vacateMove at fromM, which faces away, back beside the runway to a stop at the
+// hold short point at holdM, facing the runway. fromM - holdM is at least two turn radii.
+SurfaceMove taxiBackMove(const FlowSite& site, double fromM, int side, double holdM);
 
 // Where to leave the runway after a roll that ends fromM along it.
 struct Spot {
