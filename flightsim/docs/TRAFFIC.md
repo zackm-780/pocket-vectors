@@ -247,8 +247,8 @@ until the player has left it or been still for 60 s.
   against each aircraft from its previous pose to its present one. After a hit the picture stops at
   the end of that tick, at most 0.1 s past the contact.
 - **Result:** the player crashes (`FlightModel::crash(reason)`), with the reason `midair collision`,
-  `hit traffic on the ground`, or `hit a parked aircraft`. The HUD, the audio and the flight log
-  already handle a crash. The other aircraft stops there.
+  `hit traffic on the ground` (when either is on the ground), or `hit a parked aircraft`. The HUD,
+  the audio and the flight log already handle a crash. The other aircraft stops there.
 - One second of grace after a start, the same as the flight model's.
 - Traffic does not collide with traffic: its separation is the runway book's job, and a test checks
   it.
@@ -261,7 +261,8 @@ until the player has left it or been still for 60 s.
   Time acceleration drops to 1x. Quiet while the player is on the ground, and below 400 ft on final.
   A threat has to last 1 s, unless it is under 10 s away, so a wobble is not an alert. The line stays
   5 s after the threat is over. The clock position is from the player's **heading**; LOW and HIGH are
-  beyond 300 ft, LEVEL inside it.
+  beyond 300 ft, LEVEL inside it. Traffic gives way first, so with a player who holds course the
+  alert is rare; one who turns at an aircraft gets it 10 s or more before a hit.
 - **Traffic gives way** in the air: 45 s before it would come that close it changes height by
   500–1,000 ft, away from the player, at its type's own climb or descent rate. When height is not
   enough in the time left, it also sidesteps, by up to 0.5 NM. It stays 1,000 ft above the terrain
