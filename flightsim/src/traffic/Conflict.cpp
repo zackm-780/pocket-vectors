@@ -97,11 +97,12 @@ void chooseSide(GiveWay& g, const TrafficPose& onPath, const RelativeMotion& m, 
 
 // Up or down, whichever misses by more by the time they pass, and aside when that is not enough.
 void chooseTargets(GiveWay& g, const TrafficPose& onPath, const RelativeMotion& m,
-                   const Rates& rates, double widerNm) {
+                   const Rates& rates, double widerNm, double nearFt) {
+    const double clearFt = kClearFt + (nearFt - kNearFt);
     const Encounter pass = predict(m, kClearNm + widerNm, 1e9, kLookS);
     const double inS = pass.startS, outS = std::min(pass.endS, pass.startS + kPassS);
     const double inFt = m.upFt + m.upFps * inS, outFt = m.upFt + m.upFps * outS;
-    if (!pass.conflict || std::min(inFt, outFt) >= kClearFt || std::max(inFt, outFt) <= -kClearFt) {
+    if (!pass.conflict || std::min(inFt, outFt) >= clearFt || std::max(inFt, outFt) <= -clearFt) {
         hold(g, onPath.trackTrueRad);
         return;
     }
@@ -115,27 +116,27 @@ void chooseTargets(GiveWay& g, const TrafficPose& onPath, const RelativeMotion& 
                                      outFt + gainFt(outS, rates.upFps, roomUpFt));
     const double missDownFt = std::min(gainFt(inS, rates.downFps, roomDownFt) - inFt,
                                        gainFt(outS, rates.downFps, roomDownFt) - outFt);
-    // More than kClearFt is no better: then away from the player, to the side it is on already,
+    // More than clearFt is no better: then away from the player, to the side it is on already,
     // rather than through the player's height for a bigger miss that a faster rate would give.
-    const double scoreUp = std::min(missUpFt, kClearFt) + (g.wantUpFt > 0 ? kBiasFt : 0);
-    const double scoreDown = std::min(missDownFt, kClearFt) + (g.wantUpFt < 0 ? kBiasFt : 0);
+    const double scoreUp = std::min(missUpFt, clearFt) + (g.wantUpFt > 0 ? kBiasFt : 0);
+    const double scoreDown = std::min(missDownFt, clearFt) + (g.wantUpFt < 0 ? kBiasFt : 0);
     const bool up = std::fabs(scoreUp - scoreDown) < 1 ? inFt + outFt >= 0 : scoreUp > scoreDown;
     if (up) {
         const double wantFt =
-            std::clamp(g.upFt + kClearFt - std::min(inFt, outFt), kMinChangeFt, kMaxChangeFt);
+            std::clamp(g.upFt + clearFt - std::min(inFt, outFt), kMinChangeFt, kMaxChangeFt);
         g.wantUpFt = std::max(wantFt, g.wantUpFt);  // only grows
     } else {
         double wantFt =
-            -std::clamp(-g.upFt + kClearFt + std::max(inFt, outFt), kMinChangeFt, kMaxChangeFt);
+            -std::clamp(-g.upFt + clearFt + std::max(inFt, outFt), kMinChangeFt, kMaxChangeFt);
         wantFt = std::max(wantFt, g.upFt - roomDownFt);
         g.wantUpFt = std::min(wantFt, g.wantUpFt);
     }
-    if (std::max(missUpFt, missDownFt) < kNearFt) chooseSide(g, onPath, m, widerNm);
+    if (std::max(missUpFt, missDownFt) < nearFt) chooseSide(g, onPath, m, widerNm);
 }
 
 // Back to the path, but only while the way there is clear of the player.
 void goBack(GiveWay& g, const TrafficPose& onPath, const RelativeMotion* m, const Rates& rates,
-            double widerNm) {
+            double widerNm, double nearFt) {
     if (m) {
         RelativeMotion back = *m;
         const double upFt = std::fabs(g.upFt), sideM = std::hypot(g.eastM, g.northM);
@@ -149,7 +150,9 @@ void goBack(GiveWay& g, const TrafficPose& onPath, const RelativeMotion* m, cons
             back.eastMps -= g.eastM / sideM * sideMps;
             back.northMps -= g.northM / sideM * sideMps;
         }
-        if (predict(back, kClearNm + widerNm, kClearFt, std::min(kGiveWayS, backS)).conflict) {
+        if (predict(back, kClearNm + widerNm, kClearFt + (nearFt - kNearFt),
+                    std::min(kGiveWayS, backS))
+                .conflict) {
             g.wantUpFt = g.upFt;
             g.wantRightM = rightM(g, onPath.trackTrueRad);
             return;
@@ -333,25 +336,25 @@ void TrafficAlert::update(const std::array<TrafficAircraft, kMaxTraffic>& pool,
 }
 
 bool nearConflict(const GiveWay& g, const TrafficPose& onPath, double pathRiseFps,
-                  const PlayerView& other, double nearNm, RelativeMotion* offPath) {
+                  const PlayerView& other, double nearNm, RelativeMotion* offPath, double nearFt) {
     RelativeMotion m = relativeMotion(onPath, other);
     m.upFps = pathRiseFps - other.vsFpm / 60.0;  // what the path really does
-    bool bad = predict(m, nearNm, kNearFt, kGiveWayS).conflict;
+    bool bad = predict(m, nearNm, nearFt, kGiveWayS).conflict;
     m.eastM += g.eastM;
     m.northM += g.northM;
     m.upFt += g.upFt;
-    bad = bad || (g.active && predict(m, nearNm, kNearFt, kGiveWayS).conflict);
+    bad = bad || (g.active && predict(m, nearNm, nearFt, kGiveWayS).conflict);
     if (offPath) *offPath = m;
     return bad;
 }
 
 void stepGiveWay(GiveWay& g, const TrafficPose& onPath, double pathRiseFps, const TrafficType& type,
                  const PlayerView& player, bool mayGiveWay, const TerrainQuery& terrain,
-                 double nearNm) {
+                 double nearNm, double nearFt) {
     constexpr double dt = kTrafficTickS;
     const double widerNm = nearNm - kNearNm;  // exactly 0 for the player
     RelativeMotion m;
-    const bool bad = mayGiveWay && nearConflict(g, onPath, pathRiseFps, player, nearNm, &m);
+    const bool bad = mayGiveWay && nearConflict(g, onPath, pathRiseFps, player, nearNm, &m, nearFt);
     if (!g.active && !bad) return;
 
     const Rates rates{std::max(0.0, type.climbFpm / 60.0 - pathRiseFps),
@@ -364,10 +367,11 @@ void stepGiveWay(GiveWay& g, const TrafficPose& onPath, double pathRiseFps, cons
     g.active = true;
     if (bad) {
         g.clearS = 0;
-        chooseTargets(g, onPath, m, rates, widerNm);
+        chooseTargets(g, onPath, m, rates, widerNm, nearFt);
     } else {
         g.clearS += dt;
-        if (g.clearS >= kHoldS) goBack(g, onPath, mayGiveWay ? &m : nullptr, rates, widerNm);
+        if (g.clearS >= kHoldS)
+            goBack(g, onPath, mayGiveWay ? &m : nullptr, rates, widerNm, nearFt);
     }
     // Also when the terrain has risen under a descent already made.
     g.wantUpFt = std::max(g.wantUpFt, std::min(0.0, g.floorFt - onPath.altMslFt));

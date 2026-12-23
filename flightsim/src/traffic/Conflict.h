@@ -13,7 +13,11 @@ namespace fsim::traffic {
 
 constexpr double kNearNm = 0.3, kNearFt = 500;  // too close (TRAFFIC.md section 9)
 constexpr double kAlertS = 30, kGiveWayS = 45;  // how far ahead each looks
-constexpr double kQuietAglFt = 400;             // no alert below this on final
+// Between traffic, the 0.5 NM and 500 ft that are promised; with airport traffic a margin on top,
+// as that turns and climbs.
+constexpr double kBetweenNm = 0.5, kBetweenFt = kNearFt;
+constexpr double kAirportNm = 0.65, kAirportFt = 650;
+constexpr double kQuietAglFt = 400;  // no alert below this on final
 
 // The aircraft seen from the player, both going straight on, in a flat frame on the player.
 struct RelativeMotion {
@@ -75,19 +79,19 @@ struct GiveWay {
     double floorAgeS = 0;                         // when that was looked up
 };
 
-// What stepGiveWay acts on: the path, or the place off it, comes within nearNm and kNearFt of
+// What stepGiveWay acts on: the path, or the place off it, comes within nearNm and nearFt of
 // `other` in the next kGiveWayS. offPath: the aircraft, where it is, seen from `other`.
 bool nearConflict(const GiveWay& g, const TrafficPose& onPath, double pathRiseFps,
                   const PlayerView& other, double nearNm = kNearNm,
-                  RelativeMotion* offPath = nullptr);
+                  RelativeMotion* offPath = nullptr, double nearFt = kNearFt);
 
 // One tick of kTrafficTickS for an aircraft whose path is at onPath and has just risen at
 // pathRiseFps: looks for a conflict, chooses where to go and moves the offset. !mayGiveWay (on the
 // ground, or the player is): only back to the path. A5: "player" may be other traffic, with a wider
-// nearNm; the pass and the sidestep grow with it.
+// nearNm and nearFt; the pass and the sidestep grow with them.
 void stepGiveWay(GiveWay& g, const TrafficPose& onPath, double pathRiseFps, const TrafficType& type,
                  const PlayerView& player, bool mayGiveWay, const TerrainQuery& terrain,
-                 double nearNm = kNearNm);
+                 double nearNm = kNearNm, double nearFt = kNearFt);
 
 // The pose off the path.
 TrafficPose displaced(const TrafficPose& onPath, const GiveWay& g, double pathRiseFps);

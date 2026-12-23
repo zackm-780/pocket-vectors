@@ -102,8 +102,8 @@ public:
     // caller drives on from there. False (actual unchanged) when it is on the path.
     bool takeOffset(std::uint32_t id, TrafficPose& actual);
     // A driven aircraft, flying at its type's cruise speed, becomes an enroute one on the great
-    // circle it is on, climbing to cruiseAltFt if it is below. False: no room among enroute, or no
-    // route.
+    // circle it is on, climbing to cruiseAltFt if it is below. False: no room among enroute, no
+    // route, or too close to another at this moment.
     bool joinEnroute(std::uint32_t id, double cruiseAltFt, double simTimeS);
     int slotOf(std::uint32_t id) const;  // -1 when there is no such aircraft
     // The airports with a runway some type uses, within radiusNm, nearest first. At most
@@ -195,7 +195,9 @@ private:
     void startWait(double simTimeS);
     void placeScenario(double simTimeS);
     void giveWay(int slot, const PlayerView& player, double pathRiseFps);
-    bool trafficToAvoid(int slot, double pathRiseFps, PlayerView& out);
+    bool inConflict(int slot) const;
+    bool trafficToAvoid(int slot, double pathRiseFps, PlayerView& out, double& nearNm,
+                        double& nearFt);
     TrafficPose placedPose(const Placed& p, bool onGround, double simTimeS) const;
     void finishPose(TrafficPose& pose, const TrafficType& type, TrafficState state) const;
 

@@ -22,8 +22,14 @@ constexpr double kMinWaitS = 5.0, kMaxWaitS = 30.0;  // between enroute aircraft
 constexpr double kOnGroundFt = 10.0;                 // lower than this is on the ground
 constexpr double kGearDownFt = 1000.0;
 constexpr double kShortLegM = 100.0;  // nearer the start, a great circle's track is its first one
-// Enroute aircraft give way to other traffic as to the player, only wider.
-constexpr double kBetweenNm = 0.5;
+// Enroute aircraft give way to other traffic as to the player, only wider (Conflict.h).
+struct Margin {
+    double nm, ft;
+};
+Margin marginTo(const TrafficAircraft& other) {
+    if (other.state == TrafficState::Enroute) return {kBetweenNm, kBetweenFt};
+    return {kAirportNm, kAirportFt};
+}
 constexpr std::uint32_t kAvoidLookTicks = 5;  // a new one is looked for this often
 
 double distNm(const TrafficPose& pose, const PlayerView& player) {
@@ -226,11 +232,13 @@ void TrafficSystem::giveWay(int slot, const PlayerView& player, double pathRiseF
         const bool may = !player.onGround && !s.onPath.onGround && a.state != TrafficState::Taxi &&
                          a.state != TrafficState::Parked && (!s.driven || s.mayGiveWay);
         PlayerView other;
+        double nearNm = kBetweenNm, nearFt = kBetweenFt;
         const bool enroute = a.state == TrafficState::Enroute && !a.placed && !s.driven;
-        if (enroute && !s.onPath.onGround && trafficToAvoid(slot, pathRiseFps, other) &&
+        if (enroute && !s.onPath.onGround &&
+            trafficToAvoid(slot, pathRiseFps, other, nearNm, nearFt) &&
             !(may && nearConflict(s.giveWay, s.onPath, pathRiseFps, player))) {
             stepGiveWay(s.giveWay, s.onPath, pathRiseFps, type(a.typeIndex), other, true, *terrain_,
-                        kBetweenNm);
+                        nearNm, nearFt);
         } else if (may || s.giveWay.active) {
             stepGiveWay(s.giveWay, s.onPath, pathRiseFps, type(a.typeIndex), player, may,
                         *terrain_);
@@ -243,7 +251,8 @@ void TrafficSystem::giveWay(int slot, const PlayerView& player, double pathRiseF
 // The one to give way to among the other traffic: every airborne airport aircraft, and with one of
 // those in the pool also enroute ones in a lower slot, so that of two only one moves. The one being
 // avoided is kept while it conflicts, and after that for as long as the way back takes.
-bool TrafficSystem::trafficToAvoid(int slot, double pathRiseFps, PlayerView& out) {
+bool TrafficSystem::trafficToAvoid(int slot, double pathRiseFps, PlayerView& out, double& nearNm,
+                                   double& nearFt) {
     Slot& s = slots_[static_cast<size_t>(slot)];
     // Among themselves only while there is airport traffic about; away from it they fly as before.
     const bool airport = std::any_of(pool_.begin(), pool_.end(), [](const TrafficAircraft& b) {
@@ -257,8 +266,12 @@ bool TrafficSystem::trafficToAvoid(int slot, double pathRiseFps, PlayerView& out
     int kept = slotOf(s.avoidId);
     if (kept >= 0 && !counts(kept)) kept = -1;
     if (kept >= 0) {
-        out = seenAs(pool_[static_cast<size_t>(kept)].cur);
-        if (nearConflict(s.giveWay, s.onPath, pathRiseFps, out, kBetweenNm)) return true;
+        const TrafficAircraft& b = pool_[static_cast<size_t>(kept)];
+        out = seenAs(b.cur);
+        nearNm = marginTo(b).nm;
+        nearFt = marginTo(b).ft;
+        if (nearConflict(s.giveWay, s.onPath, pathRiseFps, out, nearNm, nullptr, nearFt))
+            return true;
     }
     if ((ticks_ + static_cast<std::uint32_t>(slot)) % kAvoidLookTicks == 0) {
         double soonestS = 2 * kGiveWayS;
@@ -267,15 +280,19 @@ bool TrafficSystem::trafficToAvoid(int slot, double pathRiseFps, PlayerView& out
             if (!counts(i)) continue;
             const TrafficAircraft& b = pool_[static_cast<size_t>(i)];
             const PlayerView view = seenAs(b.cur);
+            const Margin margin = marginTo(b);
             RelativeMotion off;
-            if (!nearConflict(s.giveWay, s.onPath, pathRiseFps, view, kBetweenNm, &off)) continue;
+            if (!nearConflict(s.giveWay, s.onPath, pathRiseFps, view, margin.nm, &off, margin.ft))
+                continue;
             // One that only the path conflicts with, not the place off it, comes last.
-            const Encounter e = predict(off, kBetweenNm, kNearFt, kGiveWayS);
+            const Encounter e = predict(off, margin.nm, margin.ft, kGiveWayS);
             const double startS = e.conflict ? e.startS : kGiveWayS;
             if (startS < soonestS) {
                 soonestS = startS;
                 found = b.id;
                 out = view;
+                nearNm = margin.nm;
+                nearFt = margin.ft;
             }
         }
         if (found != 0) {
@@ -284,6 +301,19 @@ bool TrafficSystem::trafficToAvoid(int slot, double pathRiseFps, PlayerView& out
         }
     }
     return kept >= 0 && s.giveWay.active;
+}
+
+// Whether, going straight on, it would come too close to one of the others.
+bool TrafficSystem::inConflict(int slot) const {
+    const TrafficPose& pose = pool_[static_cast<size_t>(slot)].cur;
+    for (int i = 0; i < kMaxTraffic; ++i) {
+        const TrafficAircraft& b = pool_[static_cast<size_t>(i)];
+        if (i != slot && b.active() && !b.cur.onGround &&
+            nearConflict({}, pose, pose.vsFpm / 60.0, seenAs(b.cur), kAirportNm, nullptr,
+                         kAirportFt))
+            return true;
+    }
+    return false;
 }
 
 bool TrafficSystem::givingWay(int slot) const {

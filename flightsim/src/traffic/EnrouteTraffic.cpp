@@ -458,7 +458,8 @@ void TrafficSystem::followRoute(int slot) {
 
 bool TrafficSystem::joinEnroute(std::uint32_t id, double cruiseAltFt, double simTimeS) {
     const int i = slotOf(id);
-    if (i < 0 || !slots_[static_cast<size_t>(i)].driven || enrouteCount() >= enrouteLimit())
+    if (i < 0 || !slots_[static_cast<size_t>(i)].driven || enrouteCount() >= enrouteLimit() ||
+        inConflict(i))
         return false;
     TrafficAircraft& a = pool_[static_cast<size_t>(i)];
     Slot& s = slots_[static_cast<size_t>(i)];
