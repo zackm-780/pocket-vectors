@@ -75,11 +75,19 @@ struct GiveWay {
     double floorAgeS = 0;                         // when that was looked up
 };
 
+// What stepGiveWay acts on: the path, or the place off it, comes within nearNm and kNearFt of
+// `other` in the next kGiveWayS. offPath: the aircraft, where it is, seen from `other`.
+bool nearConflict(const GiveWay& g, const TrafficPose& onPath, double pathRiseFps,
+                  const PlayerView& other, double nearNm = kNearNm,
+                  RelativeMotion* offPath = nullptr);
+
 // One tick of kTrafficTickS for an aircraft whose path is at onPath and has just risen at
 // pathRiseFps: looks for a conflict, chooses where to go and moves the offset. !mayGiveWay (on the
-// ground, or the player is): only back to the path.
+// ground, or the player is): only back to the path. A5: "player" may be other traffic, with a wider
+// nearNm; the pass and the sidestep grow with it.
 void stepGiveWay(GiveWay& g, const TrafficPose& onPath, double pathRiseFps, const TrafficType& type,
-                 const PlayerView& player, bool mayGiveWay, const TerrainQuery& terrain);
+                 const PlayerView& player, bool mayGiveWay, const TerrainQuery& terrain,
+                 double nearNm = kNearNm);
 
 // The pose off the path.
 TrafficPose displaced(const TrafficPose& onPath, const GiveWay& g, double pathRiseFps);

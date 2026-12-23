@@ -90,6 +90,28 @@ public:
     std::uint32_t add(TrafficState state, int typeIndex, const TrafficPath& path, double distM,
                       double simTimeS);
     void setState(std::uint32_t id, TrafficState state, double simTimeS);
+
+    // A5: an aircraft whose pose its caller works out, tick by tick. tick() takes the pose instead
+    // of moving it, gives way from there, and leaves it to the caller to remove it, so the runway
+    // book is right before it goes (makeRoom may still evict one: see slotOf).
+    std::uint32_t addDriven(TrafficState state, int typeIndex, const TrafficPose& pose,
+                            double simTimeS);                                // 0: pool full
+    void drive(std::uint32_t id, const TrafficPose& next, bool mayGiveWay);  // before tick()
+    bool removeDriven(std::uint32_t id, double simTimeS);
+    // Its giving-way offset becomes part of the caller's path: `actual` is where it is, and the
+    // caller drives on from there. False (actual unchanged) when it is on the path.
+    bool takeOffset(std::uint32_t id, TrafficPose& actual);
+    // A driven aircraft, flying at its type's cruise speed, becomes an enroute one on the great
+    // circle it is on, climbing to cruiseAltFt if it is below. False: no room among enroute, or no
+    // route.
+    bool joinEnroute(std::uint32_t id, double cruiseAltFt, double simTimeS);
+    int slotOf(std::uint32_t id) const;  // -1 when there is no such aircraft
+    // The airports with a runway some type uses, within radiusNm, nearest first. At most
+    // kMaxNearFields, whatever maxOut.
+    static constexpr int kMaxNearFields = 32;
+    int fieldsNear(double latDeg, double lonDeg, double radiusNm, const Airport** out,
+                   int maxOut) const;
+
     void setAirportInactive(std::uint32_t id, bool inactive);
     // Frees a slot for something more important when the pool is full: removes the first unpinned
     // aircraft in the eviction order. False when nothing may go (the new one waits).
@@ -135,6 +157,9 @@ private:
         bool placedOnGround = false;
         TrafficPose onPath;  // the pose without giveWay; all that continues the path reads this
         GiveWay giveWay;
+        std::uint32_t avoidId = 0;  // A5: the aircraft given way to, 0 for the player
+        bool driven = false, mayGiveWay = true;
+        TrafficPose next;  // driven: onPath of the coming tick
     };
     struct Placed {
         TrafficPlacement at;
@@ -166,11 +191,11 @@ private:
     void remove(int slot, double simTimeS);
     void clearPool(double simTimeS);
     void post(TrafficEventKind kind, const TrafficAircraft& a, TrafficState from, double simTimeS);
-    int findSlot(std::uint32_t id) const;
     int enrouteCount() const;
     void startWait(double simTimeS);
     void placeScenario(double simTimeS);
     void giveWay(int slot, const PlayerView& player, double pathRiseFps);
+    bool trafficToAvoid(int slot, double pathRiseFps, PlayerView& out);
     TrafficPose placedPose(const Placed& p, bool onGround, double simTimeS) const;
     void finishPose(TrafficPose& pose, const TrafficType& type, TrafficState state) const;
 

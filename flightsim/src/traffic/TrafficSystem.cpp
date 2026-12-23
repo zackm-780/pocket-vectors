@@ -22,6 +22,9 @@ constexpr double kMinWaitS = 5.0, kMaxWaitS = 30.0;  // between enroute aircraft
 constexpr double kOnGroundFt = 10.0;                 // lower than this is on the ground
 constexpr double kGearDownFt = 1000.0;
 constexpr double kShortLegM = 100.0;  // nearer the start, a great circle's track is its first one
+// Enroute aircraft give way to other traffic as to the player, only wider.
+constexpr double kBetweenNm = 0.5;
+constexpr std::uint32_t kAvoidLookTicks = 5;  // a new one is looked for this often
 
 double distNm(const TrafficPose& pose, const PlayerView& player) {
     return mToNm(greatCircleDistM(player.latDeg, player.lonDeg, pose.latDeg, pose.lonDeg));
@@ -31,6 +34,20 @@ double distNm(const TrafficPose& pose, const PlayerView& player) {
 float compassRad(double rad) {
     const float r = static_cast<float>(wrap2Pi(rad));
     return r < static_cast<float>(kTwoPi) ? r : 0.0f;
+}
+
+// Another aircraft, as giveWay sees the player.
+PlayerView seenAs(const TrafficPose& p) {
+    PlayerView v;
+    v.latDeg = p.latDeg;
+    v.lonDeg = p.lonDeg;
+    v.altMslFt = p.altMslFt;
+    v.gsKt = p.gsKt;
+    v.vsFpm = p.vsFpm;
+    v.trackTrueRad = p.trackTrueRad;
+    v.headingTrueRad = p.headingTrueRad;
+    v.onGround = p.onGround;
+    return v;
 }
 
 // The eviction order's groups; -1: never.
@@ -151,6 +168,8 @@ void TrafficSystem::tick(const PlayerView& player, double simTimeS) {
         if (a.placed) {
             s.onPath =
                 placedPose(placed_[static_cast<size_t>(s.placement)], s.placedOnGround, simTimeS);
+        } else if (s.driven) {
+            s.onPath = s.next;
         } else {
             s.distM = std::min(s.distM + ktToMps(s.onPath.gsKt) * kTrafficTickS, s.path.lengthM());
             s.onPath = s.path.sample(s.distM);
@@ -168,7 +187,8 @@ void TrafficSystem::tick(const PlayerView& player, double simTimeS) {
         if (a.placed) {
             const int p = slots_[static_cast<size_t>(i)].placement;
             if (simTimeS >= placed_[static_cast<size_t>(p)].at.durationS) remove(i, simTimeS);
-        } else if (distNm(a.cur, player) > kRemoveNm && !pinned(a, player, simTimeS)) {
+        } else if (!slots_[static_cast<size_t>(i)].driven && distNm(a.cur, player) > kRemoveNm &&
+                   !pinned(a, player, simTimeS)) {
             remove(i, simTimeS);
         }
     }
@@ -204,12 +224,66 @@ void TrafficSystem::giveWay(int slot, const PlayerView& player, double pathRiseF
     if (!held) {
         // Not while the player is on the ground: arrivals must get past one who holds short.
         const bool may = !player.onGround && !s.onPath.onGround && a.state != TrafficState::Taxi &&
-                         a.state != TrafficState::Parked;
-        if (may || s.giveWay.active)
+                         a.state != TrafficState::Parked && (!s.driven || s.mayGiveWay);
+        PlayerView other;
+        const bool enroute = a.state == TrafficState::Enroute && !a.placed && !s.driven;
+        if (enroute && !s.onPath.onGround && trafficToAvoid(slot, pathRiseFps, other) &&
+            !(may && nearConflict(s.giveWay, s.onPath, pathRiseFps, player))) {
+            stepGiveWay(s.giveWay, s.onPath, pathRiseFps, type(a.typeIndex), other, true, *terrain_,
+                        kBetweenNm);
+        } else if (may || s.giveWay.active) {
             stepGiveWay(s.giveWay, s.onPath, pathRiseFps, type(a.typeIndex), player, may,
                         *terrain_);
+        }
+        if (!s.giveWay.active) s.avoidId = 0;
     }
     a.cur = s.giveWay.active ? displaced(s.onPath, s.giveWay, pathRiseFps) : s.onPath;
+}
+
+// The one to give way to among the other traffic: every airborne airport aircraft, and with one of
+// those in the pool also enroute ones in a lower slot, so that of two only one moves. The one being avoided is kept while it conflicts,
+// and after that for as long as the way back takes.
+bool TrafficSystem::trafficToAvoid(int slot, double pathRiseFps, PlayerView& out) {
+    Slot& s = slots_[static_cast<size_t>(slot)];
+    // Among themselves only while there is airport traffic about; away from it they fly as before.
+    const bool airport = std::any_of(pool_.begin(), pool_.end(), [](const TrafficAircraft& b) {
+        return b.active() && b.state != TrafficState::Enroute;
+    });
+    const auto counts = [&](int i) {
+        const TrafficAircraft& b = pool_[static_cast<size_t>(i)];
+        if (i == slot || !b.active() || b.cur.onGround) return false;
+        return b.state != TrafficState::Enroute || (airport && i < slot);
+    };
+    int kept = slotOf(s.avoidId);
+    if (kept >= 0 && !counts(kept)) kept = -1;
+    if (kept >= 0) {
+        out = seenAs(pool_[static_cast<size_t>(kept)].cur);
+        if (nearConflict(s.giveWay, s.onPath, pathRiseFps, out, kBetweenNm)) return true;
+    }
+    if ((ticks_ + static_cast<std::uint32_t>(slot)) % kAvoidLookTicks == 0) {
+        double soonestS = 2 * kGiveWayS;
+        std::uint32_t found = 0;
+        for (int i = 0; i < kMaxTraffic; ++i) {
+            if (!counts(i)) continue;
+            const TrafficAircraft& b = pool_[static_cast<size_t>(i)];
+            const PlayerView view = seenAs(b.cur);
+            RelativeMotion off;
+            if (!nearConflict(s.giveWay, s.onPath, pathRiseFps, view, kBetweenNm, &off)) continue;
+            // One that only the path conflicts with, not the place off it, comes last.
+            const Encounter e = predict(off, kBetweenNm, kNearFt, kGiveWayS);
+            const double startS = e.conflict ? e.startS : kGiveWayS;
+            if (startS < soonestS) {
+                soonestS = startS;
+                found = b.id;
+                out = view;
+            }
+        }
+        if (found != 0) {
+            s.avoidId = found;
+            return true;
+        }
+    }
+    return kept >= 0 && s.giveWay.active;
 }
 
 bool TrafficSystem::givingWay(int slot) const {
@@ -232,7 +306,7 @@ bool TrafficSystem::pinned(const TrafficAircraft& a, const PlayerView& player,
 }
 
 void TrafficSystem::pinUntil(std::uint32_t id, double simTimeS) {
-    const int i = findSlot(id);
+    const int i = slotOf(id);
     if (i < 0) return;
     TrafficAircraft& a = pool_[static_cast<size_t>(i)];
     a.pinnedUntilS = std::max(a.pinnedUntilS, simTimeS);
@@ -252,8 +326,43 @@ std::uint32_t TrafficSystem::add(TrafficState state, int typeIndex, const Traffi
     return pool_[static_cast<size_t>(i)].id;
 }
 
+std::uint32_t TrafficSystem::addDriven(TrafficState state, int typeIndex, const TrafficPose& pose,
+                                       double simTimeS) {
+    if (state == TrafficState::None || typeIndex < 0 || typeIndex >= typeCount() ||
+        count() >= poolLimit())
+        return 0;
+    const int i = activate(state, typeIndex, pose, false, simTimeS);
+    slots_[static_cast<size_t>(i)].driven = true;
+    slots_[static_cast<size_t>(i)].next = pose;
+    return pool_[static_cast<size_t>(i)].id;
+}
+
+void TrafficSystem::drive(std::uint32_t id, const TrafficPose& next, bool mayGiveWay) {
+    const int i = slotOf(id);
+    if (i < 0 || !slots_[static_cast<size_t>(i)].driven) return;
+    slots_[static_cast<size_t>(i)].next = next;
+    slots_[static_cast<size_t>(i)].mayGiveWay = mayGiveWay;
+}
+
+bool TrafficSystem::removeDriven(std::uint32_t id, double simTimeS) {
+    const int i = slotOf(id);
+    if (i < 0 || !slots_[static_cast<size_t>(i)].driven) return false;
+    remove(i, simTimeS);
+    return true;
+}
+
+bool TrafficSystem::takeOffset(std::uint32_t id, TrafficPose& actual) {
+    const int i = slotOf(id);
+    if (i < 0) return false;
+    Slot& s = slots_[static_cast<size_t>(i)];
+    if (!s.driven || !s.giveWay.active) return false;
+    actual = s.onPath = s.next = pool_[static_cast<size_t>(i)].cur;
+    s.giveWay = {};
+    return true;
+}
+
 void TrafficSystem::setState(std::uint32_t id, TrafficState state, double simTimeS) {
-    const int i = findSlot(id);
+    const int i = slotOf(id);
     if (i < 0 || state == TrafficState::None) return;
     TrafficAircraft& a = pool_[static_cast<size_t>(i)];
     if (a.state == state) return;
@@ -263,7 +372,7 @@ void TrafficSystem::setState(std::uint32_t id, TrafficState state, double simTim
 }
 
 void TrafficSystem::setAirportInactive(std::uint32_t id, bool inactive) {
-    const int i = findSlot(id);
+    const int i = slotOf(id);
     if (i >= 0) pool_[static_cast<size_t>(i)].airportInactive = inactive;
 }
 
@@ -353,7 +462,7 @@ void TrafficSystem::post(TrafficEventKind kind, const TrafficAircraft& a, Traffi
     ++eventCount_;
 }
 
-int TrafficSystem::findSlot(std::uint32_t id) const {
+int TrafficSystem::slotOf(std::uint32_t id) const {
     for (int i = 0; i < kMaxTraffic; ++i)
         if (id != 0 && pool_[static_cast<size_t>(i)].id == id) return i;
     return -1;

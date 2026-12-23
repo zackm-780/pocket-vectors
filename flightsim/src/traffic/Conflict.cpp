@@ -68,7 +68,7 @@ void hold(GiveWay& g, double trackRad) {
 }
 
 // A sidestep to pass kSideNm away, as far as moving across the path can do that.
-void chooseSide(GiveWay& g, const TrafficPose& onPath, const RelativeMotion& m) {
+void chooseSide(GiveWay& g, const TrafficPose& onPath, const RelativeMotion& m, double widerNm) {
     const double nE = std::cos(onPath.trackTrueRad), nN = -std::sin(onPath.trackTrueRad);
     const double speed = std::hypot(m.eastMps, m.northMps);
     double missM = 0;  // at the closest point, along the direction a step to the right moves it
@@ -87,9 +87,9 @@ void chooseSide(GiveWay& g, const TrafficPose& onPath, const RelativeMotion& m) 
     }
     // A side once taken is kept.
     const double side = g.wantRightM != 0 ? std::copysign(1.0, g.wantRightM) : missM < -10 ? -1 : 1;
-    const double needM = nmToM(kSideNm) - side * missM;
+    const double needM = nmToM(kSideNm + widerNm) - side * missM;
     if (needM <= 0) return;
-    const double maxM = nmToM(kMaxSideNm);
+    const double maxM = nmToM(kMaxSideNm + widerNm);
     const double wantM =
         std::clamp(rightM(g, onPath.trackTrueRad) + side * needM / gain, -maxM, maxM);
     if (g.wantRightM == 0 || side * wantM > side * g.wantRightM) g.wantRightM = wantM;
@@ -97,8 +97,8 @@ void chooseSide(GiveWay& g, const TrafficPose& onPath, const RelativeMotion& m) 
 
 // Up or down, whichever misses by more by the time they pass, and aside when that is not enough.
 void chooseTargets(GiveWay& g, const TrafficPose& onPath, const RelativeMotion& m,
-                   const Rates& rates) {
-    const Encounter pass = predict(m, kClearNm, 1e9, kLookS);
+                   const Rates& rates, double widerNm) {
+    const Encounter pass = predict(m, kClearNm + widerNm, 1e9, kLookS);
     const double inS = pass.startS, outS = std::min(pass.endS, pass.startS + kPassS);
     const double inFt = m.upFt + m.upFps * inS, outFt = m.upFt + m.upFps * outS;
     if (!pass.conflict || std::min(inFt, outFt) >= kClearFt || std::max(inFt, outFt) <= -kClearFt) {
@@ -130,11 +130,12 @@ void chooseTargets(GiveWay& g, const TrafficPose& onPath, const RelativeMotion& 
         wantFt = std::max(wantFt, g.upFt - roomDownFt);
         g.wantUpFt = std::min(wantFt, g.wantUpFt);
     }
-    if (std::max(missUpFt, missDownFt) < kNearFt) chooseSide(g, onPath, m);
+    if (std::max(missUpFt, missDownFt) < kNearFt) chooseSide(g, onPath, m, widerNm);
 }
 
 // Back to the path, but only while the way there is clear of the player.
-void goBack(GiveWay& g, const TrafficPose& onPath, const RelativeMotion* m, const Rates& rates) {
+void goBack(GiveWay& g, const TrafficPose& onPath, const RelativeMotion* m, const Rates& rates,
+            double widerNm) {
     if (m) {
         RelativeMotion back = *m;
         const double upFt = std::fabs(g.upFt), sideM = std::hypot(g.eastM, g.northM);
@@ -148,7 +149,7 @@ void goBack(GiveWay& g, const TrafficPose& onPath, const RelativeMotion* m, cons
             back.eastMps -= g.eastM / sideM * sideMps;
             back.northMps -= g.northM / sideM * sideMps;
         }
-        if (predict(back, kClearNm, kClearFt, std::min(kGiveWayS, backS)).conflict) {
+        if (predict(back, kClearNm + widerNm, kClearFt, std::min(kGiveWayS, backS)).conflict) {
             g.wantUpFt = g.upFt;
             g.wantRightM = rightM(g, onPath.trackTrueRad);
             return;
@@ -331,20 +332,26 @@ void TrafficAlert::update(const std::array<TrafficAircraft, kMaxTraffic>& pool,
     }
 }
 
+bool nearConflict(const GiveWay& g, const TrafficPose& onPath, double pathRiseFps,
+                  const PlayerView& other, double nearNm, RelativeMotion* offPath) {
+    RelativeMotion m = relativeMotion(onPath, other);
+    m.upFps = pathRiseFps - other.vsFpm / 60.0;  // what the path really does
+    bool bad = predict(m, nearNm, kNearFt, kGiveWayS).conflict;
+    m.eastM += g.eastM;
+    m.northM += g.northM;
+    m.upFt += g.upFt;
+    bad = bad || (g.active && predict(m, nearNm, kNearFt, kGiveWayS).conflict);
+    if (offPath) *offPath = m;
+    return bad;
+}
+
 void stepGiveWay(GiveWay& g, const TrafficPose& onPath, double pathRiseFps, const TrafficType& type,
-                 const PlayerView& player, bool mayGiveWay, const TerrainQuery& terrain) {
+                 const PlayerView& player, bool mayGiveWay, const TerrainQuery& terrain,
+                 double nearNm) {
     constexpr double dt = kTrafficTickS;
+    const double widerNm = nearNm - kNearNm;  // exactly 0 for the player
     RelativeMotion m;
-    bool bad = false;
-    if (mayGiveWay) {
-        m = relativeMotion(onPath, player);
-        m.upFps = pathRiseFps - player.vsFpm / 60.0;  // what the path really does
-        bad = predict(m, kNearNm, kNearFt, kGiveWayS).conflict;
-        m.eastM += g.eastM;
-        m.northM += g.northM;
-        m.upFt += g.upFt;
-        bad = bad || (g.active && predict(m, kNearNm, kNearFt, kGiveWayS).conflict);
-    }
+    const bool bad = mayGiveWay && nearConflict(g, onPath, pathRiseFps, player, nearNm, &m);
     if (!g.active && !bad) return;
 
     const Rates rates{std::max(0.0, type.climbFpm / 60.0 - pathRiseFps),
@@ -357,10 +364,10 @@ void stepGiveWay(GiveWay& g, const TrafficPose& onPath, double pathRiseFps, cons
     g.active = true;
     if (bad) {
         g.clearS = 0;
-        chooseTargets(g, onPath, m, rates);
+        chooseTargets(g, onPath, m, rates, widerNm);
     } else {
         g.clearS += dt;
-        if (g.clearS >= kHoldS) goBack(g, onPath, mayGiveWay ? &m : nullptr, rates);
+        if (g.clearS >= kHoldS) goBack(g, onPath, mayGiveWay ? &m : nullptr, rates, widerNm);
     }
     // Also when the terrain has risen under a descent already made.
     g.wantUpFt = std::max(g.wantUpFt, std::min(0.0, g.floorFt - onPath.altMslFt));

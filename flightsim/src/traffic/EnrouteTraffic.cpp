@@ -456,6 +456,62 @@ void TrafficSystem::followRoute(int slot) {
     s.cruiseAltFt = targetFt;
 }
 
+bool TrafficSystem::joinEnroute(std::uint32_t id, double cruiseAltFt, double simTimeS) {
+    const int i = slotOf(id);
+    if (i < 0 || !slots_[static_cast<size_t>(i)].driven || enrouteCount() >= enrouteLimit())
+        return false;
+    TrafficAircraft& a = pool_[static_cast<size_t>(i)];
+    Slot& s = slots_[static_cast<size_t>(i)];
+    const Route route{s.onPath.latDeg, s.onPath.lonDeg, s.onPath.trackTrueRad};
+    const double targetFt = std::max(cruiseAltFt, s.onPath.altMslFt);
+    TrafficPath path;
+    if (!layRoute(route, type(a.typeIndex), s.onPath, targetFt, false, path)) return false;
+    s.path = path;
+    s.route = route;
+    s.distM = 0;
+    s.cruiseAltFt = targetFt;
+    s.onRoute = true;
+    s.driven = false;
+    a.airportInactive = false;
+    setState(id, TrafficState::Enroute, simTimeS);
+    return true;
+}
+
+int TrafficSystem::fieldsNear(double latDeg, double lonDeg, double radiusNm, const Airport** out,
+                              int maxOut) const {
+    const int limit = std::min(maxOut, kMaxNearFields);
+    std::array<double, kMaxNearFields> awayM{};
+    int n = 0;
+    const double latSpanDeg = radiusNm / kNmPerDeg;
+    const double spanDeg = lonSpanDeg(nmToM(radiusNm), std::fabs(latDeg) + latSpanDeg);
+    // A field may be in both lists.
+    for (const std::vector<Field>* fields : {&lightFields_, &jetFields_}) {
+        const auto first =
+            std::lower_bound(fields->begin(), fields->end(), latDeg - latSpanDeg,
+                             [](const Field& f, double atDeg) { return f.latDeg < atDeg; });
+        for (auto f = first; f != fields->end() && f->latDeg <= latDeg + latSpanDeg; ++f) {
+            const double dLonDeg = std::fabs(f->lonDeg - lonDeg);
+            if (dLonDeg > spanDeg && dLonDeg < 360.0 - spanDeg) continue;  // either way round
+            const double dM = distM({latDeg, lonDeg}, {f->latDeg, f->lonDeg});
+            if (dM > nmToM(radiusNm) || std::find(out, out + n, f->airport) != out + n) continue;
+            int at = n;
+            while (at > 0 && (dM < awayM[static_cast<size_t>(at - 1)] ||
+                              (dM == awayM[static_cast<size_t>(at - 1)] &&
+                               f->airport->ident < out[at - 1]->ident)))
+                --at;
+            if (at >= limit) continue;
+            n = std::min(n + 1, limit);
+            for (int i = n - 1; i > at; --i) {
+                out[i] = out[i - 1];
+                awayM[static_cast<size_t>(i)] = awayM[static_cast<size_t>(i - 1)];
+            }
+            out[at] = f->airport;
+            awayM[static_cast<size_t>(at)] = dM;
+        }
+    }
+    return n;
+}
+
 // The runway the player stands on (both directions), or the ones they are about to land on.
 TrafficSystem::Finals TrafficSystem::playerFinals(const PlayerView& player) const {
     Finals out;
