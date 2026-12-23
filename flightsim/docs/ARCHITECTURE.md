@@ -498,7 +498,9 @@ struct ActionState {
 - **Start conditions** (F1): runway (on the threshold, brakes set), final (N NM out on the 3°
   path, in approach configuration and trimmed), cruise (trimmed at profile cruise). After JSBSim trim,
   move the trimmed elevator command into `elevTrimNorm` so a centered stick holds the trim.
-  Engines start with `InitRunning(-1)`.
+  Engines start with `InitRunning(-1)`. A resumed flight (U5) gives the throttle and the fuel in each
+  tank: the trim then solves everything but the speed, so a climb or descent that is not in balance
+  goes on as it was.
 - **Eye point:** from the model's `EYEPOINT` (structural frame) converted to body axes, falling back
   to the profile `[view] eye_offset_m`.
 - **Gear protection:** ignore gear-up while any wheel has weight on it.
@@ -512,7 +514,16 @@ struct ActionState {
 - **Data root** (large, user-built): default `<asset root>/data`, overridable with `--data-dir` or
   `data_dir` in settings. Contains `terrain/`, `nav/`, `plans/` (format in [DATA.md](DATA.md)).
 - **Conf root** (writable): desktop `~/.config/flightsim/`; device `<port>/conf/`. Holds
-  `settings.ini`, `controls.ini`, the log, and the last flight.
+  `settings.ini`, `controls.ini`, the log, the flight log (`flightlog.csv`; `flightlog_open.csv` is
+  the flight not finished yet), the last flight (`last_flight.ini`: its start) and where it was left
+  (U5: `resume.ini`, `resume_plan.fms`).
+- **Resume (U5):** `resume.ini` is the scenario of the original flight plus a `[resume]` section
+  (`src/app/ResumeState.h`), written every 60 s of flight, on pause and on quit, only from a stable
+  point, with `writeFileAtomic`. `Simulation::init` puts it back in its usual order: start
+  condition, controls, plan and guidance, autopilot. `sim.scenario()` stays the original start. A
+  file it cannot use (another `version`, cut off, an airport or terrain that is not there) falls
+  back to `last_flight.ini`. `app/FlightSession` decides when, and keeps one flight log row per
+  flight however often it is resumed.
 - **Missing data never crashes.** No terrain pack means flat ground at 0 ft (or the scenario
   elevation). No nav DB means only the synthetic airport `XTST`.
 

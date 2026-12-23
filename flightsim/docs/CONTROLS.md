@@ -116,6 +116,11 @@ says why (`1X: NEAR KOTH`); it never speeds up by itself.
 A press that may not go higher goes back to 1x and says why (`1X: AP OFF`). The map does not change the
 speed. The rules are `src/app/TimeScale.*`.
 
+**Resume (U5).** RESUME on the main menu puts you back where you were, paused, with
+`RESUMED: PRESS START` on the HUD: look around, then press Start. That Start only ends the pause; the
+next one opens the pause menu as usual. `CHECK FLIGHT PLAN` means the plan did not come back as it
+was; when the active waypoint is gone, the AP holds the present heading (HDG).
+
 Buttons pressed in a menu stay in the menu: the A that picks RESUME (or starts a flight) does not
 also toggle the gear.
 
