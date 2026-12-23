@@ -80,6 +80,19 @@ bool parsePlacement(const std::string& text, traffic::TrafficPlacement& out, std
     return why.empty();
 }
 
+// A5: "<airport> <runway> <arrivals>", separated by spaces or commas, quoted or not.
+bool parseRunwayFlow(std::string text, traffic::FlowRequest& out) {
+    for (char& c : text)
+        if (c == ',' || c == '"') c = ' ';
+    std::vector<std::string> words;
+    for (const std::string& w : splitTrim(text, ' '))
+        if (!w.empty()) words.push_back(w);
+    if (words.size() != 3 || words[2].size() != 1 || words[2][0] < '0' || words[2][0] > '4')
+        return false;
+    out = {words[0], words[1], words[2][0] - '0'};
+    return true;
+}
+
 }  // namespace
 
 bool parseScenario(const std::string& iniText, Scenario& out, std::string& error) {
@@ -183,6 +196,16 @@ bool parseScenario(const std::string& iniText, Scenario& out, std::string& error
             return false;
         }
         s.traffic.seed = seed;
+    }
+    if (ini.has("traffic", "runway_flow")) {  // A5
+        const std::string text = ini.getString("traffic", "runway_flow");
+        traffic::FlowRequest request;
+        if (!parseRunwayFlow(text, request)) {
+            error = "[traffic] runway_flow: expected <airport> <runway> <arrivals 0..4> (got '" +
+                    text + "')";
+            return false;
+        }
+        s.runwayFlow = std::move(request);
     }
     for (int i = 1; i <= traffic::kMaxTraffic; ++i) {
         const std::string key = "ac" + std::to_string(i);

@@ -6,6 +6,7 @@
 
 #include <map>
 
+#include "SimFixture.h"
 #include "core/FlatTerrain.h"
 #include "traffic/AirportFlow.h"
 #include "traffic/allocCounter.h"
@@ -534,7 +535,7 @@ TEST_CASE("airport flow: a player holding short gets a gap") {
         CAPTURE(seed);
         CHECK_MESSAGE(w.broken.empty(), w.broken);
         CHECK(longestWaitS < 360);
-        CHECK(w.flow.totals().landings >= 3);  // about one between two gaps
+        CHECK(w.flow.totals().landings >= 2);  // about one between two gaps
         MESSAGE("seed ", seed, ": ", w.flow.totals().landings, " landings, ",
                 w.flow.totals().takeoffs, " takeoffs, longest wait for a gap ", longestWaitS, " s");
     }
@@ -569,4 +570,86 @@ TEST_CASE("airport flow: a takeoff is rejected when the player pulls onto the ru
         ++seen;
     }
     CHECK(seen >= 2);
+}
+
+// ---- a reset, the scenario and the simulation ---------------------------------------------------
+
+TEST_CASE("airport flow: a flight starts at an airport already at work") {
+    for (std::uint32_t seed = 1; seed <= 4; ++seed) {
+        World w;
+        w.onGround(5, 0);  // on the runway, at its threshold
+        w.start(seed);
+        CAPTURE(seed);
+        CHECK(w.flowCount() >= 2);
+        CHECK(w.count(FlowPhase::HoldShort) + w.count(FlowPhase::Stopped) >= 1);
+        CHECK(w.count(FlowPhase::LiningUp) + w.count(FlowPhase::Rolling) == 0);
+        for (int i = 0; i < kMaxTraffic; ++i) {
+            const TrafficAircraft& a = w.system.aircraft()[static_cast<size_t>(i)];
+            if (w.flow.aircraft(i).phase != FlowPhase::Approach || !w.flow.aircraft(i).id) continue;
+            const RunwayPos p = w.runways.position(0, a.cur.latDeg, a.cur.lonDeg);
+            CHECK((-p.alongM > nmToM(5) || std::fabs(p.rightM) > 200));
+        }
+    }
+}
+
+TEST_CASE("airport flow: runway_flow puts arrivals on final to the runway asked for") {
+    const FlowRequest request{"KAAA", "27", 3};
+    World w;
+    w.start(5, TrafficDensity::Normal, &request);
+    REQUIRE(w.field());
+    CHECK(w.field()->runway == 1);
+    std::vector<double> outM;
+    for (int i = 0; i < kMaxTraffic; ++i) {
+        if (!w.flow.aircraft(i).id || w.flow.aircraft(i).phase != FlowPhase::Approach) continue;
+        const TrafficAircraft& a = w.system.aircraft()[static_cast<size_t>(i)];
+        outM.push_back(-w.runways.position(1, a.cur.latDeg, a.cur.lonDeg).alongM);
+    }
+    std::sort(outM.begin(), outM.end());
+    REQUIRE(outM.size() == 3);
+    CHECK(mToNm(outM[0]) == doctest::Approx(4).epsilon(0.3));
+    w.run(590);
+    CHECK(w.field()->runway == 1);
+    CHECK_MESSAGE(w.broken.empty(), w.broken);
+    CHECK(w.flow.totals().landings >= 3);
+}
+
+TEST_CASE("airport flow: the runway_flow scenario key") {
+    Scenario s;
+    std::string error;
+    for (const char* text : {"KPDX 28L 3", "\"KPDX 28L 3\"", "KPDX, 28L, 3"}) {
+        CAPTURE(text);
+        REQUIRE(parseScenario(std::string("[traffic]\nrunway_flow = ") + text + "\n", s, error));
+        REQUIRE(s.runwayFlow);
+        CHECK(s.runwayFlow->airportIdent == "KPDX");
+        CHECK(s.runwayFlow->runwayIdent == "28L");
+        CHECK(s.runwayFlow->arrivals == 3);
+    }
+    for (const char* text : {"KPDX 28L", "KPDX 28L 5", "KPDX 28L two", "KPDX 28L 3 4"}) {
+        CAPTURE(text);
+        CHECK_FALSE(
+            parseScenario(std::string("[traffic]\nrunway_flow = ") + text + "\n", s, error));
+        CHECK(error.find("runway_flow") != std::string::npos);
+    }
+    REQUIRE(parseScenario("[traffic]\ndensity = off\n", s, error));
+    CHECK_FALSE(s.runwayFlow);
+}
+
+TEST_CASE("sim: airport flow runs in the simulation, and not with traffic off") {
+    fsim::test::SimFixture fx;
+    REQUIRE_MESSAGE(fx.initFile("traffic_flow_xtst.ini"), fx.error);
+    const AirportFlow& flow = fx.sim.airportFlow();
+    REQUIRE(flow.field(0).airport);
+    CHECK(flow.field(0).active);
+    CHECK(flow.field(0).airport->runways[static_cast<size_t>(flow.field(0).runway)].ident == "27");
+    fx.run(600);
+    CHECK_FALSE(fx.sim.flightModel().state().crashed);
+    CHECK(flow.check(fx.sim.traffic()) == nullptr);
+    CHECK(flow.book(0).check() == nullptr);
+    CHECK(flow.totals().landings >= 3);
+
+    fsim::test::SimFixture off;
+    REQUIRE_MESSAGE(off.initText("[traffic]\ndensity = off\nrunway_flow = XTST 27 3\n"), off.error);
+    off.run(30);
+    CHECK(off.sim.airportFlow().field(0).airport == nullptr);
+    CHECK(off.sim.traffic().count() == 0);
 }

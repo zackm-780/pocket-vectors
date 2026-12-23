@@ -353,15 +353,17 @@ seed = 7
 ac1 = c172p, 45.60, -122.70, 2500, 90, 100, 270
 ; this one never gives way (to force a collision in a test)
 ac1_hold = 1
-; A5b: airport, runway, arrivals waiting
-runway_flow = KPDX, 28R, 4
+; A5: airport, runway, arrivals waiting (0 to 4)
+runway_flow = KPDX 28R 4
 ```
 
 A comment takes a line of its own: a value is read as written, to the end of the line.
 
 `ac1` to `ac12` each place one aircraft on a straight, level line for a test or a screenshot; an
 unknown type is an error at load. Gaps are fine, and each keeps its number, also in a saved flight.
-`runway_flow` (A5b) is not read yet.
+`runway_flow` makes that airport active, that runway the one in use for the first 10 minutes, and
+puts that many arrivals on final, the first about 4 NM out. Commas may stand between the three
+words. A saved flight does not keep it.
 Placed aircraft are scripted, like `[inputs]`: a resumed flight leaves them out, and RESTART FLIGHT
 has them again.
 

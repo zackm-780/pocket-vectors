@@ -23,6 +23,7 @@
 #include "nav/Navigator.h"  // N5
 #include "sim/FlightModel.h"
 #include "sim/SpeedbrakeArm.h"      // F10
+#include "traffic/AirportFlow.h"    // A5
 #include "traffic/Collision.h"      // A3
 #include "traffic/Conflict.h"       // A3
 #include "traffic/TrafficSystem.h"  // A1
@@ -69,6 +70,7 @@ public:
     // own. True when the pool was filled again.
     bool setTrafficDensity(traffic::TrafficDensity density);
     const traffic::TrafficSystem& traffic() const { return traffic_; }
+    const traffic::AirportFlow& airportFlow() const { return flow_; }  // A5
     // A3: the TRAFFIC alert, brought up to date at each traffic tick.
     const traffic::TrafficAlert& trafficAlert() const { return trafficAlert_; }
     // Where the present moment lies between the last two traffic ticks, 0..1, for drawing.
@@ -124,7 +126,9 @@ private:
     bool initTraffic(std::string& error);
     bool loadTraffic(std::string& why);  // the type list, read on first need
     void fillTraffic();
+    void fillFlow();  // A5: the airports in use, after traffic_.reset
     void tickTraffic();
+    traffic::FlowInputs flowInputs(const traffic::PlayerView& player);
     traffic::PlayerView playerView() const;
 
     const Paths& paths_;
@@ -169,6 +173,9 @@ private:
     traffic::PlayerView lastPlayer_;      // A3: at the last step, for the hit test
     double hitAlpha_ = -1;                // A3: trafficAlpha() after a collision, < 0: none
     traffic::TrafficAlert trafficAlert_;  // A3
+    traffic::AirportFlow flow_;           // A5
+    std::string flowDestIdent_;           // A5: the plan's destination, as looked up last
+    const Airport* flowDest_ = nullptr;
     unsigned trafficResets_ = 0;
     double trafficTickMaxUs_ = 0;
 };

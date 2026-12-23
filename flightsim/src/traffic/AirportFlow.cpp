@@ -940,10 +940,10 @@ struct AirportFlow::Impl {
         }
         return -1;
     }
-    // resetNm > 0: at a reset, that far out on a straight final.
-    bool arrival(Field& f, double resetNm) {
+    // resetNm > 0: at a reset, that far out on a straight final. ofType: -1 for any.
+    bool arrival(Field& f, double resetNm, int ofType = -1) {
         const int runway = arrivalRunway(f);
-        const int typeIndex = runway < 0 ? -1 : pickType(*f.airport, runway);
+        const int typeIndex = runway < 0 ? -1 : ofType >= 0 ? ofType : pickType(*f.airport, runway);
         if (typeIndex < 0) return false;
         const TrafficType& t = sys->type(typeIndex);
         const FlowSite s = site(f, runway, typeIndex);
@@ -951,8 +951,9 @@ struct AirportFlow::Impl {
                              !hasTower(*f.airport) && rng.uniform() < 0.6;
         const int laps = circuit && rng.uniform() < 0.8 ? 2 + rng.index(4) : 0;
         const int join = resetNm > 0 ? 0 : rng.index(3) - 1;
-        if (!(circuit ? entryPath(s, rng.uniform(9, 12), scratch)
-                      : finalPath(s, resetNm > 0 ? 14 : rng.uniform(10, 14), join, scratch)))
+        if (!(circuit
+                  ? entryPath(s, rng.uniform(9, 12), scratch)
+                  : finalPath(s, resetNm > 0 ? resetNm + 1 : rng.uniform(10, 14), join, scratch)))
             return false;
         const double distM =
             resetNm > 0 ? scratch.thrM - nmToM(resetNm) : appearM(f, runway, t.wingspanM);
@@ -1105,13 +1106,11 @@ struct AirportFlow::Impl {
     void fill(Field& f) {
         const auto wanted = [&] { return busyAt(f) < f.target; };
         const bool requestedHere = f.airport == requested && requestedArrivals > 0;
-        double nm = requestedHere ? 4 : 5;
+        // Each from close in outwards. Those asked for are one type, so that they fit in a row.
+        const int type = requestedHere ? pickType(*f.airport, f.runway) : -1;
         for (int i = 0; i < (requestedHere ? requestedArrivals : 1) && wanted(); ++i)
-            for (; nm <= 13; nm += 0.5)
-                if (arrival(f, nm)) {
-                    nm += 1.5;
-                    break;
-                }
+            for (double nm = requestedHere ? 4 : 5; nm <= (requestedHere ? 16 : 13); nm += 0.5)
+                if (arrival(f, nm, type)) break;
         if (wanted()) departure(f, true);
         if (wanted()) climbOut(f);
         if (wanted()) parked(f);
