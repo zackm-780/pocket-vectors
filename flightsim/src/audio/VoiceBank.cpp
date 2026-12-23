@@ -42,6 +42,7 @@ const char* voiceClipName(VoiceClip c) {
     case VoiceClip::Terrain: return "terrain";
     case VoiceClip::TooLowGear: return "too_low_gear";
     case VoiceClip::TooLowFlaps: return "too_low_flaps";
+    case VoiceClip::Traffic: return "traffic";
     case VoiceClip::Count: break;
     }
     return "";
@@ -71,7 +72,8 @@ int voiceClipPriority(VoiceClip c) {
     case VoiceClip::SinkRate: return 3;
     case VoiceClip::TooLowGear:
     case VoiceClip::TooLowFlaps:
-    case VoiceClip::Minimums: return 2;
+    case VoiceClip::Minimums:
+    case VoiceClip::Traffic: return 2;
     default: return 1;
     }
 }

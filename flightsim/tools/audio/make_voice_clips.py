@@ -42,6 +42,7 @@ PHRASES = {
     "terrain": "terrain",
     "too_low_gear": "too low, gear",
     "too_low_flaps": "too low, flaps",
+    "traffic": "traffic",
 }
 
 

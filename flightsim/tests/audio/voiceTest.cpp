@@ -143,6 +143,27 @@ TEST_CASE("voice: alerts are spoken with a clip, the X2 tone without one") {
     CHECK(pullUpTone.freqAltHz == doctest::Approx(1200.f));  // the X2 warble
 }
 
+TEST_CASE("voice: the traffic call ranks below SINK RATE, above the heights (A3)") {
+    const VoiceBank& bank = shippedBank();
+    REQUIRE(bank.has(VoiceClip::Traffic));
+    CHECK(std::string(voiceClipName(VoiceClip::Traffic)) == "traffic");
+    const AudioEvent e = alertEvent(AlertKind::Traffic, 0, &bank);
+    CHECK(e.type == AudioEventType::Voice);
+    CHECK(e.clip == static_cast<std::uint8_t>(VoiceClip::Traffic));
+    CHECK(e.priority < alertEvent(AlertKind::SinkRate, 0, &bank).priority);
+    CHECK(e.priority > alertEvent(AlertKind::Callout, 100, &bank).priority);
+    // Voice off, or no clip: a double beep of its own.
+    const VoiceBank empty;
+    CHECK(alertEvent(AlertKind::Traffic, 0, &empty).type == AudioEventType::Tone);
+    const AudioEvent tone = alertEvent(AlertKind::Traffic, 0, nullptr);
+    CHECK(tone.type == AudioEventType::Tone);
+    CHECK(tone.repeats == 2);
+    for (const AlertKind other :
+         {AlertKind::Callout, AlertKind::SinkRate, AlertKind::PullUp, AlertKind::Terrain,
+          AlertKind::TooLowGear, AlertKind::TooLowFlaps, AlertKind::Minimums})
+        CHECK(alertEvent(other, 500, nullptr).freqHz != doctest::Approx(tone.freqHz));
+}
+
 TEST_CASE("voice: the synth plays a clip once, a warning interrupts a callout, equals queue") {
     const VoiceBank bank = toyBank();
     AudioSynth syn;
