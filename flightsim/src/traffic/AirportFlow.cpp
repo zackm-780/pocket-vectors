@@ -482,18 +482,27 @@ struct AirportFlow::Impl {
                 against(q.track);
             if (q.nextId != 0) against(q.nextTrack);
         }
-        if (!player().onGround) {
-            TrafficPose p;
-            p.latDeg = player().latDeg;
-            p.lonDeg = player().lonDeg;
-            p.altMslFt = player().altMslFt;
-            p.gsKt = player().gsKt;
-            p.vsFpm = player().vsFpm;
-            p.trackTrueRad = player().trackTrueRad;
-            line.straight(p, now, kPlayerTrackS);
-            against(line);
-        }
+        if (!player().onGround) against(playerLine());
         return best;
+    }
+    // Where the player is going if nothing changes.
+    const FlightTrack& playerLine() {
+        TrafficPose p;
+        p.latDeg = player().latDeg;
+        p.lonDeg = player().lonDeg;
+        p.altMslFt = player().altMslFt;
+        p.gsKt = player().gsKt;
+        p.vsFpm = player().vsFpm;
+        p.trackTrueRad = player().trackTrueRad;
+        line.straight(p, now, kPlayerTrackS);
+        return line;
+    }
+    // Round again while the player climbs out alongside: it must not turn across them.
+    bool wouldCross(const Plane& p) {
+        return p.goArounds > 0 && !player().onGround &&
+               greatCircleDistM(player().latDeg, player().lonDeg, p.pose.latDeg, p.pose.lonDeg) <
+                   nmToM(1) &&
+               !tracksClear(p.track, playerLine(), now, kMargins[1].nm, kMargins[1].ft);
     }
     void retrack(Plane& p) {
         p.track.followPath(p.path.path, p.distM, now, now, p.limitKt, p.pose.gsKt);
@@ -694,6 +703,7 @@ struct AirportFlow::Impl {
             f.runways.position(p.runway, player().latDeg, player().lonDeg).alongM >
                 f.runways.position(p.runway, p.pose.latDeg, p.pose.lonDeg).alongM;
         if (down && !playerAhead) return;
+        if (wouldCross(p)) return away(p, BookReason::PlayerNear);
         BookAnswer a = f.book.mayLand(p.bookId, now);
         if (down) a = {false, BookReason::PlayerOnRunway, 0};
         if (!a.yes && a.why == BookReason::Gap) {
