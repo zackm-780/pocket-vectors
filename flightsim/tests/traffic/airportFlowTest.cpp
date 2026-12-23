@@ -553,6 +553,52 @@ TEST_CASE("airport flow: the player always has room") {
     CHECK(crossings >= 12);
 }
 
+// It goes round over a player who holds on the runway, who then starts to roll under it.
+TEST_CASE("airport flow: one going round turns away from the takeoff roll below it") {
+    World w;
+    w.conditions.surface = {90, 22};
+    w.start(2);
+    std::uint32_t id = 0;
+    const auto where = [&] {
+        const int i = w.system.slotOf(id);
+        const TrafficPose& at = w.system.aircraft()[static_cast<size_t>(i)].cur;
+        return w.runways.position(0, at.latDeg, at.lonDeg);
+    };
+    for (int i = 0; i < 4000 && !id; ++i) {
+        w.tick();
+        for (int k = 0; k < kMaxTraffic; ++k) {
+            const FlowAircraft& f = w.flow.aircraft(k);
+            id = f.id;
+            if (id && f.phase == FlowPhase::Approach && where().alongM > -3000 &&
+                where().alongM < -2500)
+                break;
+            id = 0;
+        }
+    }
+    REQUIRE(id);
+    w.onGround(200, 0);
+    for (int i = 0; i < 2000; ++i) {
+        w.tick();
+        REQUIRE(w.flow.find(id));
+        if (w.flow.find(id)->goArounds == 1 && where().alongM > -400) break;
+    }
+    REQUIRE(w.flow.find(id)->goArounds == 1);
+    w.script = {{{200, 0, 0, 30},
+                 {700, 0, 0, 65},
+                 {2000, 0, 300, 70},
+                 {8000, 0, 1500, 70},
+                 {20000, 0, 3000, 70}}};
+    const auto nearOnes = [&] {
+        return w.flow.totals().brokenOff[static_cast<size_t>(BookReason::PlayerNear)];
+    };
+    for (int i = 0; i < 300 && nearOnes() == 0; ++i) w.tick();
+    CHECK(nearOnes() == 1);
+    CHECK(w.player.view.onGround);  // seen before the player is in the air
+    w.run(60);
+    REQUIRE(w.flow.find(id));
+    CHECK(where().rightM > 200);  // to the right, where giving way takes it too: no crossing
+}
+
 TEST_CASE("airport flow: held while lining up, it asks again before it goes") {
     int tried = 0;
     for (std::uint32_t seed = 1; seed <= 200 && tried < 5; ++seed) {

@@ -34,6 +34,8 @@ constexpr double kPlayerClearM = 150, kStoppedClearM = 60, kPlayerSpotM = 100;
 constexpr double kPlanSlackS = 15;  // on top of the book's numbers, for a plan
 constexpr double kDepartureGapS = 120;
 constexpr double kPlayerTrackS = 90, kOtherTrackS = 420;
+// The player on the takeoff roll: the speed and climb to expect, and how fast it gets there.
+constexpr double kTakeoffKt = 65, kTakeoffFpm = 600, kTakeoffKtps = 3;
 // Approaches.
 constexpr double kDecisionFt = 300, kBreakOffFt = 500, kLandsFt = 100, kWatchFt = 400;
 constexpr double kNoLastsS = 2, kSlowFromNm = 4, kLongestFinalNm = 8;
@@ -228,6 +230,34 @@ struct AirportFlow::Impl {
         }
         const Airport& a = *f.airport;
         return rightTraffic(a, a.runways[static_cast<std::size_t>(runway)].ident) ? 1 : -1;
+    }
+
+    // The runway the player is on the takeoff roll of, nullptr otherwise.
+    const RunwayEnd* takingOff() const {
+        if (!player().onGround) return nullptr;
+        for (const Field& f : fields) {
+            const PlayerSeen& s = f.intent.seen();
+            if (f.airport && s.doing == PlayerDoing::Departing) return &f.runways[s.runway];
+        }
+        return nullptr;
+    }
+    // Whether the player takes off or flies within 1 NM of there.
+    bool playerFlyingBy(const TrafficPose& at) const {
+        return (!player().onGround || takingOff()) &&
+               greatCircleDistM(player().latDeg, player().lonDeg, at.latDeg, at.lonDeg) < nmToM(1);
+    }
+    // awaySide, but next to a player who flies: the side of the player's track it is on, so as not
+    // to cross it. In line with it: the right, which is where giving way takes it too.
+    int turnSide(const Field& f, int runway, const TrafficPose& from) const {
+        if (!playerFlyingBy(from)) return awaySide(f, runway);
+        const RunwayEnd* roll = takingOff();
+        const double trackRad = roll ? roll->courseTrueRad : player().trackTrueRad;
+        const double brgRad =
+            initialBearingTrueRad(player().latDeg, player().lonDeg, from.latDeg, from.lonDeg);
+        const double rightM =
+            greatCircleDistM(player().latDeg, player().lonDeg, from.latDeg, from.lonDeg) *
+            std::sin(wrapPi(brgRad - trackRad));
+        return rightM < -30 ? -1 : 1;
     }
 
     // ---- records and the book -------------------------------------------------------------------
@@ -482,10 +512,10 @@ struct AirportFlow::Impl {
                 against(q.track);
             if (q.nextId != 0) against(q.nextTrack);
         }
-        if (!player().onGround) against(playerLine());
+        if (!player().onGround || takingOff()) against(playerLine());
         return best;
     }
-    // Where the player is going if nothing changes.
+    // Where the player is going if nothing changes; from the takeoff roll, up the runway and off.
     const FlightTrack& playerLine() {
         TrafficPose p;
         p.latDeg = player().latDeg;
@@ -494,14 +524,24 @@ struct AirportFlow::Impl {
         p.gsKt = player().gsKt;
         p.vsFpm = player().vsFpm;
         p.trackTrueRad = player().trackTrueRad;
+        const RunwayEnd* roll = takingOff();
+        if (roll) {  // as if it had been climbing all along; the fixes below the field are put on it
+            const double liftS = std::max(0.0, kTakeoffKt - player().gsKt) / kTakeoffKtps;
+            p.gsKt = std::max(p.gsKt, static_cast<float>(kTakeoffKt));
+            p.vsFpm = static_cast<float>(kTakeoffFpm);
+            p.altMslFt -= kTakeoffFpm / 60 * liftS;
+            p.trackTrueRad = static_cast<float>(roll->courseTrueRad);
+        }
         line.straight(p, now, kPlayerTrackS);
+        for (int i = 0; roll && i < line.count; ++i) {
+            float& altFt = line.fixes[static_cast<std::size_t>(i)].altFt;
+            altFt = std::max(altFt, static_cast<float>(player().altMslFt));
+        }
         return line;
     }
     // Round again while the player climbs out alongside: it must not turn across them.
     bool wouldCross(const Plane& p) {
-        return p.goArounds > 0 && !player().onGround &&
-               greatCircleDistM(player().latDeg, player().lonDeg, p.pose.latDeg, p.pose.lonDeg) <
-                   nmToM(1) &&
+        return p.goArounds > 0 && playerFlyingBy(p.pose) &&
                !tracksClear(p.track, playerLine(), now, kMargins[1].nm, kMargins[1].ft);
     }
     void retrack(Plane& p) {
@@ -612,7 +652,7 @@ struct AirportFlow::Impl {
         const Away way = static_cast<Away>(last ? p.best : p.tries + 5 - ways);
         const TrafficPose from = whereNow(p);
         const int side = way == Away::Ahead ? 0
-                                            : awaySide(f, p.runway) *
+                                            : turnSide(f, p.runway, from) *
                                                   (way == Away::Side || way == Away::Out ? 1 : -1);
         const bool round = way == Away::Side || way == Away::OtherSide;
         Landing l;
