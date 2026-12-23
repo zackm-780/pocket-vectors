@@ -1,4 +1,5 @@
-// A3: the hit test (two capsules for each aircraft, swept) and the crash it gives.
+// A3: the hit test (two capsules for each aircraft, swept) and the crash it gives, and the
+// TRAFFIC alert as the simulation raises it.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -147,6 +148,48 @@ double drawnDistanceM(const Simulation& sim) {
     const AircraftState& s = sim.aircraft();
     return std::hypot(greatCircleDistM(s.latDeg, s.lonDeg, p.latDeg, p.lonDeg),
                       ftToM(p.altMslFt - s.altMslFt));
+}
+
+// The alerts of a run, counted as the app counts them: how many, and the first one.
+struct Alerts {
+    unsigned seen;
+    int n = 0;
+    double atS = 0;
+    std::string text;
+    explicit Alerts(const Simulation& sim) : seen(sim.trafficAlert().count()) {}
+    void update(const Simulation& sim) {
+        if (sim.trafficAlert().count() == seen) return;
+        seen = sim.trafficAlert().count();
+        if (++n > 1) return;
+        atS = sim.aircraft().simTimeS;
+        text = sim.trafficAlert().text();
+    }
+};
+
+// Whether the first aircraft and the player are on a course that an alert is for.
+bool onCourse(const Simulation& sim) {
+    const AircraftState& s = sim.aircraft();
+    PlayerView p;
+    p.latDeg = s.latDeg;
+    p.lonDeg = s.lonDeg;
+    p.altMslFt = s.altMslFt;
+    p.gsKt = s.gsKt;
+    p.vsFpm = s.vsFpm;
+    p.trackTrueRad = s.trackTrueRad;
+    const traffic::TrafficAircraft* a = placedOne(sim);
+    return a && predict(relativeMotion(a->cur, p), kNearNm, kNearFt, kAlertS).conflict;
+}
+
+// A [traffic] section: one c172p `aheadM` west of the player, flying east (at them) at 100 kt.
+std::string oncomingFromWest(const Simulation& sim, double aheadM, double altFt) {
+    double latDeg = 0, lonDeg = 0;
+    destinationPoint(sim.aircraft().latDeg, sim.aircraft().lonDeg, degToRad(270), aheadM, latDeg,
+                     lonDeg);
+    char line[160];
+    std::snprintf(line, sizeof line,
+                  "[traffic]\nac1 = c172p, %.7f, %.7f, %.0f, 90, 100, 120\nac1_hold = 1\n", latDeg,
+                  lonDeg, altFt);
+    return line;
 }
 
 }  // namespace
@@ -550,4 +593,117 @@ TEST_CASE("sim: collision on the takeoff roll into an aircraft on the runway") {
     std::printf("takeoff roll: hit at %.2f s, %.0f kt, %.1f m between the reference points\n",
                 f.sim.aircraft().simTimeS, static_cast<double>(f.sim.aircraft().gsKt),
                 drawnDistanceM(f.sim));
+}
+
+TEST_CASE("sim: traffic alert once, well before a midair collision") {
+    SimFixture f;
+    REQUIRE_MESSAGE(f.initFile("traffic_midair_xtst.ini"), f.error);
+    Alerts alerts(f.sim);
+    for (int i = 0; i < 90 * kSimHz && !f.sim.aircraft().crashed; ++i) {
+        f.sim.stepOnce();
+        alerts.update(f.sim);
+    }
+    REQUIRE(f.sim.aircraft().crashed);
+    REQUIRE(alerts.n == 1);
+    const double aheadS = f.sim.aircraft().simTimeS - alerts.atS;
+    CHECK(aheadS >= 20);
+    CHECK(aheadS <= 40);
+    double distNm = 0;
+    CHECK(std::sscanf(alerts.text.c_str(), "TRAFFIC 12 O'CLOCK LEVEL %lf NM", &distNm) == 1);
+    CHECK(alerts.text.find(" NM") != std::string::npos);
+    CHECK(distNm > 1);
+    CHECK(distNm < 3);
+    std::printf("midair: alert at %.2f s, %.2f s before the crash: '%s'\n", alerts.atS, aheadS,
+                alerts.text.c_str());
+}
+
+TEST_CASE("sim: traffic alert once in a near miss, and gone after it") {
+    SimFixture f;
+    REQUIRE_MESSAGE(f.initFile("traffic_nearmiss_xtst.ini"), f.error);
+    Alerts alerts(f.sim);
+    bool atThePass = false;
+    int activeAfter = 0;
+    for (int i = 0; i < 110 * kSimHz; ++i) {
+        f.sim.stepOnce();
+        alerts.update(f.sim);
+        const double simTimeS = f.sim.aircraft().simTimeS;
+        if (std::fabs(simTimeS - 60) < 0.5) atThePass = f.sim.trafficAlert().active();
+        if (simTimeS >= 75 && f.sim.trafficAlert().active()) ++activeAfter;
+    }
+    CHECK_FALSE(f.sim.aircraft().crashed);
+    CHECK(alerts.n == 1);
+    CHECK(atThePass);
+    CHECK(activeAfter == 0);
+    std::printf("near miss: alert at %.2f s: '%s'\n", alerts.atS, alerts.text.c_str());
+}
+
+TEST_CASE("sim: traffic alert quiet while the player stands on the runway") {
+    const std::string runway = "[scenario]\nstart = runway\n";
+    SimFixture f;
+    REQUIRE_MESSAGE(f.initText(runway), f.error);
+    const std::string traffic =
+        oncomingFromWest(f.sim, nmToM(1.5), SyntheticNavDb::kElevFt + 200.0);
+    REQUIRE_MESSAGE(f.initText(runway + traffic), f.error);
+    Alerts alerts(f.sim);
+    int threatSteps = 0, shownSteps = 0;
+    for (int i = 0; i < 70 * kSimHz; ++i) {
+        f.sim.stepOnce();
+        alerts.update(f.sim);
+        threatSteps += onCourse(f.sim) ? 1 : 0;
+        shownSteps += f.sim.trafficAlert().active() ? 1 : 0;
+    }
+    CHECK_FALSE(f.sim.aircraft().crashed);  // it passes over
+    CHECK(f.sim.aircraft().wowAny);
+    CHECK(threatSteps > 20 * kSimHz);  // it would be one in the air
+    CHECK(alerts.n == 0);
+    CHECK(shownSteps == 0);
+}
+
+TEST_CASE("sim: traffic alert quiet low on final, not higher up") {
+    for (const bool low : {true, false}) {
+        const std::string approach =
+            std::string("[scenario]\nstart = final\ndistance_nm = ") + (low ? "1.0" : "1.8") + "\n";
+        SimFixture f;
+        REQUIRE_MESSAGE(f.initText(approach), f.error);
+        const std::string traffic = oncomingFromWest(f.sim, nmToM(1.0), f.sim.aircraft().altMslFt);
+        REQUIRE_MESSAGE(f.initText(approach + traffic), f.error);
+        Alerts alerts(f.sim);
+        int threatSteps = 0;
+        for (int i = 0; i < 8 * kSimHz; ++i) {
+            f.sim.stepOnce();
+            alerts.update(f.sim);
+            threatSteps += onCourse(f.sim) ? 1 : 0;
+        }
+        CHECK((f.sim.aircraft().altAglFt < 400) == low);
+        CHECK(threatSteps > 4 * kSimHz);
+        CHECK(alerts.n == (low ? 0 : 1));
+    }
+}
+
+TEST_CASE("sim: traffic alert goes with the flight") {
+    SimFixture f;
+    Scenario scenario;
+    REQUIRE_MESSAGE(
+        loadScenario(f.paths.asset("assets/scenarios/traffic_midair_xtst.ini"), scenario, f.error),
+        f.error);
+    scenario.traffic.density.reset();  // so that the setting can be changed in flight
+    REQUIRE_MESSAGE(f.sim.init(scenario, "", f.error), f.error);
+    f.run(40);
+    REQUIRE(f.sim.trafficAlert().active());
+    const unsigned n = f.sim.trafficAlert().count();
+
+    // A new density fills the pool again: nothing is left of the alert, and it is said again.
+    REQUIRE(f.sim.setTrafficDensity(TrafficDensity::Light));
+    CHECK_FALSE(f.sim.trafficAlert().active());
+    CHECK(std::string(f.sim.trafficAlert().text()).empty());
+    CHECK(f.sim.trafficAlert().count() == n);
+    f.run(2);
+    REQUIRE(f.sim.trafficAlert().active());
+    CHECK(f.sim.trafficAlert().count() == n + 1);
+
+    // A new flight without traffic has no tick to take it down.
+    REQUIRE_MESSAGE(f.initText("[scenario]\nstart = cruise\naltitude_ft = 5000\n"), f.error);
+    CHECK_FALSE(f.sim.trafficAlert().active());
+    CHECK(std::string(f.sim.trafficAlert().text()).empty());
+    CHECK(f.sim.trafficAlert().count() == n + 1);
 }

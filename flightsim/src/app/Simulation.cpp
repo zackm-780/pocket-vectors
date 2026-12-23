@@ -291,6 +291,7 @@ void Simulation::fillTraffic() {
     traffic_.configure(options, nav_, terrain_, trafficTypes_);
     lastPlayer_ = playerView();
     traffic_.reset(lastPlayer_, trafficSeed_, model_.state().simTimeS);
+    trafficAlert_.reset();  // A3
     trafficSteps_ = 0;
     trafficTickMaxUs_ = 0;
     ++trafficResets_;
@@ -341,6 +342,10 @@ void Simulation::tickTraffic() {
     trafficSteps_ = 0;
     lastPlayer_ = player;
     traffic_.tick(player, model_.state().simTimeS);
+    // A3: the alert, from where the traffic is now. Finding the player's final goes over the
+    // runways nearby, so it is only asked where it can quiet the alert.
+    const bool onFinal = player.altAglFt < traffic::kQuietAglFt && traffic_.playerOnFinal(player);
+    trafficAlert_.update(traffic_.aircraft(), player, onFinal, model_.state().simTimeS);
     const std::chrono::duration<double, std::micro> took = std::chrono::steady_clock::now() - start;
     trafficTickMaxUs_ = std::max(trafficTickMaxUs_, took.count());
 }
