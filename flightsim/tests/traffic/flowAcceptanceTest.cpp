@@ -387,14 +387,14 @@ TEST_CASE("traffic acceptance: the checker sees traffic taxiing back wrongly") {
         Scene k;
         k.player(0, 500, c.playerRightM, 0, c.playerKt);
         for (int i = 0; i <= 400; ++i) {
-            k.put(0, 0, 500 + c.fromM + 0.5 * i, 80, 0, 10, kTaxiingBack);
+            k.put(0, 0, 500 + c.fromM + 0.5 * i, 80, 0, 10, FlowPhase::TaxiingBack);
             k.step();
         }
         CHECK(k.count(Rule::TaxiBack) == c.found);
     }
     {  // across its pavement
         Scene k;
-        k.put(0, 0, 500, 0, 0, 10, kTaxiingBack);
+        k.put(0, 0, 500, 0, 0, 10, FlowPhase::TaxiingBack);
         k.step(3);
         CHECK(k.count(Rule::TaxiBack) == 1);
     }
@@ -412,7 +412,7 @@ TEST_CASE("traffic acceptance: the checker sees traffic taxiing back wrongly") {
         CAPTURE(static_cast<int>(c.phase));
         Scene k;
         const double rightM = k.rw[0].halfWidthM + c.offM;
-        k.put(0, 0, c.alongM, rightM, 0, 0, kTaxiingBack);
+        k.put(0, 0, c.alongM, rightM, 0, 0, FlowPhase::TaxiingBack);
         k.step(3);
         k.put(0, 0, c.alongM, rightM, 0, 0, c.phase);
         k.step(3);
@@ -436,9 +436,78 @@ TEST_CASE("traffic acceptance: the checker sees an approach broken off without a
         k.put(0, 0, -5000, 0, 800, 70);
         k.step(3);
         k.s.craft[0].phase = FlowPhase::Outbound;
-        ++k.s.brokenOffBy[static_cast<size_t>(c.why)];
+        ++k.s.brokenOff[static_cast<size_t>(c.why)];
         k.step();
         CHECK(k.count(Rule::BrokeOffReason) == c.found);
+    }
+}
+
+TEST_CASE("traffic acceptance: the checker sees whether the player was near (PlayerNear)") {
+    // The aircraft at rest 5 NM out at 2,000 ft; the player beside its path, or flying at it.
+    struct Case {
+        double sideNm, upFt, closingKt;
+        bool onGround;
+        unsigned found;  // 1: the reason is not true
+    };
+    for (const Case c :
+         {Case{0.9, 900, 0, false, 0}, Case{1.1, 0, 0, false, 1}, Case{0.9, 1100, 0, false, 1},
+          Case{3, 600, 160, false, 0}, Case{3, 600, 130, false, 1}, Case{3, 800, 160, false, 1}}) {
+        CAPTURE(c.sideNm);
+        CAPTURE(c.upFt);
+        CAPTURE(c.closingKt);
+        Scene k;
+        k.put(0, 0, -nmToM(5), 0, 2000);
+        // South of it, tracking north.
+        k.player(0, -nmToM(5), nmToM(c.sideNm), 2000 + c.upFt, c.closingKt, -90);
+        k.step(3);
+        k.s.craft[0].phase = FlowPhase::Outbound;
+        ++k.s.brokenOff[static_cast<size_t>(BookReason::PlayerNear)];
+        k.step();
+        CHECK(k.count(Rule::BrokeOffReason) == c.found);
+    }
+    for (const bool onRunway : {true, false}) {  // a player on the ground counts on a runway only
+        CAPTURE(onRunway);
+        Scene k;
+        k.put(0, 0, -1000, 0, 500);
+        k.player(0, 100, onRunway ? 0 : 200, 0, 0);
+        k.step(3);
+        k.s.craft[0].phase = FlowPhase::Outbound;
+        ++k.s.brokenOff[static_cast<size_t>(BookReason::PlayerNear)];
+        k.step();
+        CHECK(k.count(Rule::BrokeOffReason) == (onRunway ? 0u : 1u));
+    }
+    for (const double agoS : {59.0, 61.0}) {  // and how long ago
+        CAPTURE(agoS);
+        Scene k;
+        k.put(0, 0, -nmToM(5), 0, 2000);
+        k.player(0, -nmToM(5), nmToM(0.9), 2000, 0);
+        k.step(3);
+        k.player(0, -nmToM(5), nmToM(8), 2000, 0);
+        k.step(static_cast<int>(std::lround(agoS / kTrafficTickS)) - 1);
+        k.s.craft[0].phase = FlowPhase::Outbound;
+        ++k.s.brokenOff[static_cast<size_t>(BookReason::PlayerNear)];
+        k.step();
+        CHECK(k.count(Rule::BrokeOffReason) == (agoS < 60 ? 0u : 1u));
+    }
+    {  // leaving an approach with nothing counted
+        Scene k;
+        k.put(0, 0, -5000, 0, 800);
+        k.step(3);
+        k.s.craft[0].phase = FlowPhase::Outbound;
+        k.step(25);
+        CHECK(k.count(Rule::BrokeOffReason) == 1);
+    }
+    for (const bool there : {true, false}) {  // counted two ticks before it turns away
+        CAPTURE(there);
+        Scene k;
+        if (there) k.player(0, 500, 0, 0, 0);
+        k.put(0, 0, -5000, 0, 800, 70);
+        k.step(3);
+        ++k.s.brokenOff[static_cast<size_t>(BookReason::PlayerOnRunway)];
+        k.step(2);
+        k.s.craft[0].phase = FlowPhase::Outbound;
+        k.step(30);
+        CHECK(k.count(Rule::BrokeOffReason) == (there ? 0u : 1u));
     }
 }
 
@@ -1197,7 +1266,8 @@ TEST_CASE("traffic acceptance: the real pack" * doctest::skip()) {
                 if (t.goArounds[static_cast<size_t>(why)] != 0)
                     line += std::string(" [") + FlowChecker::reasonName(why) + " " +
                             std::to_string(t.goArounds[static_cast<size_t>(why)]) + "]";
-            line += ", broken off " + std::to_string(brokenOffCount(t.brokenOff)) + ", in use";
+            line += ", broken off " + std::to_string(t.brokenOffCount()) +
+                    Tally::byReason(t.brokenOff) + ", in use";
             for (const std::string& r : inUse) line += " " + r;
             line += ", flown";
             for (const std::string& r : used) line += " [" + r + "]";
