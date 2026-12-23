@@ -18,15 +18,16 @@ the logic: `ListNav`, `OnScreenKeyboard`, `FlightSetup` and the screens are unit
 | `UiPainter.*` | theme (accent follows the HUD color setting), lists, keyboard, dialogs |
 
 ## Flow
-* No `--scenario` and no `--resume` on an interactive run (the device launch): main menu with Resume
-  last flight (when `<conf>/last_flight.ini` exists), New flight, Settings, Help, Quit. `--scenario`
+* No `--scenario` and no `--resume` on an interactive run (the device launch): main menu with
+  `RESUME: C172P, 42 NM TO KOTH` when there is a flight to go on with (U5, `MenuEnv::loadResume`),
+  else Fly last flight again (when `<conf>/last_flight.ini` exists), New flight, Settings, Help, Quit. `--scenario`
   runs go straight into the flight; headless runs never see a menu.
 * New flight hub: aircraft, airport (keyboard search, empty text shows the nearest airports),
   runway (both ends), start (runway, 2 / 6 / 10 NM final, in the air at an altitude), flight plan
   (`.fms` file, or a quick direct plan from the start airport to a destination runway), approach
   (real CIFP first with the procedure title, then synthesized ILS / RNAV / visual). Start (the
   button or the last row) builds the `Scenario`. A plan is written to `<conf>/menu_plan.fms` and
-  referenced by `Scenario::planPath` (so Resume last flight keeps it); a plan-less approach goes in
+  referenced by `Scenario::planPath` (so Fly last flight again keeps it); a plan-less approach goes in
   `Scenario::approachId` (practice approach at the start runway).
 * Pause button: Resume, Flight plan (direct-to a leg or an ident, change or remove the approach,
   re-enter the approach), Restart flight, New flight, Settings, Quit to menu, Quit, Help, Mini nav

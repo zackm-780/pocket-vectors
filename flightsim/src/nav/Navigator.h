@@ -128,6 +128,20 @@ public:
     // Picks the leg whose segment is closest ahead of the aircraft (scenario starts in flight).
     void activateNearestLeg(const AircraftState& aircraft);
 
+    // ---- resume (U5) ------------------------------------------------------------------------
+    // What the plan and the position do not give back: the active leg, where it was entered (a
+    // Direct-To flies the line from there), the source, and a fly-by turn into the active leg.
+    struct Guidance {
+        int activeLeg = -1;
+        LatLon legEntry;
+        NavSourceSelect select = NavSourceSelect::Auto;
+        bool locLatched = false;  // AUTO has switched to LOC
+        FlyByTurn turn;           // valid while the turn is flown
+    };
+    Guidance guidance() const;
+    // After setPlan(), before the first update(). An activeLeg the plan does not have is ignored.
+    void restoreGuidance(const Guidance& g);
+
     // ---- output ----------------------------------------------------------------------------
     const NavState& update(const AircraftState& aircraft, double dtS);
     const NavState& state() const { return state_; }

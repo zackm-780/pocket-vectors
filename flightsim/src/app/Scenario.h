@@ -2,9 +2,11 @@
 // Scenario files (ARCHITECTURE section 9): aircraft, airport/runway, start type, wind, scripted
 // control inputs and autopilot settings. Used by the headless runs, tests and screenshots.
 
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "app/ResumeState.h"  // U5
 #include "core/AircraftProfile.h"
 #include "core/ControlInputs.h"
 #include "core/NavDatabase.h"
@@ -83,6 +85,10 @@ struct Scenario {
         std::string time, weather, wind, windFrom;
     };
     ConditionWords conditions;
+
+    // U5: [resume] (conf/resume.ini only): start here instead, as the flight was left. Everything
+    // above stays the flight's original start.
+    std::optional<ResumeState> resume;
 };
 
 bool parseScenario(const std::string& iniText, Scenario& out, std::string& error);

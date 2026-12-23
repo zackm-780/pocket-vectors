@@ -582,7 +582,7 @@ int buildStatusRow2(const StatusInputs& in, StatusField* out) {
         f.present = true;
         StatusSeg& seg = addSeg(f);
         seg.kind = StatusSeg::Kind::Text;
-        formatFlightTime(seg.text, sizeof seg.text, s.simTimeS);
+        formatFlightTime(seg.text, sizeof seg.text, in.flownBeforeS + s.simTimeS);
         if (in.timeScale > 1)  // U4: "4X" stands where "T+" was
             std::memmove(seg.text, seg.text + 2, std::strlen(seg.text + 2) + 1);
     }

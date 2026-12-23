@@ -98,10 +98,10 @@ PathOverrides effectivePathOverrides(const CliOptions& cli, const Settings& sett
 bool effectiveShowFps(const CliOptions& cli, const Settings& settings);
 
 // ---- resume last flight -------------------------------------------------------------------
-// Serialises the start-defining parts of a scenario (aircraft, airport, runway, start type,
-// distance/altitude, time_utc, wind, autopilot bugs). Exact mid-air state restore is out of scope:
-// resuming re-creates the same start, not the position the aircraft reached. Scripted [inputs]
-// are not saved.
+// Serialises the start-defining parts of a scenario (aircraft, airport, runway, start type and
+// position, time_utc, wind, autopilot bugs). Scripted [inputs] are not saved. last_flight.ini starts
+// the same flight again; the position the aircraft reached is in [resume] (U5, app/ResumeState.h),
+// which only conf/resume.ini has.
 std::string scenarioToIni(const Scenario& scenario);
 bool writeLastFlight(const std::string& path, const Scenario& scenario);
 

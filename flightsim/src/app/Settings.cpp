@@ -444,6 +444,15 @@ std::string scenarioToIni(const Scenario& sc) {
     out += "start = " + sc.startKind + "\n";
     out += "distance_nm = " + num(sc.distanceNm) + "\n";
     out += "altitude_ft = " + num(sc.altitudeFt) + "\n";
+    auto degrees = [](double v) {  // U5: positions need more digits
+        char buf[32];
+        std::snprintf(buf, sizeof buf, "%.10g", v);
+        return std::string(buf);
+    };
+    if (sc.hasStartPosition)
+        out += "lat_deg = " + degrees(sc.startLatDeg) + "\nlon_deg = " + degrees(sc.startLonDeg) +
+               "\n";
+    if (sc.hasStartHeading) out += "heading_true_deg = " + num(sc.startHeadingTrueDeg) + "\n";
     if (!sc.timeUtc.empty()) out += "time_utc = " + sc.timeUtc + "\n";
     if (!sc.planPath.empty()) out += "plan = " + sc.planPath + "\n";          // N5
     if (!sc.approachId.empty()) out += "approach = " + sc.approachId + "\n";  // N5
@@ -498,7 +507,7 @@ std::string scenarioToIni(const Scenario& sc) {
         put("wind_from", c.windFrom);
         if (!words.empty()) out += "\n[conditions]\n" + words;
     }
-    if (!sc.apEngage.empty() || sc.hasHdgBug || sc.hasAltBug) {
+    if (!sc.apEngage.empty() || sc.hasHdgBug || sc.hasAltBug || sc.hasVsBug || sc.hasSpdBug) {
         out += "\n[autopilot]\n";
         if (!sc.apEngage.empty()) {
             out += "engage =";
@@ -507,7 +516,10 @@ std::string scenarioToIni(const Scenario& sc) {
         }
         if (sc.hasHdgBug) out += "hdg_bug_mag_deg = " + num(sc.hdgBugMagDeg) + "\n";
         if (sc.hasAltBug) out += "alt_bug_ft = " + num(sc.altBugFt) + "\n";
+        if (sc.hasVsBug) out += "vs_bug_fpm = " + num(sc.vsBugFpm) + "\n";
+        if (sc.hasSpdBug) out += "spd_bug_kt = " + num(sc.spdBugKt) + "\n";
     }
+    if (sc.resume) out += resumeToIni(*sc.resume);  // U5
     return out;
 }
 

@@ -562,7 +562,7 @@ float drawField(const Ctx& k, float x, float baseY, const StatusField& f, TextSi
 void drawStatusRows(const Ctx& k) {
     Renderer2D& r = k.r;
     if (!k.vis.statusRow1 && !k.vis.statusRow2) return;
-    const StatusInputs in{&k.s, &k.c, &k.p, k.opt.magVarDeg, k.opt.timeScale};
+    const StatusInputs in{&k.s, &k.c, &k.p, k.opt.magVarDeg, k.opt.timeScale, k.opt.flownBeforeS};
     r.fillRect(r.leftX(), kRowPanelTopPx, r.virtualWidth(), 480 - kRowPanelTopPx,
                colors::kBlack.withAlpha(0.5f), FillMode::Back);
     r.setLineWidth(1.0f);

@@ -5,6 +5,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "app/Scenario.h"
@@ -65,6 +66,7 @@ public:
     // Persistent pilot controls: the keyboard/gamepad layer edits these between frames, and
     // scripted scenario events edit them as simulation time passes.
     ControlInputs& pilot() { return pilot_; }
+    const ControlInputs& pilot() const { return pilot_; }
     const ControlInputs& finalControls() const { return final_; }
     void setPaused(bool paused) { paused_ = paused; }
     bool paused() const { return paused_; }
@@ -74,12 +76,19 @@ public:
     const AutopilotState& autopilotState() const { return autopilot_.state(); }
     const AircraftProfile& profile() const { return profile_; }
     const StartCondition& startCondition() const { return start_; }
-    const Scenario& scenario() const { return scenario_; }
+    const Scenario& scenario() const { return scenario_; }  // the original start: no [resume]
+    // U5: what the last init() resumed from, nullptr when it started the scenario from its start.
+    const ResumeState* resumedFrom() const { return resumed_ ? &*resumed_ : nullptr; }
+    // U5: how the flight plan came back; LegLost: the player has to check it (HDG is flown).
+    ResumePlan resumePlan() const { return resumePlan_; }
     const NavDatabase& navDb() const { return nav_; }
     TerrainQuery& terrain() { return terrain_; }
     FlightModel& flightModel() { return model_; }
+    const FlightModel& flightModel() const { return model_; }
     Navigator& navigator() { return navigator_; }  // N5: plan / approach / source control
+    const Navigator& navigator() const { return navigator_; }
     Autopilot& autopilot() { return autopilot_; }  // N6: the app feeds ActionState to it
+    const Autopilot& autopilot() const { return autopilot_; }
     // F10: what the armed speed brakes last did ("SPEEDBRAKE DEPLOYED" / "STOWED", or nullptr)
     // and how many such events so far, so the app can post each one to its message queue once.
     const char* lastSpeedbrakeEvent() const { return speedbrakeEvent_; }
@@ -99,6 +108,8 @@ private:
     unsigned speedbrakeEventCount_ = 0;
     AircraftProfile profile_;
     Scenario scenario_;
+    std::optional<ResumeState> resumed_;            // U5
+    ResumePlan resumePlan_ = ResumePlan::Restored;  // U5
     StartCondition start_;
     ScriptedInputs script_;
     TraceWriter trace_;

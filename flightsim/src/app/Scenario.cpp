@@ -182,6 +182,12 @@ bool parseScenario(const std::string& iniText, Scenario& out, std::string& error
     s.hasSpdBug = ini.has("autopilot", "spd_bug_kt");
     s.spdBugKt = ini.getFloat("autopilot", "spd_bug_kt");
 
+    if (!ini.entries("resume").empty()) {  // U5
+        ResumeState r;
+        if (!parseResume(ini, r, error)) return false;
+        s.resume = std::move(r);
+    }
+
     out = std::move(s);
     return true;
 }
@@ -195,6 +201,11 @@ bool loadScenario(const std::string& path, Scenario& out, std::string& error) {
     if (!parseScenario(text, out, error)) {
         error = path + ": " + error;
         return false;
+    }
+    if (out.resume && !out.resume->planPath.empty()) {  // U5: the plan is next to this file
+        const size_t slash = path.find_last_of("/\\");
+        if (slash != std::string::npos)
+            out.resume->planPath = Paths::join(path.substr(0, slash), out.resume->planPath);
     }
     return true;
 }

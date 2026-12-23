@@ -5,4 +5,6 @@ Buttons in the wrong place: open Help, Button test, and use Swap A/B or Swap X/Y
 If Select does nothing, set select to back, guide in that file. See INSTALL.md.
 Frame rate: Settings, SHOW FPS ON shows it at the top left. The launch log also gets a timing table.
 Slow? Settings, GRAPHICS QUALITY LOW draws coarser terrain.
+Your flight is saved every minute, when you pause and when you quit. RESUME on the main menu goes back there, even after Select+Start or a flat battery.
+RESUME missing? A crash or a finished flight has nothing to resume, and an update can make an old save unreadable. FLY LAST FLIGHT AGAIN then starts the same flight from its beginning.
 Quit with Select+Start. That saves settings first. Select+Start is also the PortMaster exit chord.

@@ -32,19 +32,27 @@ Simulation::Simulation(const Paths& paths, const NavDatabase& nav, TerrainQuery&
 bool Simulation::init(const Scenario& scenario, const std::string& aircraftOverride,
                       std::string& error) {
     scenario_ = scenario;
-    if (!aircraftOverride.empty()) scenario_.aircraftId = aircraftOverride;
+    // U5: a [resume] section is where to start; scenario_ stays the flight's original start.
+    resumed_ = std::move(scenario_.resume);
+    scenario_.resume.reset();
+    resumePlan_ = ResumePlan::Restored;
+    if (!aircraftOverride.empty()) {
+        if (scenario_.aircraftId != aircraftOverride) resumed_.reset();  // another aircraft's state
+        scenario_.aircraftId = aircraftOverride;
+    }
 
     const std::string profilePath =
         paths_.asset("assets/aircraft/" + scenario_.aircraftId + ".ini");
     if (!loadAircraftProfile(profilePath, profile_, error)) return false;
     if (!resolveStart(scenario_, nav_, profile_, start_, error)) return false;
+    if (resumed_) applyResumeStart(*resumed_, profile_, start_);  // U5
 
     // F3: the flight model's ground is the terrain. Make the start sit on it. The runway pads
     // (flatten areas) must already be registered (W5: App does it before init()).
     const Airport* airport = nav_.findAirport(scenario_.airportIdent);
     const Runway* runway = airport ? findRunway(*airport, scenario_.runwayIdent) : nullptr;
     std::vector<SpawnPoint> gatePoints{{start_.latDeg, start_.lonDeg}};
-    if (runway && start_.kind != StartCondition::Kind::Runway)
+    if (runway && start_.kind != StartCondition::Kind::Runway && !resumed_)
         gatePoints.push_back({runway->thrLatDeg, runway->thrLonDeg});  // where it will land
     spawnGate_ = waitForSpawnDetail(terrain_, gatePoints, kSpawnPrefetchRadiusM, spawnTimeoutS_,
                                     terrainPump_);
@@ -55,6 +63,10 @@ bool Simulation::init(const Scenario& scenario, const std::string& aircraftOverr
         LOG_INFO("terrain detail ready after %.2f s", spawnGate_.waitedS);
     // A runway start sits on the (flattened) surface, not at the nominal field elevation.
     start_.fieldElevFt = mToFt(terrain_.elevationM(start_.latDeg, start_.lonDeg));
+    if (resumed_ && !resumed_->onGround && start_.altMslFt <= start_.fieldElevFt) {  // U5
+        error = "the resumed position is below the terrain";
+        return false;
+    }
     model_.setTerrain(&terrain_);
 
     {  // X1: weather. The start wind is the profile wind at the start height (F1 trims in calm
@@ -74,14 +86,14 @@ bool Simulation::init(const Scenario& scenario, const std::string& aircraftOverr
         weather_.reset(startAglFt);
         weather_.meanWindAt(startAglFt, start_.windFromTrueDeg, start_.windSpeedKt);
         const world::WeatherConditions& wc = weather_.conditions();
-        model_.setBaro(wc.qnhHpa, wc.altimeterSettingHpa);
-        altimeterSettingHpa_ = wc.altimeterSettingHpa;
+        altimeterSettingHpa_ = resumed_ ? resumed_->altimeterSettingHpa : wc.altimeterSettingHpa;
+        model_.setBaro(wc.qnhHpa, altimeterSettingHpa_);
         LOG_INFO("weather (%s): wind %03.0f/%.0f kt gust %.0f, vis %.0f m, QNH %.1f hPa",
                  wc.source.c_str(), start_.windFromTrueDeg, start_.windSpeedKt, wc.gustKt,
                  wc.hasVisibility ? wc.visibilityM : -1.0f, wc.qnhHpa);
     }
 
-    {  // F6: fuel on board
+    if (!resumed_) {  // F6: fuel on board
         FuelSetting fs;
         parseFuelSetting(scenario_.fuel, fs);  // validated by the scenario parser
         start_.fuelLbs = start_.fuelFraction = 0;
@@ -113,8 +125,16 @@ bool Simulation::init(const Scenario& scenario, const std::string& aircraftOverr
         error = "flight model failed to start " + profile_.id + " (see log)";
         return false;
     }
+    // U5: a start JSBSim cannot trim (a resumed state at the edge) can end in NaN: not a flight.
+    const AircraftState& started = model_.state();
+    if (!std::isfinite(started.altMslFt) || !std::isfinite(started.nzG) ||
+        !std::isfinite(started.engines[0].thrustLbf)) {
+        error = "flight model has no valid state for this start of " + profile_.id;
+        return false;
+    }
 
     pilot_ = model_.startControls();
+    if (resumed_) applyResumeControls(*resumed_, profile_, pilot_);  // U5
     speedbrakeArm_.reset();  // F10: the latch starts again with the flight
     speedbrakeEvent_ = nullptr;
     final_ = pilot_;
@@ -130,15 +150,19 @@ bool Simulation::init(const Scenario& scenario, const std::string& aircraftOverr
     autopilot_.configure(profile_);
     navState_ = navigator_.update(model_.state(), 0.0);
     autopilot_.syncBugs(model_.state(), navState_);
-    if (scenario_.hasHdgBug) autopilot_.setHdgBugMagDeg(scenario_.hdgBugMagDeg);
-    if (scenario_.hasAltBug) autopilot_.setAltBugFt(scenario_.altBugFt);
-    if (scenario_.hasVsBug) autopilot_.setVsBugFpm(scenario_.vsBugFpm);
-    if (scenario_.hasSpdBug) autopilot_.setSpdBugKt(scenario_.spdBugKt);
-    autopilot_.applyScenario(scenario_.apEngage, model_.state(), navState_);
+    if (resumed_) {  // U5: bugs, modes and switches as they were
+        restoreResumeAutopilot(*resumed_, resumePlan_, model_.state(), navState_, autopilot_);
+    } else {
+        if (scenario_.hasHdgBug) autopilot_.setHdgBugMagDeg(scenario_.hdgBugMagDeg);
+        if (scenario_.hasAltBug) autopilot_.setAltBugFt(scenario_.altBugFt);
+        if (scenario_.hasVsBug) autopilot_.setVsBugFpm(scenario_.vsBugFpm);
+        if (scenario_.hasSpdBug) autopilot_.setSpdBugKt(scenario_.spdBugKt);
+        autopilot_.applyScenario(scenario_.apEngage, model_.state(), navState_);
+    }
 
     LOG_INFO("start: %s at %s rwy %s (%s) lat %.5f lon %.5f alt %.0f ft hdg %.0f true",
              profile_.id.c_str(), scenario_.airportIdent.c_str(), scenario_.runwayIdent.c_str(),
-             scenario_.startKind.c_str(), start_.latDeg, start_.lonDeg,
+             resumed_ ? "resumed" : scenario_.startKind.c_str(), start_.latDeg, start_.lonDeg,
              start_.kind == StartCondition::Kind::Runway ? start_.fieldElevFt : start_.altMslFt,
              start_.headingTrueDeg);
     return true;
@@ -152,6 +176,14 @@ bool Simulation::initNavigation(std::string& error) {
     navigator_.setAircraftCategory(profile_.category);
     navigator_.setBankLimitDeg(autopilot_.config().bankLimitDeg);  // N10: fly-by turn bank
     const bool inAir = start_.kind != StartCondition::Kind::Runway;
+    if (resumed_) {  // U5
+        resumePlan_ =
+            restoreResumePlan(*resumed_, nav_, paths_.data("nav"), model_.state(), navigator_);
+        LOG_INFO("navigation: resumed, plan %zu legs, active leg %d, approach %s",
+                 navigator_.plan().legs.size(), navigator_.plan().activeLeg,
+                 navigator_.plan().approachId.c_str());
+        return true;
+    }
     if (!scenario_.planPath.empty()) {
         const std::string path = paths_.resolveInputFile(scenario_.planPath);
         FmsFile fmsFile;

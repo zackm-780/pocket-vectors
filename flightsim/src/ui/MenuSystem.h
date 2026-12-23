@@ -82,14 +82,17 @@ struct MenuEnv {
     std::string settingsPath;           // saved on leaving the settings screen; empty = do not save
     std::string aircraftDir;            // assets/aircraft
     std::vector<std::string> planDirs;  // data/plans, assets/plans (earlier wins)
-    std::string lastFlightPath;         // conf/last_flight.ini; empty or missing = no "resume"
-    std::string flightLogPath;          // U2: conf/flightlog.csv; empty = no log
-    std::string menuPlanPath;           // where a menu-built plan is written (conf/menu_plan.fms)
-    std::string navDir;                 // <data>/nav, for real approach procedures
-    std::string controlsDefaultsPath;   // assets/controls_default.ini (Help, H6)
-    std::string controlsUserPath;       // conf/controls.ini, written by the button-test swaps
-    std::string helpDir;                // assets/help
-    std::string attributionPath;        // data/ATTRIBUTION.txt, optional
+    std::string lastFlightPath;         // conf/last_flight.ini; empty or missing = not offered
+    // U5: loads conf/resume.ini, false when there is nothing to resume (app/ResumeState
+    // loadResume). Called each time the main menu opens; may be empty.
+    std::function<bool(Scenario&)> loadResume;
+    std::string flightLogPath;            // U2: conf/flightlog.csv; empty = no log
+    std::string menuPlanPath;             // where a menu-built plan is written (conf/menu_plan.fms)
+    std::string navDir;                   // <data>/nav, for real approach procedures
+    std::string controlsDefaultsPath;     // assets/controls_default.ini (Help, H6)
+    std::string controlsUserPath;         // conf/controls.ini, written by the button-test swaps
+    std::string helpDir;                  // assets/help
+    std::string attributionPath;          // data/ATTRIBUTION.txt, optional
     double refLatDeg = 0, refLonDeg = 0;  // nearest-airport reference when no flight is active
     bool hasRef = false;
 };

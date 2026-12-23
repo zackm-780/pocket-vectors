@@ -92,7 +92,7 @@ Every field is visible in **FULL** declutter. In STD, row 2 hides FUEL and fligh
 | Brakes | `brakeLeftNorm/RightNorm`, `parkingBrake` | `BRK` while braking. `PARK` while the parking brake is set. |
 | Fuel | `fuelTotalLbs`, `fuelFlowLbsPerHr` | `FUEL 9 840 LB`, plus the endurance at the present flow when under 2 h: `FUEL 9 840 LB 1:42` (h:mm; amber under 30 min, red under 15). LOW FUEL messages at 30 and 15 min (F6). |
 | Wind | `windFromTrueDeg`, `windKt` | `WIND 270/15` (direction shown magnetic, as pilots expect) |
-| Flight time | sim time since start | `T+00:42:10`; `4X 00:42:10` with time acceleration (U4), the `4X` in amber. It runs with the simulation, so it runs faster too. |
+| Flight time | sim time since start | `T+00:42:10`; `4X 00:42:10` with time acceleration (U4), the `4X` in amber. A resumed flight (U5) goes on counting. It runs with the simulation, so it runs faster too. |
 
 ## 5. FMA (flight mode annunciator), H3
 - Columns: A/T (`SPD`, `RETARD`, blank) · lateral (`ROL`, `HDG`, `NAV`, `LOC`, plus armed `(LOC)` in

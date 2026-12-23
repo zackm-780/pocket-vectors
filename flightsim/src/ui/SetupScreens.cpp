@@ -76,8 +76,16 @@ private:
 class MainScreen : public Screen {
 public:
     explicit MainScreen(MenuSystem& m) : nav_(6, 6) {
-        std::string err;
-        haveLast_ = m.lastFlightAvailable() && loadScenario(m.env().lastFlightPath, last_, err);
+        // U5: back into the flight where it was left, else the last flight from its start.
+        if (m.env().loadResume && m.env().loadResume(last_) && last_.resume) {
+            haveLast_ = true;
+            if (m.env().nav) label_ = resumeLabel(last_, *m.env().nav);
+            summary_ = resumeSummary(last_);
+        } else {
+            std::string err;
+            haveLast_ = m.lastFlightAvailable() && loadScenario(m.env().lastFlightPath, last_, err);
+            if (haveLast_) summary_ = lastFlightSummary(last_);
+        }
         if (!haveLast_) nav_.setDisabled({1, 0, 0, 0, 0, 0});
     }
     ScreenId id() const override { return ScreenId::Main; }
@@ -113,7 +121,7 @@ public:
         r.text(cx, 140, "RETRO FLIGHT SIM WITH MODERN DATA", TextSize::S, t.dim, HAlign::Center);
         r.line(cx - 150, 152, cx + 150, 152, t.accent.withAlpha(0.6f));
         std::vector<ListRow> rows(6);
-        rows[0].label = "RESUME LAST FLIGHT";
+        rows[0].label = label_;
         rows[1].label = "NEW FLIGHT";
         rows[2].label = "FLIGHT LOG";
         rows[3].label = "SETTINGS";
@@ -121,17 +129,18 @@ public:
         rows[5].label = "QUIT";
         rows[0].enabled = haveLast_;
         const float top = 172, rowH = 30;
-        drawList(r, t, cx - 160, top, 320, rowH, nav_, rows);
+        drawList(r, t, cx - 190, top, 380, rowH, nav_, rows);
         // Below the list, wherever it ends (1.3: the plan screens' text sat on their rows).
         if (haveLast_ && nav_.selected() == 0)
-            r.text(cx, top + rows.size() * rowH + 24, lastFlightSummary(last_).c_str(), TextSize::S,
-                   t.dim, HAlign::Center);
+            r.text(cx, top + rows.size() * rowH + 24, summary_.c_str(), TextSize::S, t.dim,
+                   HAlign::Center);
         r.text(cx, 462, "A SELECT    SELECT+START QUIT", TextSize::S, t.text, HAlign::Center);
     }
 
 private:
     ListNav nav_;
-    Scenario last_;
+    Scenario last_;  // what the first row starts
+    std::string label_ = "FLY LAST FLIGHT AGAIN", summary_;
     bool haveLast_ = false;
 };
 

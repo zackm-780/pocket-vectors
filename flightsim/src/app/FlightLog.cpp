@@ -95,8 +95,16 @@ void FlightRecorder::begin(const Scenario& sc, const std::string& aircraftId,
     lastLiftoffS_ = -1e9;
     airSinkFpm_ = std::max(0.0, -static_cast<double>(s.vsFpm));
     tdLatDeg_ = tdLonDeg_ = 0;
+    haveTouchdown_ = false;
     sinceCheckpointS_ = 0;
     checkpointDue_ = false;
+}
+
+void FlightRecorder::resume(const FlightLogEntry& entry, const AircraftState& s) {
+    begin(Scenario{}, entry.aircraftId, entry.startUtc, s);
+    entry_ = entry;
+    entry_.outcome.clear();
+    everAirborne_ = everAirborne_ || entry.airborneS > 0;
 }
 
 void FlightRecorder::update(const AircraftState& s, double dtS, bool paused) {
@@ -124,6 +132,7 @@ void FlightRecorder::update(const AircraftState& s, double dtS, bool paused) {
                 entry_.touchdownFpm = airSinkFpm_;
                 tdLatDeg_ = s.latDeg;
                 tdLonDeg_ = s.lonDeg;
+                haveTouchdown_ = true;
                 checkpointDue_ = true;
             }
         }
@@ -276,7 +285,11 @@ bool recoverOpenFlight(const std::string& openPath, const std::string& logPath) 
     bool appended = false;
     if (!open.empty()) {
         FlightLogEntry e = open.front();
-        e.outcome = "GAME CLOSED";
+        const std::string quit = kQuitOutcome;
+        if (e.outcome.compare(0, quit.size(), quit) == 0)
+            e.outcome.erase(0, quit.size());
+        else
+            e.outcome = "GAME CLOSED";
         appended = appendFlightLog(logPath, e);
     }
     if (appended || open.empty()) std::remove(openPath.c_str());  // a damaged file is dropped

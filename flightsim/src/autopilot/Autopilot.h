@@ -91,6 +91,19 @@ public:
     void setVsBugFpm(float fpm);
     void setSpdBugKt(float kt);
     void acknowledgeWarning() { st_.disconnectWarning = false; }
+
+    // U5: resume. What the modes hold on to and AutopilotState does not show. restore() puts back
+    // the switches, modes, bugs and targets of a saved flight as they were: no arming, no capture and
+    // no button logic. Call after configure(). The AP and A/T stay off on the ground, the A/T also
+    // when the aircraft has none.
+    struct Targets {
+        float rollHoldDeg = 0, pitchHoldDeg = 0;  // ROL, PIT
+        float holdAltFt = 0, captureAltFt = 0;    // ALT, ALT*
+        float gaSpeedKt = 0;                      // GA
+    };
+    Targets targets() const;
+    void restore(const AutopilotState& saved, const Targets& targets, const AircraftState& ac,
+                 const NavState& nav);
     // Tells the autopilot the aircraft has an autothrottle (normally from configure()).
     bool hasAutothrottle() const { return hasAt_; }
 

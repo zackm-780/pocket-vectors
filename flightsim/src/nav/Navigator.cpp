@@ -355,6 +355,31 @@ void Navigator::activateNearestLeg(const AircraftState& ac) {
     resetLatches();
 }
 
+// ---- resume (U5) ----------------------------------------------------------------------------------
+
+Navigator::Guidance Navigator::guidance() const {
+    Guidance g;
+    g.activeLeg = plan_.activeLeg;
+    g.legEntry = entryPending_ ? lastPos_ : entryPos_;
+    g.select = select_;
+    g.locLatched = locLatched_;
+    if (turnLeg_ >= 0 && turnLeg_ == plan_.activeLeg) g.turn = turn_;
+    return g;
+}
+
+void Navigator::restoreGuidance(const Guidance& g) {
+    setSourceSelect(g.select);
+    if (!activateLeg(g.activeLeg)) return;
+    entryPos_ = g.legEntry;
+    entryPending_ = false;
+    trackedLeg_ = g.activeLeg;
+    locLatched_ = g.locLatched;
+    if (g.turn.valid) {
+        turn_ = g.turn;
+        turnLeg_ = g.activeLeg;
+    }
+}
+
 // ---- caches ---------------------------------------------------------------------------------------
 
 uint64_t Navigator::planSignature() const {
