@@ -1,4 +1,6 @@
 FIRST FLIGHT
+QUICK FLIGHT on the main menu puts you on a 6 NM final to KPDX 28L with its ILS (XTST 27 without a data pack). Land and stop: the landing is scored 0 to 100, and FLY IT AGAIN puts you back on final.
+
 CONDITIONS on the new-flight screen sets the time of day, the weather and the wind; Y picks a surprise.
 Start on a runway. Hold B to test the brakes, then double-tap B for the parking brake.
 Push the right stick up to add power. The throttle stays where you leave it.
