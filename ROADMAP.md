@@ -14,6 +14,9 @@ agent at a card (`flightsim/docs/wp/<ID>.md`) and at
 The board was written before 1.2 took in all of Wave 6, so the cards that 1.2 finished say
 `done` in their `Status:` line.
 
+**Next:** the running order for 1.5 to 1.7, one new session for each card with a prompt to paste, is
+under [Next up](flightsim/docs/wp/README.md#next-up-one-session-per-card-in-this-order) on the board.
+
 | Release | State | What it brings |
 |---|---|---|
 | **1.1** | Tagged `v1.1.0`. The release build failed, so there is no GitHub Release yet; the release workflow can be re-run for the tag from the Actions tab | Buttons that match the printed labels, in-game Help, the mini nav inset, world overlays |
@@ -22,7 +25,10 @@ The board was written before 1.2 took in all of Wave 6, so the cards that 1.2 fi
 | **1.2.2** | Merged (#14) | The launch script `PocketVectors.sh` with box art, so the Ports menu shows the name, and a one-zip install on the release |
 | **1.3** | On `main` (2026-11-08/09: #15–#29). Not tagged yet: there is no `v1.3.0` tag or GitHub Release (the latest is `v1.2.1`); the owner tags it | Taxiways and aprons from OpenStreetMap, on smooth ground that meets the runways without a step, with yellow centerlines and edge lines (W8a–W8c; data © OpenStreetMap contributors, ODbL); a Seattle to San Francisco pack on the release (R3); fly-by turn arcs between GPS legs, flown and drawn (N10); the flight director follows the GPS track (NAV armed over ROL captures at once); smooth runway intersections and runways graded and flush with the terrain (W1b); a flight log (U2); the flight-plan screens without overlapping text; newer README screenshots |
 | **1.4** | On `main` (2026-11-09/10: #30–#42 and the release prep); the owner device-checks `main`, then tags `v1.4.0` | Stall warnings by flap setting (F5); V-speed and flap bugs on the speed tape (H9); route and path overlays that follow the declutter level (H10); flight-plan edits like a Garmin or an FMS: Direct-To rules, NEW DESTINATION with KEEP / CLEAR ROUTE, delete and activate legs, DIRECT TO NEXT, a 10 s undo (N11a, N11b); arcs at every fly-by turn (N10b); a PA28 that climbs on a balked landing (F8); gentler pitch, a stepped trim, PITCH DAMPER and AUTO TRIM (F9); armed speed brakes (F10); nose-wheel steering for taxiing (F11); the Seattle to San Francisco pack as the release's pack |
-| **Later** | Cards on the board | Pedal steering above 35 kt held to the tiller's lateral limit (a light aircraft can still tip on full stick there; F11 follow-up), a larger minimum fly-by arc if the physical turn looks too small on the map (N10b follow-up), a `--bench` run (rest of X3a), probe prompts (P1b), live METAR at launch (X5), Quick Flight and landing scores (U1), airways in plans (N8), map terrain shading and holds (H8), more region packs (R3); after the taxiways: hold-short bars, taxiway lights, taxi routes on the map, signs |
+| **1.5** | Planned (owner, 2026-12-23): cards U3, U4, U5, U1, U6 | **Quick wins.** Time of day, weather and wind on NEW FLIGHT, with a sun that moves (U3); time acceleration that hands the aircraft back before anything happens (U4); resume in the air where you stopped (U5); Quick Flight, a landing score and "fly it again" (U1); ten short challenges with medals (U6) |
+| **1.6** | Planned (owner, 2026-12-23): cards A1–A8, spec [TRAFFIC.md](flightsim/docs/TRAFFIC.md) | **A world with other aircraft.** A small pool of traffic that comes and goes out of sight (A1, A2); hitting one is a crash, with an alert before it (A3); real towers, hours and call signs (A4); arrivals, departures, the pattern and taxiing that make room for the player (A5, A6); radio calls that are always true, as text and as voices (A7, A8) |
+| **1.7** | Planned (owner, 2026-12-23): cards W9a, W9b, S3, W10 | **Places and sounds.** Skylines, masts and wind turbines from FAA data, lit at night; rolling, braking and rain sounds; rain and a landing light |
+| **Later** | Cards on the board | Pedal steering above 35 kt held to the tiller's lateral limit (a light aircraft can still tip on full stick there; F11 follow-up), a larger minimum fly-by arc if the physical turn looks too small on the map (N10b follow-up), a `--bench` run (rest of X3a), probe prompts (P1b), live METAR at launch (X5), airways in plans (N8), map terrain shading and holds (H8), more region packs (R3); a tower that sees and answers the player (A9, the owner decides after trying 1.6) and city blocks (W9c); after the taxiways: hold-short bars, taxiway lights, taxi routes on the map, signs |
 
 ## Known issues
 
@@ -53,6 +59,6 @@ a data pack with SIDs and STARs on the release; then the owner tags `v1.2.0`.
 
 Live METAR refresh on the device and the rest of the v2 list are in
 [flightsim/docs/PLAN.md](flightsim/docs/PLAN.md).
-Online ideas (live traffic, multiplayer, ATC) are explored, not planned, in
-[flightsim/docs/ONLINE.md](flightsim/docs/ONLINE.md). Photoreal scenery, 3D cockpits and failures
-are non-goals.
+Online ideas (real-world traffic, multiplayer, AI ATC) are explored, not planned, in
+[flightsim/docs/ONLINE.md](flightsim/docs/ONLINE.md); the traffic and radio of 1.6 work offline.
+Photoreal scenery, 3D cockpits and failures are non-goals.

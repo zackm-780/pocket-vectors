@@ -35,7 +35,9 @@ Live weather from METAR over Wi-Fi, clouds, night lighting, procedural audio pol
 GPWS voice callouts, SIDs/STARs and airways routing, external view with simple models.
 
 ### Non-goals
-Photoreal scenery, 3D cockpits, multiplayer, ATC, failures, add-on aircraft authoring.
+Photoreal scenery, 3D cockpits, multiplayer, failures, add-on aircraft authoring, and a full ATC
+(vectors, enroute control). Offline traffic, collisions and radio calls are in scope since D24
+([TRAFFIC.md](TRAFFIC.md)).
 [ONLINE.md](ONLINE.md) explores what Wi-Fi features (live weather, real-world traffic, other
 players, rule-based or AI ATC) would take, for a later decision. Nothing there is planned yet.
 
@@ -114,6 +116,7 @@ Append new decisions at the bottom. Don't rewrite old ones; supersede them with 
 | D21 | **Name: Pocket Vectors**, subtitle "Retro Flight Sim with Modern Data". Display name only: folders, scripts and binaries stay `flightsim/`, `FlightSim.sh`, `flightsim.aarch64` so updates keep `conf/` and `data/`. | Display name set 2026-10-21. The on-card folder name stays stable across updates. Amended by D21a. |
 | D21a | **The launch script is `PocketVectors.sh`** (from 1.2.2), with box art for the stock OS (`Roms/PORTS/Imgs/PocketVectors.png`, copied there by the script) and `flightsim/screenshot.png` for gameinfo.xml / PortMaster. The folder and binary keep their names. | Owner, 2026-11-08: the stock Ports menu lists scripts by file name and showed "FlightSim". Keeping `flightsim/` means an update still keeps `conf/` and `data/`; updating players delete the old `FlightSim.sh`. |
 | D23 | **Taxiways come from OpenStreetMap** (`aeroway=taxiway / taxilane / apron / holding_position`, ODbL 1.0), extracted per airport into `data/nav/taxiways.csv` and `aprons.csv` by a pack tool (W8, [TAXIWAYS.md](TAXIWAYS.md)). The taxiway files are a derivative database: they ship under ODbL with `TAXIWAYS-ODbL.txt`, and the game shows "© OpenStreetMap contributors" (About, ATTRIBUTION.txt, release notes). Runways stay OurAirports. No code dependency (the tool uses the standard library and the Overpass API). | Owner's choice, 2026-11-08 (board OD6). The only open, machine-readable taxiway geometry for the region (KPDX well mapped; KOTH partly); the X-Plane Gateway is richer per airport but GPL and harder to parse; the FAA publishes charts, not geometry. The code stays Apache-2.0. |
+| D24 | **Offline traffic, collisions and radio calls are in scope** ([TRAFFIC.md](TRAFFIC.md), cards A1–A8). Traffic is a fixed pool of at most 12 path-following aircraft (no JSBSim), stepped at 10 Hz inside `Simulation`; hitting one is a crash; it always gives way to the player, whose intentions are read only from the aircraft state. Radio calls come from real events and are checked again before they are spoken. A tower that talks to the player (A9) waits for the owner's decision after a device session (board OD8); multiplayer, vectors and enroute control stay non-goals. Airport operations data comes from FAA NASR, obstacles from the FAA Digital Obstacle File (US public domain). No new code dependency. | Owner, 2026-12-23: traffic with radio calls and call signs, a collision causes a crash, traffic despawned by relative position, and no ATC that nags or contradicts what the aircraft is doing. |
 
 ## 5. Fleet
 

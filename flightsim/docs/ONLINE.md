@@ -81,6 +81,9 @@ overlay, and traffic symbols on the HUD and the map. **Effort: LAN medium, relay
 hosting, FlightGear compatibility large.**
 
 ### 4.4 ATC
+*(2026-12-23: offline traffic and radio calls are planned in [TRAFFIC.md](TRAFFIC.md), and a tower that
+answers the player is card [A9](wp/A9.md). This section stays as the notes on the online and AI ideas.)*
+
 **Input on a handheld without a microphone:** a radio menu (a new pad layer or the pause menu) that
 offers the calls that make sense now: "ready for departure", "request ILS 28L", "request higher",
 "with you at 6,000". The controller's reply shows as text (and is spoken once S2 settles on a
