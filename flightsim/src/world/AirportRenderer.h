@@ -57,6 +57,9 @@ public:
     void setNavDatabase(const NavDatabase* nav);
     void setTerrain(TerrainQuery* terrain) { terrain_ = terrain; }
     void setAtmosphere(const Atmosphere* atmosphere) { atmosphere_ = atmosphere; }
+    // W10: 0 dry .. 1 wet (wetSurface01). Darkens hard runways, markings, taxiways and aprons and
+    // lets them mirror the horizon at grazing angles; buildings and grass strips stay as they are.
+    void setWetness01(float wet01) { wet01_ = wet01; }
 
     // Refreshes the active set when needed (no GL state changes besides buffer uploads).
     void update(const gfx::Camera& camera);
@@ -79,6 +82,13 @@ private:
         float axisEcef[3] = {1, 0, 0};
         bool hasPapi = false;
     };
+    // W10: one surface shader variant and its uniforms.
+    struct SurfaceProgram {
+        gfx::ShaderProgram program;
+        gfx::GLint mvp = -1, mv = -1, sun = -1, ambient = -1, diffuse = -1, wet = -1;
+        FogUniforms fog;
+        LampUniforms lamp;
+    };
     struct RunwayGpu {
         RunwayInfo info;
         RunwayFrame frame;
@@ -100,6 +110,8 @@ private:
 
     void selectActive(const gfx::Camera& camera);
     void buildAirport(const Airport& airport);
+    bool buildSurfaceProgram(SurfaceProgram& p, bool wet, bool lamp);  // W10
+    void setWet(bool hard);  // W10: for the surfaces drawn next
     GpuSurface upload(const SurfaceMesh& mesh);
     void destroy(GpuSurface& s);
     void destroy(AirportGpu& a);
@@ -108,12 +120,15 @@ private:
 
     const gfx::GlApi& gl_;
     gfx::GlFlavor flavor_;
-    gfx::ShaderProgram surfaceProgram_, lightProgram_;
-    gfx::GLint uSMvp_ = -1, uSMv_ = -1, uSSun_ = -1, uSAmbient_ = -1, uSDiffuse_ = -1;
+    // W10: plain (dry, lamp off: the pre-W10 shader), wet, and with the landing light.
+    SurfaceProgram plain_, wet_, lamp_;
+    const SurfaceProgram* surface_ = &plain_;  // the one in use this frame
+    float wet01_ = 0;
+    gfx::ShaderProgram lightProgram_;
     gfx::GLint uLMvp_ = -1, uLMv_ = -1, uLAxis_ = -1, uLScale_ = -1, uLMaxPoint_ = -1,
                uLFlash_ = -1, uLPapi_ = -1, uLIntensity_ = -1, uLBias_ = -1,
                uLFogK_ = -1;  // X4
-    FogUniforms surfaceFog_, lightFog_;
+    FogUniforms lightFog_;
 
     const NavDatabase* nav_ = nullptr;
     TerrainQuery* terrain_ = nullptr;
