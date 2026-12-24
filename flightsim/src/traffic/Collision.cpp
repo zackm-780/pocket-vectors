@@ -129,6 +129,11 @@ bool capsulesTouch(const Capsule& a, const Capsule& b) {
     return segmentDistSqM2(a.aM, a.bM, b.aM, b.bM) <= reach * reach;
 }
 
+std::array<Capsule, 2> aircraftCapsules(const TrafficPose& pose, const AircraftShape& shape) {
+    const Ends e = endsOf(pose, shape);
+    return {Capsule{e[0], e[1], fuselageRadiusM(shape)}, Capsule{e[2], e[3], wingRadiusM(shape)}};
+}
+
 bool sweptHit(const TrafficPose& prevA, const TrafficPose& curA, const TrafficPose& prevB,
               const TrafficPose& curB, const AircraftShape& shapeA, const AircraftShape& shapeB,
               double* atShare) {
