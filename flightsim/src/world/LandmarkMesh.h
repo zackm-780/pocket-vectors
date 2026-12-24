@@ -129,10 +129,14 @@ constexpr double kLandmarkRunwayClearM = 60.0;         // from a runway's or tax
 constexpr double kLandmarkApproachSlopeDeg = 2.0;      // from the threshold up ...
 constexpr double kLandmarkApproachNm = 2.0;            // ... over the last miles ...
 constexpr double kLandmarkApproachHalfWidthM = 150.0;  // ... beside the extended centerline
+constexpr double kLandmarkIlsNm = 10.0;                // with a glideslope, that far out ...
+constexpr double kLandmarkIlsBelowDeg = 0.7;           // ... up to full scale below it
 
 // False when the obstacle, as drawn, is within kLandmarkRunwayClearM of a runway or taxiway, or
 // reaches above the approach slope of a landing direction. The FAA's positions can be off by tens
-// of metres, so one there would be a trap.
+// of metres, so one there would be a trap. Where an ILS has a glideslope, also when it reaches
+// above the line kLandmarkIlsBelowDeg under it in the last kLandmarkIlsNm: the game makes up ILS
+// approaches where there is none, and a coupled approach must not end on a landmark.
 bool clearOfRunways(const Obstacle& obstacle, const LandmarkShape& shape, const Airport& airport);
 
 // Takes every obstacle that isn't clear out of the db, so that drawing and collisions agree about

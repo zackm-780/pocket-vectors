@@ -669,17 +669,27 @@ LandmarkLighting landmarkLighting(const Obstacle& o, const LandmarkShape& shape)
     return out;
 }
 
+namespace {
+
+bool hasGlideslope(const Runway& r) {
+    return r.ils && r.ils->hasGs;
+}
+
+}  // namespace
+
 bool clearOfRunways(const Obstacle& o, const LandmarkShape& shape, const Airport& airport) {
     const Around around(o);
     const double reach = shape.reachM;
     const double approachM = nmToM(kLandmarkApproachNm);
     const double slope = std::tan(degToRad(kLandmarkApproachSlopeDeg));
     for (const Runway& r : airport.runways) {
+        const bool glideslope = hasGlideslope(r);
+        const double farM = glideslope ? nmToM(kLandmarkIlsNm) : approachM;
         const Vec3d thr = around.at(r.thrLatDeg, r.thrLonDeg);
         const Vec3d start = around.at(r.startLatDeg, r.startLonDeg);
         const Vec3d end = around.at(r.endLatDeg, r.endLonDeg);
         const double lengthM = std::hypot(end.x - start.x, end.y - start.y);
-        if (std::hypot(thr.x, thr.y) - reach > approachM + lengthM + 1000) continue;
+        if (std::hypot(thr.x, thr.y) - reach > farM + lengthM + 1000) continue;
 
         const double halfM = std::max(0.5 * ftToM(r.widthFt), 10.0);
         if (distToSegmentM(start, end) - halfM - reach < kLandmarkRunwayClearM) return false;
@@ -690,10 +700,17 @@ bool clearOfRunways(const Obstacle& o, const LandmarkShape& shape, const Airport
         const double alongM = thr.x * ux + thr.y * uy;
         const double asideM = std::fabs(thr.x * uy - thr.y * ux);
         if (asideM - reach > kLandmarkApproachHalfWidthM || alongM + reach < 0 ||
-            alongM - reach > approachM)
+            alongM - reach > farM)
             continue;
         const double nearestM = std::max(alongM - reach, 0.0);
-        if (o.topMslFt > r.thrElevFt + mToFt(nearestM * slope)) return false;
+        const auto above = [&](double rise) {
+            return o.topMslFt > r.thrElevFt + mToFt(nearestM * rise);
+        };
+        if (nearestM <= approachM && above(slope)) return false;
+        if (glideslope) {
+            const double gsDeg = r.ils->gsAngleDeg > 0 ? r.ils->gsAngleDeg : 3.0;
+            if (above(std::tan(degToRad(gsDeg - kLandmarkIlsBelowDeg)))) return false;
+        }
     }
     for (const Taxiway& t : airport.taxiways) {
         for (size_t i = 1; i < t.points.size(); ++i) {
@@ -708,7 +725,9 @@ bool clearOfRunways(const Obstacle& o, const LandmarkShape& shape, const Airport
 std::size_t removeNearRunways(ObstacleDb& db, const NavDatabase& nav) {
     if (db.empty()) return 0;
     const auto start = std::chrono::steady_clock::now();
-    constexpr double kAirportMarginDeg = 0.15, kAroundM = 12000;
+    // Obstacles are looked for within kAroundM of an airport, farther where a glideslope reaches
+    // farther from one of its thresholds. No airport farther than kSearchM from all can matter.
+    constexpr double kAroundM = 12000, kSearchM = 28000;
     std::vector<const Obstacle*> near, gone;
     db.inBox(-91, -181, 91, 181, near);
     double south = 90, west = 180, north = -90, east = -180;
@@ -718,10 +737,19 @@ std::size_t removeNearRunways(ObstacleDb& db, const NavDatabase& nav) {
         west = std::min(west, o->lonDeg);
         east = std::max(east, o->lonDeg);
     }
-    for (const Airport* airport :
-         nav.airportsInBox(south - kAirportMarginDeg, west - kAirportMarginDeg,
-                           north + kAirportMarginDeg, east + kAirportMarginDeg)) {
-        const double latDeg = kAroundM / kMPerDeg;
+    const double marginDeg = kSearchM / kMPerDeg;
+    const double highestDeg = std::min(std::max(std::fabs(south), std::fabs(north)), 89.0);
+    const double marginLonDeg = marginDeg / std::max(std::cos(degToRad(highestDeg)), 0.1);
+    for (const Airport* airport : nav.airportsInBox(south - marginDeg, west - marginLonDeg,
+                                                    north + marginDeg, east + marginLonDeg)) {
+        double aroundM = kAroundM;
+        for (const Runway& r : airport->runways) {
+            if (!hasGlideslope(r)) continue;
+            const double thrM =
+                greatCircleDistM(airport->latDeg, airport->lonDeg, r.thrLatDeg, r.thrLonDeg);
+            aroundM = std::max(aroundM, thrM + nmToM(kLandmarkIlsNm) + 1000);
+        }
+        const double latDeg = aroundM / kMPerDeg;
         const double lonDeg = latDeg / std::max(std::cos(degToRad(airport->latDeg)), 0.1);
         db.inBox(airport->latDeg - latDeg, airport->lonDeg - lonDeg, airport->latDeg + latDeg,
                  airport->lonDeg + lonDeg, near);

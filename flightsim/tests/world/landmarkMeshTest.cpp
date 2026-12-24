@@ -596,6 +596,39 @@ TEST_CASE("landmarks: none within 60 m of a runway or taxiway, or high on an app
     CHECK_FALSE(clear(3000, 0, 900));
     CHECK(clear(3000, 0, limitFt - 1));
     CHECK_FALSE(clear(-1000, 0, limitFt + 1));
+
+    // With an ILS glideslope (3 degrees): also above 2.3 degrees in the last 10 NM.
+    airport.runways = {runway(0, 2000)};
+    Ils ils;
+    airport.runways[0].ils = ils;
+    const auto lineFt = [&](double alongM, double deg) {
+        return kThrElevFt + mToFt((alongM - reach) * std::tan(degToRad(deg)));
+    };
+    for (const double alongM : {nmToM(4), nmToM(9.9)}) {
+        CAPTURE(alongM);
+        CHECK(clear(-alongM, 0, lineFt(alongM, 2.3) - 1));
+        CHECK_FALSE(clear(-alongM, 0, lineFt(alongM, 2.3) + 1));
+    }
+    const double highFt = lineFt(nmToM(4), 2.3) + 1;
+    CHECK_FALSE(clear(-nmToM(4), 150 + reach - 0.5, highFt));
+    CHECK(clear(-nmToM(4), 150 + reach + 0.5, highFt));
+    CHECK_FALSE(clear(-(nmToM(10) + reach - 1), 0, 9000));
+    CHECK(clear(-(nmToM(10) + reach + 1), 0, 9000));
+    // Close in, the 2 degree rule is the stricter one.
+    CHECK_FALSE(clear(-1000, 0, limitFt + 1));
+    CHECK(clear(-1000, 0, limitFt - 1));
+    // Under a shallow glideslope it is not.
+    airport.runways[0].ils->gsAngleDeg = 2.5f;
+    CHECK_FALSE(clear(-1000, 0, lineFt(1000, 1.8) + 1));
+    CHECK(clear(-1000, 0, lineFt(1000, 1.8) - 1));
+    // No angle given: 3 degrees.
+    airport.runways[0].ils->gsAngleDeg = 0;
+    CHECK(clear(-nmToM(4), 0, lineFt(nmToM(4), 2.3) - 1));
+    CHECK_FALSE(clear(-nmToM(4), 0, highFt));
+    // A localizer alone keeps the 2 NM rule.
+    airport.runways[0].ils->hasGs = false;
+    CHECK(clear(-nmToM(4), 0, 9000));
+    CHECK_FALSE(clear(-1000, 0, limitFt + 1));
 }
 
 TEST_CASE("landmarks: removeNearRunways takes out those near XTST's runway, keeps the rest") {
@@ -607,22 +640,27 @@ TEST_CASE("landmarks: removeNearRunways takes out those near XTST's runway, keep
         o.topMslFt = static_cast<float>(SyntheticNavDb::kElevFt + topAboveFieldFt);
         return o;
     };
+    REQUIRE(r27.ils);  // XTST's made-up ILS: the last 10 NM count
+    REQUIRE(r27.ils->hasGs);
     const std::vector<Obstacle> list{
         eastOfThr(-500, 0, 400),     // on the runway
         eastOfThr(1852, 30, 400),    // high on the 27 final
         eastOfThr(1852, -30, 100),   // low on it
         eastOfThr(-500, 1000, 400),  // a kilometre to the side
-        eastOfThr(11112, 0, 2000),   // 6 NM out
+        eastOfThr(11112, 0, 2000),   // 6 NM out, above 2.3 degrees
+        eastOfThr(11112, 0, 1200),   // and under it
+        eastOfThr(18300, 0, 3000),   // 9.9 NM out, 20 km from the airport
+        eastOfThr(19500, 0, 5000),   // 10.5 NM out
     };
     const TempDir tmp;
     ObstacleDb db;
     tmp.load(db, list);
-    CHECK(removeNearRunways(db, nav) == 2);
-    CHECK(db.size() == 3);
+    CHECK(removeNearRunways(db, nav) == 4);
+    CHECK(db.size() == 4);
     std::vector<const Obstacle*> found;
     db.inBox(-90, -180, 90, 180, found);
-    REQUIRE(found.size() == 3);
-    for (const size_t keep : {2u, 3u, 4u}) {
+    REQUIRE(found.size() == 4);
+    for (const size_t keep : {2u, 3u, 5u, 7u}) {
         const Obstacle& o = list[keep];
         db.inBox(o.latDeg - 1e-6, o.lonDeg - 1e-6, o.latDeg + 1e-6, o.lonDeg + 1e-6, found);
         CHECK(found.size() == 1);
@@ -841,8 +879,9 @@ TEST_CASE("sim: landmarks: flying into a mast ends the flight") {
     const TempDir tmp;
     ObstacleDb db;
     tmp.load(db, {mast});
-    // Well out on the final: the runway filter leaves it.
-    REQUIRE(removeNearRunways(db, f.nav) == 0);
+    // On XTST's ILS final the runway filter would take it, so it is put in unfiltered.
+    REQUIRE(removeNearRunways(db, f.nav) == 1);
+    tmp.load(db, {mast});
 
     const auto fly = [&](const ObstacleDb* obstacles, LandmarkKinds kinds) {
         f.sim.setObstacles(obstacles, kinds);
