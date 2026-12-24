@@ -26,6 +26,7 @@
 #include "traffic/AirportFlow.h"    // A5
 #include "traffic/Collision.h"      // A3
 #include "traffic/Conflict.h"       // A3
+#include "traffic/RadioQueue.h"     // A7
 #include "traffic/TrafficSystem.h"  // A1
 #include "world/LandmarkMesh.h"     // W9b
 #include "world/Weather.h"          // X1
@@ -81,6 +82,13 @@ public:
     const traffic::AirportFlow& airportFlow() const { return flow_; }  // A5
     // A3: the TRAFFIC alert, brought up to date at each traffic tick.
     const traffic::TrafficAlert& trafficAlert() const { return trafficAlert_; }
+    // A7: what is said on the radio, brought up to date at each traffic tick. Off until set.
+    void setRadioChatter(traffic::RadioChatter chatter) { radio_.setChatter(chatter); }
+    void setRadioQuiet(bool gpwsTalks) { radioQuiet_ = gpwsTalks; }  // until the next call
+    const traffic::Radio& radio() const { return radio_; }
+    const traffic::RadioExchange* radioCall() const {  // nullptr: nothing on the screen
+        return model_.state().crashed ? nullptr : radio_.shown();
+    }
     // Where the present moment lies between the last two traffic ticks, 0..1, for drawing.
     double trafficAlpha() const;
     // How often the pool was filled afresh; the traffic counters start again each time.
@@ -183,6 +191,8 @@ private:
     double hitAlpha_ = -1;                // A3: trafficAlpha() after a collision, < 0: none
     traffic::TrafficAlert trafficAlert_;  // A3
     traffic::AirportFlow flow_;           // A5
+    traffic::Radio radio_;                // A7
+    bool radioQuiet_ = false;             // A7: the GPWS talks
     std::string flowDestIdent_;           // A5: the plan's destination, as looked up last
     const Airport* flowDest_ = nullptr;
     unsigned trafficResets_ = 0;

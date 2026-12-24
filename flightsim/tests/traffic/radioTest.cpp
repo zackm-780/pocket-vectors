@@ -1,0 +1,909 @@
+// A7: the radio: the words, the queue, and both on a working airport (RadioWatch and Radio over a
+// real AirportFlow) and inside the simulation.
+
+#include <doctest/doctest.h>
+
+#include <chrono>
+#include <cstring>
+#include <filesystem>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "SimFixture.h"
+#include "core/FlatTerrain.h"
+#include "hud/StrokeFont.h"
+#include "traffic/AirportOps.h"
+#include "traffic/RadioQueue.h"
+#include "traffic/allocCounter.h"
+#include "traffic/trafficFixture.h"
+
+using namespace fsim;
+using namespace fsim::traffic;
+using namespace fsim::traffic::test;
+
+namespace {
+
+// ---- the words ----------------------------------------------------------------------------------
+
+constexpr RadioCallKind kind(int i) {
+    return static_cast<RadioCallKind>(i);
+}
+
+RadioFacts facts(RadioCallKind k, const char* station, const char* callSign, const char* runway) {
+    RadioFacts f;
+    f.kind = k;
+    std::snprintf(f.station, sizeof f.station, "%s", station);
+    std::snprintf(f.callSign, sizeof f.callSign, "%s", callSign);
+    std::snprintf(f.runway, sizeof f.runway, "%s", runway);
+    f.side = -1;
+    return f;
+}
+void say(RadioFacts& f, RadioPlayer player, const char* type) {
+    f.player = player;
+    std::snprintf(f.playerType, sizeof f.playerType, "%s", type);
+}
+std::pair<std::string, std::string> rows(const RadioFacts& f) {
+    RadioText t;
+    radioText(f, t);
+    return {t.rows[0].text, t.rows[1].text};
+}
+
+// ---- an airport at work -------------------------------------------------------------------------
+
+VectorNavDb oneAirport(bool tower, const char* hours = "24") {
+    VectorNavDb db;
+    db.add("KAAA", at(0, 0), tower ? AirportType::Large : AirportType::Medium);
+    addRunway(db.airports.back(), 90, tower ? 10000.f : 3500.f, true);  // "9" and "27"
+    if (tower) db.airports.back().ops = {"ALPHA", hours, "", 0, 0, 0, 0, 0, {}};
+    return db;
+}
+
+struct Air {
+    VectorNavDb db;
+    FlatTerrain terrain;
+    TrafficSystem system;
+    AirportFlow flow;
+    Radio radio;
+    FieldRunways runways;  // of the first airport
+    PlayerView me;
+    FlowConditions conditions;
+    const Airport* destination = nullptr;
+    double t = 0;
+    int timeScale = 1;
+    bool gpws = false, onFinal = false;
+    std::vector<RadioExchange> said;
+
+    explicit Air(VectorNavDb airports) : db(std::move(airports)) {
+        runways.build(db.airports[0]);
+        conditions.surface = {100, 8};  // runway 9 is in use
+        standAt(0, -10);
+    }
+    // Standing on the ground, looking east.
+    void standAt(double eastNm, double northNm) {
+        me = flying(at(eastNm, northNm), 0, 0, 90).view;
+        me.onGround = true;
+        me.altAglFt = 0;
+    }
+    void standOnRunway(double alongM, double rightM) {
+        const LatLon p = runways.at(0, alongM, rightM);
+        me.latDeg = p.latDeg;
+        me.lonDeg = p.lonDeg;
+    }
+    RadioConditions radioConditions() const {
+        return {conditions.surface, conditions.startUtc, &db, "c172p"};
+    }
+    void start(RadioChatter chatter, std::uint32_t seed = 1, int arrivals = 3) {
+        const FlowRequest request{"KAAA", "9", arrivals};
+        system.configure({TrafficDensity::Normal, {}, {}}, db, terrain, shippedTypes());
+        system.reset(me, seed, t);
+        flow.configure(TrafficDensity::Normal, conditions, arrivals > 0 ? &request : nullptr, db,
+                       terrain);
+        flow.reset(system, {me, t, 1, destination}, seed);
+        radio.setChatter(chatter);
+        radio.reset(radioConditions());
+    }
+    void flowTick() {
+        t += kTrafficTickS;
+        flow.tick(system, {me, t, 1, destination});
+        system.tick(me, t);
+    }
+    void tick() {
+        flowTick();
+        const unsigned was = radio.count();
+        radio.tick(system, flow, {me, t, timeScale, gpws, onFinal});
+        if (radio.count() != was) said.push_back(radio.log(0));
+    }
+    void run(double seconds) {
+        for (long i = std::lround(seconds / kTrafficTickS); i > 0; --i) tick();
+    }
+    const TrafficAircraft* aircraft(std::uint32_t id) const {
+        const int slot = system.slotOf(id);
+        return slot < 0 ? nullptr : &system.aircraft()[static_cast<std::size_t>(slot)];
+    }
+    double nmFromMe(const TrafficPose& p) const {
+        return nmBetween(me.latDeg, me.lonDeg, p.latDeg, p.lonDeg);
+    }
+};
+
+std::set<RadioCallKind> kindsOf(const std::vector<RadioExchange>& said) {
+    std::set<RadioCallKind> out;
+    for (const RadioExchange& e : said) out.insert(e.call.kind);
+    return out;
+}
+
+// What one look from outside can tell about a call at the moment it is shown.
+void checkShown(const Air& air, const RadioExchange& e) {
+    const TrafficAircraft* a = air.aircraft(e.call.aircraftId);
+    REQUIRE(a != nullptr);
+    const RunwayPos p = air.runways.position(e.call.runway, a->cur.latDeg, a->cur.lonDeg);
+    CAPTURE(e.text.rows[0].text);
+    CAPTURE(e.text.rows[1].text);
+    CAPTURE(e.startS);
+    CAPTURE(p.alongM);
+    CAPTURE(p.rightM);
+    switch (e.call.kind) {
+    case RadioCallKind::OnFinal:
+    case RadioCallKind::Final:
+        CHECK_FALSE(a->cur.onGround);
+        CHECK(p.alongM < 0);
+        CHECK(std::fabs(p.rightM) < 0.1 * -p.alongM + 60);
+        break;
+    case RadioCallKind::ClearOfRunway:
+        CHECK(a->cur.onGround);
+        CHECK(std::fabs(p.rightM) > air.runways[e.call.runway].halfWidthM);
+        break;
+    case RadioCallKind::TakingRunway:
+    case RadioCallKind::ClearedForTakeoff: CHECK(a->cur.onGround); break;
+    case RadioCallKind::Downwind:
+    case RadioCallKind::Base:
+    case RadioCallKind::EnteringPattern:
+        CHECK_FALSE(a->cur.onGround);
+        CHECK(e.facts.side == (p.rightM < 0 ? -1 : 1));
+        break;
+    default: break;
+    }
+}
+
+// ---- the queue ----------------------------------------------------------------------------------
+
+RadioCall callOf(std::uint32_t aircraft, std::uint32_t serial = 0) {
+    RadioCall c;
+    c.aircraftId = aircraft;
+    c.serial = serial ? serial : aircraft;
+    return c;
+}
+const auto yes = [](const RadioCall&) { return true; };
+
+unsigned dropped(const RadioQueue& q, RadioDrop why) {
+    return q.counts().dropped[static_cast<std::size_t>(why)];
+}
+
+}  // namespace
+
+// ---- the words ----------------------------------------------------------------------------------
+
+TEST_CASE("radio: runway idents, call signs and winds in the text") {
+    for (const char* runway : {"28R", "9", "31", "13L", "36"}) {
+        const RadioFacts f = facts(RadioCallKind::Base, "NORTH BEND", "N415BX", runway);
+        CHECK(rows(f).second == "LEFT BASE " + std::string(runway) + ", NORTH BEND");
+    }
+    for (const char* sign : {"ALASKA 452", "SKYHAWK 52B", "N415BX", "FRONTIER FLIGHT 4999"}) {
+        const RadioFacts f = facts(RadioCallKind::Downwind, "NORTH BEND", sign, "31");
+        CHECK(rows(f).first == "NORTH BEND TRAFFIC, " + std::string(sign));
+    }
+    struct Wind {
+        float fromTrueDeg, kt, magVarDeg;
+        const char* text;
+    };
+    for (const Wind w :
+         {Wind{270, 0, 0, "CALM"}, Wind{270, 0.4f, 0, "CALM"}, Wind{3, 8, 0, "360/8"},
+          Wind{354, 8, 0, "350/8"}, Wind{355, 8, 0, "360/8"}, Wind{100, 7.4f, 15, "090/7"},
+          Wind{99, 7.5f, 15, "080/8"}, Wind{350, 12, -15, "010/12"}}) {
+        CAPTURE(w.fromTrueDeg);
+        CAPTURE(w.kt);
+        RadioFacts f = facts(RadioCallKind::ClearedToLand, "EUG", "N1", "9");
+        radioWind({w.fromTrueDeg, w.kt}, w.magVarDeg, f.windFromMagDeg, f.windKt);
+        CHECK(rows(f).first == "EUG TOWER: N1, 9 CLEARED TO LAND, WIND " + std::string(w.text));
+    }
+}
+
+TEST_CASE("radio: the words of every call") {
+    const auto tower = [](RadioCallKind k) { return facts(k, "PORTLAND", "ALASKA 452", "28R"); };
+    const auto self = [](RadioCallKind k) { return facts(k, "NORTH BEND", "SKYHAWK 52B", "31"); };
+    const auto check = [](const RadioFacts& f, const char* first, const char* second) {
+        const auto r = rows(f);
+        CHECK(r.first == first);
+        CHECK(r.second == second);
+    };
+    RadioFacts f = tower(RadioCallKind::OnFinal);
+    check(f, "PORTLAND TOWER, ALASKA 452, FINAL 28R", "");
+    f.miles = 6;
+    check(f, "PORTLAND TOWER, ALASKA 452, 6 MILE FINAL 28R", "");
+    f.ils = true;
+    check(f, "PORTLAND TOWER, ALASKA 452, ILS 28R", "");
+    check(facts(RadioCallKind::OnFinal, "SOUTHWEST OREGON", "FRONTIER FLIGHT 4999", "28R"),
+          "SOUTHWEST OREGON TOWER, FRONTIER FLIGHT 4999", "FINAL 28R");
+
+    f = tower(RadioCallKind::ClearedToLand);
+    f.number = 1;
+    f.windFromMagDeg = 280;
+    f.windKt = 8;
+    check(f, "TOWER: ALASKA 452, 28R CLEARED TO LAND, WIND 280/8",
+          "CLEARED TO LAND 28R, ALASKA 452");
+    f.number = 2;
+    check(f, "TOWER: ALASKA 452, NUMBER 2, 28R CLEARED TO LAND", "CLEARED TO LAND 28R, ALASKA 452");
+    f.number = 0;
+    f.option = true;
+    check(f, "ALASKA 452, 28R CLEARED FOR THE OPTION, WIND 280/8",
+          "CLEARED OPTION 28R, ALASKA 452");
+
+    f = tower(RadioCallKind::LineUpAndWait);
+    check(f, "PORTLAND TOWER: ALASKA 452, 28R LINE UP AND WAIT",
+          "LINE UP AND WAIT 28R, ALASKA 452");
+    say(f, RadioPlayer::OnFinal, "SKYHAWK");
+    check(f, "ALASKA 452, 28R LINE UP AND WAIT, SKYHAWK ON FINAL",
+          "LINE UP AND WAIT 28R, ALASKA 452");
+    check(tower(RadioCallKind::ClearedForTakeoff), "TOWER: ALASKA 452, 28R CLEARED FOR TAKEOFF",
+          "CLEARED FOR TAKEOFF 28R, ALASKA 452");
+    f = tower(RadioCallKind::GoAround);
+    check(f, "PORTLAND TOWER: ALASKA 452, GO AROUND", "GOING AROUND, ALASKA 452");
+    say(f, RadioPlayer::OnRunway, "SKYHAWK");
+    check(f, "TOWER: ALASKA 452, GO AROUND, SKYHAWK ON RUNWAY", "GOING AROUND, ALASKA 452");
+    check(tower(RadioCallKind::ExitRunway), "PORTLAND TOWER: ALASKA 452, EXIT 28R WHEN ABLE",
+          "EXITING 28R, ALASKA 452");
+
+    const char* who = "NORTH BEND TRAFFIC, SKYHAWK 52B";
+    check(self(RadioCallKind::EnteringPattern), who, "ENTERING LEFT DOWNWIND 31, NORTH BEND");
+    f = self(RadioCallKind::Downwind);
+    f.side = 1;
+    check(f, who, "RIGHT DOWNWIND 31, NORTH BEND");
+    check(self(RadioCallKind::Base), who, "LEFT BASE 31, NORTH BEND");
+    f = self(RadioCallKind::Final);
+    check(f, who, "FINAL 31, NORTH BEND");
+    f.miles = 8;
+    check(f, who, "8 MILE FINAL 31, NORTH BEND");
+    check(self(RadioCallKind::ClearOfRunway), who, "CLEAR OF 31, NORTH BEND");
+    check(self(RadioCallKind::TakingRunway), who, "TAKING RUNWAY 31, NORTH BEND");
+    f = self(RadioCallKind::GoingAround);
+    say(f, RadioPlayer::OnRunway, "SKYHAWK");
+    check(f, who, "GOING AROUND 31, SKYHAWK ON RUNWAY, NORTH BEND");
+}
+
+TEST_CASE("radio: every call fits with the longest names") {
+    const char* station = "SOUTHWEST OREGON";
+    for (const char* sign : {"SOUTHERN AIRWAYS 999999", "FRONTIER FLIGHT 4999"}) {
+        for (int k = 0; k < kRadioCallKinds; ++k) {
+            for (const RadioPlayer player :
+                 {RadioPlayer::NotSaid, RadioPlayer::OnFinal, RadioPlayer::OnRunway}) {
+                for (const bool option : {false, true}) {
+                    RadioFacts f = facts(kind(k), station, sign, "28R");
+                    f.side = 1;
+                    f.miles = 8;
+                    f.number = 12;
+                    f.option = option;
+                    f.windFromMagDeg = 360;
+                    f.windKt = 45;
+                    say(f, player, "TWIN CESSNA");
+                    RadioText t;
+                    radioText(f, t);
+                    CAPTURE(radioCallKindName(f.kind));
+                    CAPTURE(t.rows[0].text);
+                    CAPTURE(t.rows[1].text);
+                    std::string all;
+                    for (const RadioText::Row& row : t.rows) {
+                        const std::string text = row.text;
+                        CHECK(text.size() <= kRadioRowChars);
+                        all += text + " | ";
+                        for (const char* c = row.text; *c != 0;)
+                            CHECK(StrokeFont::hasGlyph(StrokeFont::decodeUtf8(c)));
+                        if (row.stationLen == 0) continue;
+                        const std::string marked =
+                            text.substr(static_cast<std::size_t>(row.stationAt),
+                                        static_cast<std::size_t>(row.stationLen));
+                        const bool named = marked == "TOWER" || marked == station ||
+                                           marked == std::string(station) + " TOWER" ||
+                                           marked == std::string(station) + " TRAFFIC";
+                        CHECK_MESSAGE(named, marked);
+                    }
+                    CHECK(t.rows[0].text[0] != 0);
+                    CHECK((t.rows[1].text[0] != 0) ==
+                          (f.kind != RadioCallKind::OnFinal || std::string(sign).size() > 18));
+                    CHECK(all.find(sign) != std::string::npos);
+                    // "GO AROUND" names no runway.
+                    if (f.kind != RadioCallKind::GoAround)
+                        CHECK(all.find("28R") != std::string::npos);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("radio: a station name is cut to sixteen letters") {
+    const auto cut = [](std::string_view name) {
+        char out[kRadioNameLen];
+        radioStationName(name, out);
+        return std::string(out);
+    };
+    Airport a;
+    a.name = "Portland-Hillsboro Airport";
+    CHECK(cut(radioName(a)) == "HILLSBORO");
+    CHECK(cut("Portland/Hillsboro") == "HILLSBORO");
+    CHECK(cut("SOUTHWEST OREGON") == "SOUTHWEST OREGON");
+    CHECK(cut("  North - Bend ") == "NORTH BEND");
+    CHECK(cut("ABCDEFGHIJKLMNOPQRSTUVWXYZABCD") == "ABCDEFGHIJKLMNOP");
+    CHECK(cut("FIELD ABCDEFGHIJKLMNOPQRSTUVWXYZ") == "ABCDEFGHIJKLMNOP");
+    CHECK(cut("") == "");
+}
+
+TEST_CASE("radio: every aircraft of the game has a name others call it") {
+    const Paths paths = Paths::resolve({});
+    int profiles = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(paths.asset("assets/aircraft"))) {
+        if (entry.path().extension() != ".ini") continue;
+        ++profiles;
+        const std::string id = entry.path().stem().string();
+        std::string upper = id;
+        for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        char name[kRadioTypeLen];
+        radioTypeName(id, name);
+        CAPTURE(id);
+        CHECK(std::string(name) != upper.substr(0, kRadioTypeLen - 1));
+    }
+    CHECK(profiles >= 10);
+    char name[kRadioTypeLen];
+    radioTypeName("C172P", name);
+    CHECK(std::string(name) == "SKYHAWK");
+    radioTypeName("some-new-glider", name);
+    CHECK(std::string(name) == "SOME-NEW-GLI");
+}
+
+TEST_CASE("radio: the setting's names") {
+    for (const RadioChatter c : {RadioChatter::Full, RadioChatter::Key, RadioChatter::Off}) {
+        RadioChatter out = RadioChatter::Full;
+        CHECK(parseRadioChatter(radioChatterName(c), out));
+        CHECK(out == c);
+    }
+    RadioChatter out = RadioChatter::Key;
+    CHECK_FALSE(parseRadioChatter("loud", out));
+    CHECK(out == RadioChatter::Key);
+}
+
+// ---- the queue ----------------------------------------------------------------------------------
+
+TEST_CASE("radio: the queue says the most important first, then the oldest") {
+    RadioQueue q;
+    q.add(callOf(1), 2, 0.0);
+    q.add(callOf(2), 1, 0.1);
+    q.add(callOf(3), 1, 0.2);
+    std::vector<std::uint32_t> order;
+    RadioCall out;
+    for (double t = 0.3; t < 9; t += 0.1) {
+        if (!q.next(t, false, yes, out)) continue;
+        order.push_back(out.aircraftId);
+        q.begin(out, t, 0);
+    }
+    CHECK(order == std::vector<std::uint32_t>{2, 3, 1});
+}
+
+TEST_CASE("radio: three calls wait, and the least important goes") {
+    RadioQueue q;
+    q.add(callOf(1), 1, 0);
+    q.add(callOf(2), 2, 1);
+    q.add(callOf(3), 2, 2);
+    q.add(callOf(4), 2, 3);  // among equals the oldest goes: 2
+    CHECK(q.waiting() == 3);
+    CHECK(dropped(q, RadioDrop::Full) == 1);
+    q.add(callOf(5), 0, 4);  // 3 goes
+    q.add(callOf(6), 2, 5);  // 4 goes: it is as unimportant, and older
+    q.add(callOf(7), 1, 6);  // 6 goes
+    q.add(callOf(8), 2, 7);  // the new one is the least important
+    CHECK(dropped(q, RadioDrop::Full) == 5);
+    std::vector<std::uint32_t> left;
+    RadioCall out;
+    while (q.next(8, false, yes, out)) left.push_back(out.aircraftId);
+    CHECK(left == std::vector<std::uint32_t>{5, 1, 7});
+}
+
+TEST_CASE("radio: the queue's limits") {
+    RadioQueue q;
+    RadioCall out;
+    SUBCASE("a call is too old after 10 s") {
+        q.add(callOf(1), 0, 0);
+        CHECK(q.next(10.0, false, yes, out));
+        q.add(callOf(2), 0, 10);
+        CHECK_FALSE(q.next(20.1, false, yes, out));
+        CHECK(dropped(q, RadioDrop::Old) == 1);
+    }
+    SUBCASE("4 s after the talk has ended") {
+        q.add(callOf(1), 0, 0);
+        REQUIRE(q.next(0, false, yes, out));
+        q.begin(out, 0, 3);
+        q.add(callOf(2), 0, 0);
+        CHECK_FALSE(q.next(6.9, false, yes, out));
+        CHECK(q.next(7.0, false, yes, out));
+    }
+    SUBCASE("5 in any 60 s") {
+        for (std::uint32_t i = 1; i <= 5; ++i) {
+            q.add(callOf(i), 0, 8.0 * i);
+            REQUIRE(q.next(8.0 * i, false, yes, out));
+            q.begin(out, 8.0 * i, 1);
+        }
+        q.add(callOf(6), 0, 60);
+        CHECK_FALSE(q.next(67.9, false, yes, out));
+        CHECK(q.next(68.0, false, yes, out));
+    }
+    SUBCASE("20 s between two about one aircraft") {
+        q.add(callOf(1, 1), 0, 0);
+        REQUIRE(q.next(0, false, yes, out));
+        q.begin(out, 0, 1);
+        q.add(callOf(1, 2), 0, 12);
+        q.add(callOf(2, 3), 2, 12);
+        REQUIRE(q.next(12, false, yes, out));
+        CHECK(out.aircraftId == 2);
+        q.begin(out, 12, 1);
+        CHECK_FALSE(q.next(19.9, false, yes, out));
+        REQUIRE(q.next(20, false, yes, out));
+        CHECK(out.serial == 2);
+    }
+    SUBCASE("newer of the same aircraft replaces older") {
+        q.add(callOf(1, 1), 0, 0);
+        q.add(callOf(1, 2), 0, 1);
+        CHECK(q.waiting() == 1);
+        CHECK(dropped(q, RadioDrop::Newer) == 1);
+        REQUIRE(q.next(1, false, yes, out));
+        CHECK(out.serial == 2);
+    }
+    SUBCASE("silence keeps a call waiting, and it is counted when that was too long") {
+        q.add(callOf(1), 0, 0);
+        CHECK_FALSE(q.next(5, true, yes, out));
+        CHECK(q.waiting() == 1);
+        CHECK_FALSE(q.next(10.1, true, yes, out));
+        CHECK(dropped(q, RadioDrop::Silenced) == 1);
+        CHECK(dropped(q, RadioDrop::Old) == 0);
+    }
+    SUBCASE("what is no longer true at its turn is dropped, and the next one asked") {
+        q.add(callOf(1), 0, 0);
+        q.add(callOf(2), 1, 0);
+        REQUIRE(q.next(1, false, [](const RadioCall& c) { return c.aircraftId != 1; }, out));
+        CHECK(out.aircraftId == 2);
+        CHECK(dropped(q, RadioDrop::Untrue) == 1);
+        CHECK(q.waiting() == 0);
+    }
+    SUBCASE("drop all") {
+        q.add(callOf(1), 0, 0);
+        q.add(callOf(2), 0, 0);
+        q.dropAll(RadioDrop::OtherField);
+        CHECK(q.waiting() == 0);
+        CHECK(dropped(q, RadioDrop::OtherField) == 2);
+        CHECK(q.counts().droppedCount() == 2);
+        CHECK(std::string(radioDropName(RadioDrop::OtherField)) == "other field");
+        q.clear();
+        CHECK(q.counts().droppedCount() == 0);
+    }
+}
+
+// ---- on a working airport -----------------------------------------------------------------------
+
+TEST_CASE("radio: pilots at an untowered field announce themselves") {
+    std::set<RadioCallKind> all;
+    int inOrder = 0;
+    unsigned said = 0;
+    for (std::uint32_t seed = 1; seed <= 3; ++seed) {
+        Air air(oneAirport(false));
+        air.standAt(0, -5);  // near enough for arrivals by the 45 to the downwind to appear
+        air.start(RadioChatter::Full, seed);
+        std::map<std::uint32_t, std::vector<RadioCallKind>> of;
+        for (int i = 0; i < 18000; ++i) {
+            const unsigned was = air.radio.count();
+            air.tick();
+            if (air.radio.count() == was) continue;
+            checkShown(air, air.radio.log(0));
+            of[air.radio.log(0).call.aircraftId].push_back(air.radio.log(0).call.kind);
+        }
+        for (const auto& [id, kinds] : of) {
+            for (std::size_t i = 2; i < kinds.size(); ++i)
+                inOrder += kinds[i - 2] == RadioCallKind::Downwind &&
+                           kinds[i - 1] == RadioCallKind::Base && kinds[i] == RadioCallKind::Final;
+        }
+        for (const RadioExchange& e : air.said) CHECK_FALSE(withTower(e.call.kind));
+        const std::set<RadioCallKind> kinds = kindsOf(air.said);
+        all.insert(kinds.begin(), kinds.end());
+        said += air.radio.count();
+        MESSAGE("seed ", seed, ": ", air.radio.count(), " said, ",
+                air.radio.counts().droppedCount(), " dropped");
+    }
+    for (const RadioCallKind k :
+         {RadioCallKind::EnteringPattern, RadioCallKind::Downwind, RadioCallKind::Base,
+          RadioCallKind::Final, RadioCallKind::ClearOfRunway, RadioCallKind::TakingRunway}) {
+        CAPTURE(std::string(radioCallKindName(k)));
+        CHECK(all.count(k) == 1);
+    }
+    CHECK(inOrder > 0);
+    CHECK(said > 30);
+}
+
+TEST_CASE("radio: an open tower is called and clears") {
+    std::set<RadioCallKind> all;
+    for (std::uint32_t seed = 1; seed <= 3; ++seed) {
+        Air air(oneAirport(true));
+        air.start(RadioChatter::Full, seed);
+        for (int i = 0; i < 18000; ++i) {
+            const unsigned was = air.radio.count();
+            air.tick();
+            if (air.radio.count() != was) checkShown(air, air.radio.log(0));
+        }
+        for (const RadioExchange& e : air.said) CHECK(withTower(e.call.kind));
+        const std::set<RadioCallKind> kinds = kindsOf(air.said);
+        all.insert(kinds.begin(), kinds.end());
+        MESSAGE("seed ", seed, ": ", air.radio.count(), " said, ",
+                air.radio.counts().droppedCount(), " dropped");
+    }
+    for (const RadioCallKind k : {RadioCallKind::OnFinal, RadioCallKind::ClearedToLand,
+                                  RadioCallKind::ClearedForTakeoff, RadioCallKind::ExitRunway}) {
+        CAPTURE(radioCallKindName(k));
+        CHECK(all.count(k) == 1);
+    }
+}
+
+TEST_CASE("radio: never more often than the limits, and never one event twice") {
+    Air air(oneAirport(true));
+    air.start(RadioChatter::Full);
+    air.run(1800);
+    REQUIRE(air.said.size() > 20);
+    std::set<std::uint32_t> serials;
+    for (std::size_t i = 0; i < air.said.size(); ++i) {
+        const RadioExchange& e = air.said[i];
+        CHECK(serials.insert(e.call.serial).second);
+        CHECK(e.startS - e.call.eventS <= kRadioMaxAgeS + 0.01);
+        if (i > 0) CHECK(e.startS - air.said[i - 1].startS >= air.said[i - 1].talkS + 3.99);
+        if (i >= kRadioPerMinute) CHECK(e.startS - air.said[i - kRadioPerMinute].startS >= 59.99);
+        for (std::size_t j = 0; j < i; ++j)
+            if (air.said[j].call.aircraftId == e.call.aircraftId)
+                CHECK(e.startS - air.said[j].startS >= kRadioAircraftGapS - 0.01);
+    }
+}
+
+TEST_CASE("radio: a go-around before its turn drops the old call") {
+    for (const bool tower : {false, true}) {
+        CAPTURE(tower);
+        Air air(oneAirport(tower));
+        air.start(RadioChatter::Off);
+        RadioWatch watch;
+        watch.configure(air.radioConditions());
+        RadioWatch::Calls calls;
+        const RadioCallKind landing = tower ? RadioCallKind::ClearedToLand : RadioCallKind::Final;
+        const RadioCallKind away = tower ? RadioCallKind::GoAround : RadioCallKind::GoingAround;
+        RadioCall old;
+        const auto scene = [&] { return RadioScene{air.system, air.flow, air.me, air.t}; };
+        const auto step = [&] {
+            air.flowTick();
+            return watch.update(scene(), calls);
+        };
+        for (int i = 0; i < 20000 && old.serial == 0; ++i) {
+            const int n = step();
+            for (int k = 0; k < n; ++k)
+                if (calls[static_cast<std::size_t>(k)].kind == landing)
+                    old = calls[static_cast<std::size_t>(k)];
+        }
+        REQUIRE(old.serial != 0);
+        CHECK(watch.stillTrue(old, scene()));
+        const int slot = air.system.slotOf(old.aircraftId);
+        const int before = air.flow.aircraft(slot).goArounds;
+        air.standOnRunway(600, 0);  // the player rolls onto the runway and stays
+        bool called = false;
+        for (int i = 0; i < 6000 && !called; ++i) {
+            const int n = step();
+            for (int k = 0; k < n; ++k) {
+                const RadioCall& c = calls[static_cast<std::size_t>(k)];
+                if (c.aircraftId != old.aircraftId || c.kind != away) continue;
+                called = true;
+                CHECK(watch.stillTrue(c, scene()));
+                RadioFacts f;
+                watch.facts(c, scene(), f);
+                CHECK(f.player == RadioPlayer::OnRunway);
+                CHECK(std::string(f.playerType) == "SKYHAWK");
+            }
+        }
+        CHECK(called);
+        // High up it is breaking off, which the flow does not count.
+        CHECK(air.flow.aircraft(slot).goArounds >= before);
+        RadioQueue q;
+        q.add(old, 0, air.t);
+        RadioCall out;
+        CHECK_FALSE(q.next(
+            air.t, false, [&](const RadioCall& c) { return watch.stillTrue(c, scene()); }, out));
+        CHECK(dropped(q, RadioDrop::Untrue) == 1);
+    }
+}
+
+TEST_CASE("radio: the style changes when the tower closes and when it opens") {
+    // Local time at 122 W in June is UTC - 7: the tower's hours end and begin at sim time 600 s.
+    for (const bool closing : {true, false}) {
+        CAPTURE(closing);
+        Air air(oneAirport(true, "0700-2100"));
+        air.conditions.startUtc = world::UtcTime{2026, 6, 21, closing ? 3 : 13, 50, 0};
+        air.start(RadioChatter::Full);
+        air.run(1500);
+        int before = 0, after = 0;
+        for (const RadioExchange& e : air.said) {
+            if (std::fabs(e.startS - 600) < 2) continue;
+            const bool open = closing == (e.startS < 600);
+            CAPTURE(e.startS);
+            CAPTURE(e.text.rows[0].text);
+            CHECK(withTower(e.call.kind) == open);
+            (e.startS < 600 ? before : after) += 1;
+        }
+        CHECK(before > 0);
+        CHECK(after > 0);
+    }
+}
+
+TEST_CASE("radio: key is the player's runway and the aircraft near by") {
+    unsigned full = 0, key = 0;
+    for (const RadioChatter chatter : {RadioChatter::Full, RadioChatter::Key}) {
+        Air air(oneAirport(false));
+        air.standAt(0, -6);
+        air.start(chatter);
+        for (int i = 0; i < 12000; ++i) {
+            const unsigned was = air.radio.count();
+            air.tick();
+            if (air.radio.count() == was || chatter != RadioChatter::Key) continue;
+            const TrafficAircraft* a = air.aircraft(air.radio.log(0).call.aircraftId);
+            REQUIRE(a != nullptr);
+            CHECK(air.nmFromMe(a->cur) < kRadioNearNm + 0.5);  // it waits up to 10 s
+        }
+        (chatter == RadioChatter::Full ? full : key) = air.radio.count();
+    }
+    CHECK(key < full);
+    // Beside the runway, holding short of it: its calls come from as far as they are made.
+    Air air(oneAirport(false));
+    air.standOnRunway(0, 60);
+    air.start(RadioChatter::Key);
+    double farthestNm = 0;
+    for (int i = 0; i < 12000; ++i) {
+        const unsigned was = air.radio.count();
+        air.tick();
+        if (air.radio.count() == was) continue;
+        farthestNm =
+            std::max(farthestNm, air.nmFromMe(air.aircraft(air.radio.log(0).call.aircraftId)->cur));
+    }
+    CHECK(farthestNm > kRadioNearNm);
+}
+
+TEST_CASE("radio: off does nothing, and keeps the log") {
+    Air air(oneAirport(true));
+    air.start(RadioChatter::Off);
+    air.run(600);
+    CHECK(air.radio.count() == 0);
+    CHECK(air.radio.counts().said == 0);
+    CHECK(air.radio.counts().droppedCount() == 0);
+    CHECK(air.radio.shown() == nullptr);
+    CHECK(air.radio.station() == -1);
+
+    air.radio.setChatter(RadioChatter::Full);
+    while (!air.radio.shown() && air.t < 1800) air.tick();
+    REQUIRE(air.radio.shown());
+    const unsigned count = air.radio.count();
+    air.radio.setChatter(RadioChatter::Off);
+    CHECK(air.radio.shown() == nullptr);
+    air.run(300);
+    CHECK(air.radio.count() == count);
+    CHECK(air.radio.logCount() > 0);
+}
+
+TEST_CASE("radio: what is shown stays for as long as it takes to say and 3 s more") {
+    Air air(oneAirport(true));
+    air.start(RadioChatter::Full);
+    while (air.radio.count() == 0 && air.t < 600) air.tick();
+    REQUIRE(air.radio.shown());
+    const RadioExchange e = *air.radio.shown();
+    CHECK(e.talkS == doctest::Approx(std::max(2.5, e.text.chars() / 14.0)));
+    while (air.radio.shown() && air.radio.count() == 1) air.tick();
+    CHECK(air.t >= e.endS());  // the first tick from then on
+    CHECK(air.t < e.endS() + kTrafficTickS);
+}
+
+TEST_CASE("radio: the aircraft of a call shown stays for 60 s") {
+    Air air(oneAirport(true));
+    air.start(RadioChatter::Full);
+    for (int i = 0; i < 6000; ++i) {
+        const unsigned was = air.radio.count();
+        air.tick();
+        if (air.radio.count() == was) continue;
+        const TrafficAircraft* a = air.aircraft(air.radio.log(0).call.aircraftId);
+        REQUIRE(a != nullptr);
+        CHECK(a->pinnedUntilS >= air.t + kRadioPinS - 0.01);
+    }
+    CHECK(air.radio.count() > 0);
+}
+
+TEST_CASE("radio: the log has the last ten, the newest first") {
+    Air air(oneAirport(true));
+    air.start(RadioChatter::Full);
+    while (air.radio.count() < 14 && air.t < 3600) air.tick();
+    REQUIRE(air.radio.count() == 14);
+    CHECK(air.radio.logCount() == kRadioLog);
+    for (int i = 0; i < kRadioLog; ++i)
+        CHECK(air.radio.log(i).call.serial ==
+              air.said[static_cast<std::size_t>(13 - i)].call.serial);
+    air.radio.reset(air.radioConditions());
+    CHECK(air.radio.logCount() == 0);
+    CHECK(air.radio.count() == 14);
+    CHECK(air.radio.shown() == nullptr);
+}
+
+TEST_CASE("radio: silent while the GPWS talks and above 1x") {
+    for (const bool warp : {false, true}) {
+        CAPTURE(warp);
+        Air air(oneAirport(true));
+        air.gpws = !warp;
+        air.timeScale = warp ? 2 : 1;
+        air.start(RadioChatter::Full);
+        air.run(900);
+        CHECK(air.radio.count() == 0);
+        CHECK(air.radio.counts().dropped[static_cast<std::size_t>(RadioDrop::Silenced)] > 0);
+        air.gpws = false;
+        air.timeScale = 1;
+        air.run(300);
+        CHECK(air.radio.count() > 0);
+    }
+}
+
+TEST_CASE("radio: silent from 200 ft on the player's landing until it has rolled out") {
+    Air air(oneAirport(true));
+    air.start(RadioChatter::Full);
+    const auto silentFor = [&](double seconds) {
+        const unsigned was = air.radio.count();
+        air.run(seconds);
+        return air.radio.count() == was;
+    };
+    const auto fly = [&](float aglFt, float vsFpm, bool onFinal) {
+        air.me.onGround = false;
+        air.me.altMslFt = air.me.altAglFt = aglFt;
+        air.me.vsFpm = vsFpm;
+        air.me.gsKt = 0;  // it only says where it is
+        air.onFinal = onFinal;
+    };
+    const auto roll = [&](float gsKt) {
+        air.me.onGround = true;
+        air.me.altMslFt = air.me.altAglFt = 0;
+        air.me.vsFpm = 0;
+        air.me.gsKt = gsKt;
+        air.onFinal = false;
+    };
+    CHECK_FALSE(silentFor(300));
+    fly(150, -500, true);
+    CHECK(silentFor(200));
+    fly(100, -500, false);  // over the threshold
+    CHECK(silentFor(200));
+    roll(60);
+    CHECK(silentFor(200));
+    roll(30);
+    CHECK_FALSE(silentFor(300));
+    fly(150, -500, true);
+    CHECK(silentFor(100));
+    fly(150, 700, false);  // away again
+    CHECK_FALSE(silentFor(300));
+    fly(150, -500, true);
+    CHECK(silentFor(100));
+    fly(400, 0, false);
+    CHECK_FALSE(silentFor(300));
+}
+
+TEST_CASE("radio: silent with no airport in use") {
+    Air air(oneAirport(true));
+    air.start(RadioChatter::Full, 1, 0);  // no runway_flow: that airport would stay in use
+    air.run(300);
+    const unsigned count = air.radio.count();
+    REQUIRE(count > 0);
+    air.standAt(0, -80);
+    air.run(60);  // the flow looks around every few seconds
+    CHECK(air.radio.station() == -1);
+    const unsigned away = air.radio.count();
+    air.run(600);
+    CHECK(air.radio.count() == away);
+}
+
+TEST_CASE("radio: the frequency is the nearest field's, and a change drops what waits") {
+    VectorNavDb db = oneAirport(true);
+    db.add("KBBB", at(10, 0), AirportType::Large);
+    addRunway(db.airports.back(), 90, 10000, true);
+    db.airports.back().ops = {"BRAVO", "24", "", 0, 0, 0, 0, 0, {}};
+    Air air(std::move(db));
+    air.destination = &air.db.airports[1];
+    air.standAt(2, -5);
+    air.start(RadioChatter::Full);
+    const auto station = [&] {
+        const int i = air.radio.station();
+        return i < 0 ? std::string() : std::string(air.radio.watch().field(i).name);
+    };
+    air.gpws = true;  // calls wait
+    air.run(120);
+    CHECK(station() == "ALPHA");
+    air.standAt(5.5, -5);  // 1 NM nearer to the other one is not enough
+    air.run(30);
+    CHECK(station() == "ALPHA");
+    const auto other = [&] {
+        return air.radio.counts().dropped[static_cast<std::size_t>(RadioDrop::OtherField)];
+    };
+    CHECK(other() == 0);
+    bool changed = false;
+    for (int i = 0; i < 6000 && !changed; ++i) {
+        // Over and back until a call was waiting at a change.
+        air.standAt(i / 100 % 2 ? 9 : 1, -5);
+        air.tick();
+        changed = other() > 0;
+    }
+    CHECK(changed);
+    air.standAt(9, -5);
+    air.gpws = false;
+    air.run(600);
+    CHECK(station() == "BRAVO");
+    CHECK(air.radio.count() > 0);
+    CHECK(std::string(air.radio.log(0).facts.station) == "BRAVO");
+}
+
+TEST_CASE("radio: a tick allocates nothing once the airports are known") {
+    for (const bool tower : {false, true}) {
+        Air air(oneAirport(tower));
+        air.start(RadioChatter::Full);
+        air.run(1);
+        std::size_t allocations = 0;
+        double totalUs = 0, worstUs = 0;
+        constexpr int kTicks = 12000;
+        for (int i = 0; i < kTicks; ++i) {
+            air.flowTick();
+            const RadioInputs in{air.me, air.t, 1, false, false};
+            const std::size_t before = fsim::test::allocationCount();
+            const auto from = std::chrono::steady_clock::now();
+            air.radio.tick(air.system, air.flow, in);
+            const std::chrono::duration<double, std::micro> took =
+                std::chrono::steady_clock::now() - from;
+            allocations += fsim::test::allocationCount() - before;
+            totalUs += took.count();
+            worstUs = std::max(worstUs, took.count());
+        }
+        CHECK(allocations == 0);
+        CHECK(air.radio.count() > 0);
+        MESSAGE("Radio::tick: ", totalUs / kTicks, " us on average, ", worstUs, " us at most");
+    }
+}
+
+// ---- inside the simulation ----------------------------------------------------------------------
+
+TEST_CASE("radio: the simulation has none until it is set") {
+    fsim::test::SimFixture f;
+    REQUIRE_MESSAGE(f.initFile("traffic_flow_xtst.ini"), f.error);
+    CHECK(f.sim.radio().chatter() == RadioChatter::Off);
+    f.run(300);
+    CHECK(f.sim.radio().count() == 0);
+    CHECK(f.sim.radioCall() == nullptr);
+}
+
+TEST_CASE("radio: the simulation's calls, and none after a crash") {
+    fsim::test::SimFixture f;
+    f.sim.setRadioChatter(RadioChatter::Key);
+    REQUIRE_MESSAGE(f.initFile("traffic_flow_xtst.ini"), f.error);
+    int steps = 0;
+    for (; steps < 600 * kSimHz && !f.sim.radioCall(); ++steps) f.sim.stepOnce();
+    REQUIRE(f.sim.radioCall() != nullptr);
+    CHECK(f.sim.radioCall()->text.rows[0].text[0] != 0);
+    CHECK(f.sim.radio().count() == 1);
+    f.run(120);
+    CHECK(f.sim.radio().count() > 1);
+
+    // The GPWS keeps it quiet for as long as the app says so.
+    f.sim.setRadioQuiet(true);
+    const unsigned count = f.sim.radio().count();
+    f.run(120);
+    CHECK(f.sim.radio().count() == count);
+    f.sim.setRadioQuiet(false);
+
+    for (; steps < 3600 * kSimHz && !f.sim.radioCall(); ++steps) f.sim.stepOnce();
+    REQUIRE(f.sim.radioCall() != nullptr);
+    f.sim.flightModel().crash("test");
+    REQUIRE(f.sim.aircraft().crashed);
+    CHECK(f.sim.radioCall() == nullptr);
+}
