@@ -485,3 +485,16 @@ cd build
 FSIM_LONG_TESTS=1 ./flightsim_tests -tc="ground acceptance:*"
 FSIM_PACK=<data dir> ./flightsim_tests -tc="ground acceptance: the real pack" -ns
 ```
+
+So has the radio (A7), `tests/traffic/radioTruthTest.cpp`. A checker that shares no code with the radio
+reads the rows as a player would and compares them with the aircraft of that tick; then it watches
+whether what was said comes true. A player flies patterns, lands, passes low and parks beside the
+runways. CI runs 5 seeds, six hours of sim time in about 3 s. All 45 seeds, one seed with every
+exchange printed, and a real pack:
+
+```bash
+cd build
+FSIM_LONG_TESTS=1 ./flightsim_tests -tc="radio truth: soak"
+FSIM_RADIO_SEED=7 FSIM_RADIO_TRACE=1 ./flightsim_tests -tc="radio truth: soak"
+FSIM_PACK=<data dir> ./flightsim_tests -tc="radio truth: the real pack" -ns
+```
