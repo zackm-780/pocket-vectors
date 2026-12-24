@@ -11,7 +11,6 @@ namespace fsim::traffic {
 namespace {
 
 constexpr int kGatePlans = 2;        // planned for one departure, at most (70 to 290 us each)
-constexpr int kMaxTypes = 32;        // bits of a runway end's mask
 constexpr double kStillFinalNm = 3;  // the approach a nominal landing is worked out from
 constexpr double kLineUpKt = 8;      // as GroundPlan's way ends
 constexpr double kBrakeMps2 = 2;     // on the runway
@@ -54,7 +53,7 @@ void AirportGround::open(int field, const Airport& airport, const FieldRunways& 
     types_ = &traffic.type(0);
     world::Pt2 keep;
     if (hasStart_) keep = world::LocalFrame(airport.latDeg, airport.lonDeg).toLocal(start_);
-    flow_->beginOpen(field, airport, runways, types_, std::min(traffic.typeCount(), kMaxTypes),
+    flow_->beginOpen(field, airport, runways, types_, std::min(traffic.typeCount(), kMaskTypes),
                      terrain, hasStart_ ? &keep : nullptr);
     while (atOnce && opening(field)) step(traffic);
 }
@@ -95,7 +94,7 @@ std::uint32_t AirportGround::endTypes(int field, int runway, const TrafficSystem
     const Runway& r = field_(field).runways->airport()->runways[static_cast<std::size_t>(runway)];
     const GroundFlow::Gates gates = flow_->gates(field, runway);
     std::uint32_t bits = 0;
-    for (int t = 0; gates.count > 0 && t < std::min(traffic.typeCount(), kMaxTypes); ++t) {
+    for (int t = 0; gates.count > 0 && t < std::min(traffic.typeCount(), kMaskTypes); ++t) {
         const TrafficType& type = traffic.type(t);
         if (r.lengthFt < type.minRunwayFt || (type.hardRunwayOnly && !r.hard)) continue;
         bool goes = false;

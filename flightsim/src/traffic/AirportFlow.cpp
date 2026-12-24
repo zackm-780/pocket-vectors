@@ -188,7 +188,6 @@ struct AirportFlow::Impl {
     AirPath scratch;
     FlightTrack probe, line;
     AirportGround ground;
-    GroundView groundView;
     std::array<GroundObstacle, kMaxTraffic> obstacles{};
 
     // Of the running call.
@@ -402,7 +401,7 @@ struct AirportFlow::Impl {
                            : std::max(now + 5, p.land.etaS + p.land.occS);
             break;
         case FlowPhase::Vacating: {
-            if (p.taxi) {  // until clearM, where advance() lets go of it
+            if (p.taxi) {  // until clearM, where follow() lets go of it
                 e.etaS = p.land.etaS;
                 e.clearS = now + ground.flow().secondsTo(slotOf(p), p.clearM);
                 break;
@@ -1485,14 +1484,18 @@ struct AirportFlow::Impl {
     void follow(Plane& p) {
         GroundFlow& flow = ground.flow();
         const int slot = slotOf(p);
-        if (p.phase == FlowPhase::LiningUp) flow.halt(slot, !mayGoOn(p));
+        bool goes = true;
+        if (p.phase == FlowPhase::LiningUp) {
+            goes = mayGoOn(p);
+            flow.halt(slot, !goes);
+        }
         p.pose = flow.pose(slot);
         const GroundMover& m = flow.mover(slot);
         if (p.phase == FlowPhase::TaxiingOut && m.wait == GroundWait::Released &&
             flow.nextCrossing(slot) < 0) {
             p.bookId = freeKey(p);
             enter(p, FlowPhase::HoldShort);
-        } else if (p.phase == FlowPhase::LiningUp && flow.arrived(slot)) {
+        } else if (p.phase == FlowPhase::LiningUp && goes && flow.arrived(slot)) {
             flow.stop(slot);
             p.taxi = false;
             p.touchAndGo = false;

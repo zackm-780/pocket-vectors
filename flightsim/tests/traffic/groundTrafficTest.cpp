@@ -328,6 +328,32 @@ TEST_CASE("ground traffic: a field whose taxiways serve no runway end has the tr
     CHECK(a.h->flow().totals().takeoffs > 0);
 }
 
+TEST_CASE("ground traffic: an airport that comes into use in flight") {
+    Scene w(kothLikeField(), kKothElevM);
+    PlayerView v = flying(at(0, 0), 3000, 120, 0).view;
+    v.latDeg = w.airport().latDeg - 30.0 / 60;  // 30 NM south, northbound
+    v.lonDeg = w.airport().lonDeg;
+    w.start(v);
+    CHECK_FALSE(w.h->flow().served(0, 0));
+    const auto fly = [&](double seconds) {
+        for (long i = std::lround(seconds / kTrafficTickS); i > 0; --i) {
+            destinationPoint(w.player.latDeg, w.player.lonDeg, w.player.trackTrueRad,
+                             ktToMps(w.player.gsKt) * kTrafficTickS, w.player.latDeg,
+                             w.player.lonDeg);
+            w.tick();
+        }
+    };
+    fly(900);  // overhead
+    CHECK(w.h->flow().served(0, 0));
+    CHECK(w.h->system().parked(0).count > 0);
+    CHECK(w.count.of("new > approach") + w.count.of("new > taxiing out") > 0);
+    INFO(w.summary());
+    w.checkRules();
+    fly(1800);  // far beyond: the field is closed
+    CHECK(w.h->system().parked(0).count == 0);
+    CHECK(w.broken.empty());
+}
+
 TEST_CASE("ground traffic: what a tick costs, and nothing is allocated") {
     const VectorNavDb db = only(fsim::testing::kpdxSizedAirport());
     const FlatTerrain terrain(kKpdxElevM);

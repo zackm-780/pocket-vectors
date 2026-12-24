@@ -15,6 +15,7 @@
 namespace fsim::traffic {
 
 constexpr double kExitKt = 40;  // a landing roll this slow can turn off
+constexpr int kMaskTypes = 32;  // bits of a runway end's mask
 
 class AirportGround {
 public:
@@ -43,7 +44,9 @@ public:
         return field_(field).types[static_cast<std::size_t>(runway)];
     }
     bool served(int field, int runway) const { return types(field, runway) != 0; }
-    bool canUse(int field, int runway, int type) const { return types(field, runway) >> type & 1u; }
+    bool canUse(int field, int runway, int type) const {
+        return type < kMaskTypes && (types(field, runway) >> type & 1u) != 0;
+    }
     bool networked(int field) const;  // any end is served
 
     // Whether one that comes onto the runway by this gate can take off from there.
