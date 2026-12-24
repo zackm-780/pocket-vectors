@@ -46,10 +46,56 @@ private:
         float tS = 0, inten = 0, chirp = 0, thumpPhase = 0, lp = 0;
     };
 
+    // S3: a gain that moves in a straight line across a chunk, so that nothing clicks.
+    struct Ramp {
+        float cur = 0, v = 0, step = 0;
+        void aim(float tgt, float invLen) {
+            v = cur;
+            step = (tgt - cur) * invLen;
+            cur = tgt;
+        }
+        bool on() const { return v != 0.0f || step != 0.0f; }
+        float next() { return v += step; }
+    };
+    // S3: the ground and weather voices. Gains are smoothed per chunk, then ramped per sample.
+    struct RollVoice {  // tyre rumble, and the joints between concrete slabs
+        Ramp body, joint;
+        float gain = 0, soft01 = 0;  // smoothed gain and the pavement 0 .. grass 1 blend
+        float coef = 0.05f, mid = 0, norm = 0, roughDepth = 0;
+        float roughStep = 0, jointStep = 0;  // phase per sample, from the distance rolled
+        float lp1 = 0, lp2 = 0;
+        float roughPhase = 0, roughTgt = 1, rough = 1;
+        float jointPhase = 0.5f, env = 0, envLp = 0, tonePhase = 0;
+    };
+    struct SquealVoice {
+        Ramp amp;
+        float gain = 0, gsKt = 0, freqHz = 1500, pitchState = 0, levelState = 0, phase = 0;
+    };
+    struct NoiseVoice {  // drag and reverse: low-passed noise
+        Ramp amp;
+        float gain = 0, lp1 = 0, lp2 = 0;
+    };
+    struct RainVoice {
+        Ramp amp;
+        float gain = 0, dropChance = 0, drop = 0, hiLp = 0, loLp = 0;
+    };
+
     void drainEvents();
     void startEvent(const AudioEvent& e);
     void updateChunk();
     float nextNoise();
+
+    // S3 voices. They draw from their own noise generator, so that the other voices sound the
+    // same sample for sample whether these are on or off.
+    float nextAmbientNoise();
+    void updateAmbient(const AudioParams& p, float kSlow, float kFast);
+    bool aimAmbient(float invLen);  // false: all silent for this chunk
+    float ambientSample();
+    float rollSample();
+    float squealSample();
+    float dragSample();
+    float reverseSample();
+    float rainSample();
 
     void startVoice(std::uint8_t clip, std::uint8_t priority, float gain);
     float nextVoiceSample();
@@ -101,11 +147,16 @@ private:
           bladePhase_[kMaxEngineVoices] = {}, roarLp_[kMaxEngineVoices] = {};
     float windLp_ = 0, gearPhase_ = 0, flapPhase_ = 0, hornPhase_ = 0, gearAm_ = 0, flapAm_ = 0;
     float gearNoiseLp_ = 0;
+    RollVoice roll_;
+    SquealVoice squeal_;
+    NoiseVoice drag_, reverse_;
+    RainVoice rain_;
     ToneSlot tones_[kToneSlots];
     TouchdownVoice td_[2];
     int tdNext_ = 0;
     float clickT_ = 1e9f;
     std::uint32_t rng_ = 0x12345678u;
+    std::uint32_t ambRng_ = 0x9E3779B9u;  // S3
 };
 
 // Minimal 16-bit mono WAV writer (offline renders). Returns false on IO failure.

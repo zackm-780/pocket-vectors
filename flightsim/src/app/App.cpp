@@ -20,12 +20,13 @@
 #include "app/RenderQuality.h"  // X3
 #include "app/Settings.h"       // P3
 #include "app/Simulation.h"
-#include "app/TimeScale.h"       // U4
-#include "audio/AudioControl.h"  // S1
-#include "audio/AudioEngine.h"   // S1
-#include "audio/Callouts.h"      // S2
-#include "audio/VoiceBank.h"     // S2
-#include "core/Baro.h"           // X1
+#include "app/TimeScale.h"        // U4
+#include "audio/AudioControl.h"   // S1
+#include "audio/AudioEngine.h"    // S1
+#include "audio/Callouts.h"       // S2
+#include "audio/GroundSurface.h"  // S3
+#include "audio/VoiceBank.h"      // S2
+#include "core/Baro.h"            // X1
 #include "core/FlatTerrain.h"
 #include "core/Log.h"
 #include "core/MessageQueue.h"  // P2
@@ -326,19 +327,30 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
     world::Clouds clouds(window.gl(), window.flavor());  // W7
     if (!clouds.init()) LOG_WARN("clouds: shader failed; no cloud layers");
     // W7: layers from the scenario, the clouds setting or the METAR, above the start airport.
+    float precipTopFtMsl = 0;  // S3: where the rain comes from, for its sound
     auto setClouds = [&]() {
         const Airport* ap = sim.navDb().findAirport(sim.scenario().airportIdent);
         const float fieldFt = ap ? static_cast<float>(ap->elevFt) : 0.0f;
-        const world::CloudDeck deck = world::resolveClouds(
-            sim.scenario().clouds, sim.metar(),
-            cloudModeForFlight(settings.clouds, sim.scenario()),  // U3: a chosen WEATHER wins
-            settings.cloudBaseFt, fieldFt);
+        const world::CloudMode mode =
+            cloudModeForFlight(settings.clouds, sim.scenario());  // U3: a chosen WEATHER wins
+        const world::CloudDeck deck = world::resolveClouds(sim.scenario().clouds, sim.metar(), mode,
+                                                           settings.cloudBaseFt, fieldFt);
         clouds.setDeck(deck, ap ? ap->latDeg : sim.aircraft().latDeg,
                        ap ? ap->lonDeg : sim.aircraft().lonDeg);
         if (deck.count > 0)
             LOG_INFO("clouds (%s): %d layer(s), lowest %s %.0f-%.0f ft", deck.source.c_str(),
                      deck.count, world::cloudCoverName(deck.layers[0].cover),
                      deck.layers[0].baseFtMsl, deck.layers[0].topFtMsl);
+        // S3: with CLOUDS OFF the drawn deck is empty, but the rain still falls from the weather's.
+        precipTopFtMsl = world::precipTopFtMsl(
+            mode == world::CloudMode::Off
+                ? world::resolveClouds(sim.scenario().clouds, sim.metar(), world::CloudMode::Auto,
+                                       settings.cloudBaseFt, fieldFt)
+                : deck,
+            fieldFt);
+        const world::Precip& precip = sim.weather().conditions().precip;
+        if (precip.any())
+            LOG_INFO("precipitation: %s below %.0f ft", world::precipName(precip), precipTopFtMsl);
     };
     setClouds();
     world::ExternalView externalView(window.gl(), window.flavor());  // V1
@@ -444,6 +456,7 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
     // --frames runs stay silent.
     audio::AudioEngine audioEngine;
     audio::AudioControl audioControl;
+    audio::GroundSurface groundSurface;  // S3
     audio::AudioParams audioParams;
     std::vector<audio::AudioEvent> audioEvents;
     audioEvents.reserve(16);
@@ -870,6 +883,13 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
             ain.paused = state != AppState::Flying;
             ain.volumePct = settings.volumePct;  // live: H5's settings menu edits it
             ain.dtS = static_cast<float>(dtS);
+            // S3: what the wheels roll on, and rain on the windshield (snow makes no sound).
+            ain.groundSoft =
+                groundSurface.update(as, &sim.navDb(), ain.dtS) == audio::GroundKind::Grass;
+            const world::Precip& precip = sim.weather().conditions().precip;
+            if (precip.kind == world::PrecipKind::Rain)
+                ain.rain01 =
+                    world::precipAmount01(precip, precipTopFtMsl, static_cast<float>(as.altMslFt));
             audioEvents.clear();
             audioControl.update(ain, audioParams, audioEvents);
             if (!ain.paused)  // X2: GPWS tones

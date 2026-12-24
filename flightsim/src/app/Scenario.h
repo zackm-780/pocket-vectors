@@ -58,6 +58,7 @@ struct Scenario {
     std::string challengeId;
     float windFromTrueDeg = 0, windSpeedKt = 0;
     // X1: [weather] keys plus the [wind] keys when present (unset = METAR file, then default).
+    // S3: [weather] precip = none | light rain | heavy snow | ... (light, moderate or heavy).
     world::WeatherSetup weather;
     // W7: [clouds] layer1..layer3 = "OVC 1500 3500" (cover, base and top ft above the field) or
     // clear = true. Without the section the clouds setting and the METAR decide.

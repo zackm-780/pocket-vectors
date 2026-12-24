@@ -9,6 +9,23 @@ namespace fsim::audio {
 namespace {
 constexpr float kMotorHoldS = 0.3f;  // keeps the motor sound through frame-to-frame jitter
 constexpr float kMotorMinDelta = 1e-4f;
+
+// S3: brake squeal and drag noise.
+constexpr float kSquealBrakeNorm = 0.6f, kSquealFullNorm = 1.0f;
+constexpr float kSquealMinKt = 2.0f, kSquealFullLoKt = 5.0f;
+constexpr float kSquealFullHiKt = 22.0f, kSquealMaxKt = 30.0f;
+constexpr float kDragGear = 0.5f, kDragFlap = 0.35f, kDragSpeedbrake = 0.4f;
+
+// S3: 0..1, and 0 for a value that is not a number.
+float clamp01(float v) {
+    return std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : 0.0f;
+}
+
+// S3: tyres squeal at taxi speeds only; a parked aircraft with the brakes set is silent.
+float squealSpeedWindow01(float gsKt) {
+    return clamp01(std::min((gsKt - kSquealMinKt) / (kSquealFullLoKt - kSquealMinKt),
+                            (kSquealMaxKt - gsKt) / (kSquealMaxKt - kSquealFullHiKt)));
+}
 }  // namespace
 
 float AudioControl::volumeGain(int volumePct) {
@@ -82,6 +99,24 @@ void AudioControl::update(const AudioFrameInput& in, AudioParams& params,
     flapHoldS_ = std::max(0.0f, flapHoldS_ - dt);
 
     params.stallHorn = in.stallWarning;
+
+    // ---- S3: the ground and the weather (set while paused too: the synth fades everything)
+    const bool onGround = s.wowAny && !s.crashed;
+    const float gsKt = std::isfinite(s.gsKt) ? std::max(s.gsKt, 0.0f) : 0.0f;
+    params.rollGsKt = onGround ? gsKt : 0.0f;
+    params.rollSoft = in.groundSoft;
+    if (onGround && !in.groundSoft) {
+        const float brakeNorm = std::max(clamp01(s.brakeLeftNorm), clamp01(s.brakeRightNorm));
+        params.brakeSqueal01 =
+            clamp01((brakeNorm - kSquealBrakeNorm) / (kSquealFullNorm - kSquealBrakeNorm)) *
+            squealSpeedWindow01(gsKt);
+    }
+    // A fixed gear is already part of the wind sound.
+    params.dragNoise01 = (s.gearRetractable ? kDragGear * clamp01(s.gearPosNorm) : 0.0f) +
+                         kDragFlap * clamp01(s.flapPosNorm) +
+                         kDragSpeedbrake * clamp01(s.speedbrakePosNorm);
+    for (int i = 0; i < n; ++i) params.engReverse[i] = s.engines[i].reverserDeployed;
+    params.rain01 = clamp01(in.rain01);
 
     if (in.paused) {  // frozen sim: no edges, but keep the baselines current
         prevWow_ = s.wowAny;

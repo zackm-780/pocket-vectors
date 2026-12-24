@@ -57,8 +57,8 @@ struct ConditionsSite {
 // ---- choices -> scenario ---------------------------------------------------------------------------
 
 // Writes the choices ([conditions]) and what they mean into `s`. A choice left at its default writes
-// nothing, so a flight without any choice is the same scenario as before U3. `nowUtc` is only used
-// by RealTime.
+// nothing, so a flight without any choice is the same scenario as before U3. `nowUtc` is used by
+// RealTime and, S3, decides with the site's position whether an OVERCAST flight rains.
 void applyConditions(const FlightConditions& c, const ConditionsSite& site,
                      const world::UtcTime& nowUtc, Scenario& s);
 // The remembered choices. Unknown words read as the default.
