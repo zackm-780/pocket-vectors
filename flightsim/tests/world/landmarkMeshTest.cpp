@@ -316,6 +316,17 @@ TEST_CASE("landmarks: a turbine's blades end in a point on the rotor circle") {
         CHECK(blade.bM[2] <= s.heightM);
     }
     CHECK(shapeTriangles(s) == 19);
+
+    // Only the blades' vertices are marked as ending in a point.
+    const FlatTerrain ground(0);
+    LandmarkCell cell;
+    buildLandmarkCell({&o}, kAllLandmarks, ground, cell);
+    int marked = 0;
+    for (const LandmarkVertex& v : cell.meshes[0].verts) {
+        CHECK((v.normal[3] == 0 || v.normal[3] == 127));
+        marked += v.normal[3] == 127 ? 1 : 0;
+    }
+    CHECK(marked == 3 * 12);
 }
 
 TEST_CASE("landmarks: buildings are 20 to 45 m wide and quantity makes small groups") {

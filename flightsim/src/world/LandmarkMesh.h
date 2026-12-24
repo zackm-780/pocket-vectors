@@ -70,8 +70,10 @@ struct LandmarkVertex {  // 32 bytes
     // In kLandmarkOffsetPerM ths of a metre. xyz: from the axis of its part, ECEF axes, so that a
     // thin part can be drawn wider far away. w: above the landmark's ground.
     std::int16_t offset[4];
-    std::int8_t normal[4];  // ECEF axes, times 127; w unused
-    std::uint8_t rgba[4];   // a: nightGlow
+    // ECEF axes, times 127. w: 127 on a part that ends in a point, so that far away its thick end
+    // can be drawn wider than other parts, or most of it would fall between the pixels.
+    std::int8_t normal[4];
+    std::uint8_t rgba[4];  // a: nightGlow
 };
 constexpr float kLandmarkOffsetPerM = 32.0f;
 

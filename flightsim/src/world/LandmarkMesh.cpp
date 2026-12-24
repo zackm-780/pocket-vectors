@@ -346,6 +346,7 @@ struct Writer {
         for (size_t i = 0; i < 3; ++i)
             same.rgba[i] = static_cast<std::uint8_t>(std::clamp(p.rgb[i], 0.0f, 1.0f) * 255 + 0.5f);
         same.rgba[3] = static_cast<std::uint8_t>(std::clamp(p.nightGlow, 0.0f, 1.0f) * 255 + 0.5f);
+        same.normal[3] = p.kind == LandmarkPart::Kind::Bar && endsInPoint(p) ? 127 : 0;
     }
 
     void corner(Corner& c, const Vec3d& enu, const Vec3d& fromAxis) const {
@@ -369,11 +370,11 @@ struct Writer {
         const Vec3d n =
             count == 4 ? cross(sub(p2, p0), sub(c[3]->enu, p1)) : cross(sub(p1, p0), sub(p2, p0));
         const Vec3d normal = frame.axes(unit(n));
-        const std::int8_t packed[4] = {normalUnits(normal.x), normalUnits(normal.y),
-                                       normalUnits(normal.z), 0};
+        const std::int8_t packed[3] = {normalUnits(normal.x), normalUnits(normal.y),
+                                       normalUnits(normal.z)};
         for (int i = 0; i < count; ++i, ++verts) {
             *verts = c[i]->v;
-            std::copy(packed, packed + 4, verts->normal);
+            std::copy(packed, packed + 3, verts->normal);
         }
         for (int i = 1; i + 1 < count; ++i) {
             *indices++ = next;
