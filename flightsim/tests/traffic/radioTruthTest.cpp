@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <regex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -212,9 +213,12 @@ Words readWords(const std::array<std::string, 2>& rows, const std::vector<std::s
     std::vector<Claim> once;
     for (const Claim& c : w.claims) {
         bool again = c.phrase == Phrase::GoingAround && has(Phrase::GoAround);
-        for (const Claim& o : once)
-            again = again || (o.phrase == c.phrase && o.runway == c.runway && o.side == c.side &&
-                              o.number == c.number);
+        for (Claim& o : once)
+            if (o.phrase == c.phrase && o.side == c.side && o.number == c.number &&
+                (o.runway == c.runway || o.runway.empty() || c.runway.empty())) {
+                if (o.runway.empty()) o.runway = c.runway;
+                again = true;
+            }
         if (!again) once.push_back(c);
     }
     w.claims = once;
@@ -234,6 +238,7 @@ struct Craft {
     int runway = -1;
     FlowPhase phase = FlowPhase::Approach;
     int goArounds = 0;
+    double bookNm = -1;  // what the flow's runway book has it still to fly, -1: not in it
     TrafficPose pose;
 };
 
@@ -309,6 +314,9 @@ struct Totals {
     std::map<std::string, unsigned> gone;           // called and gone within 60 s, by phase
     unsigned exchanges = 0, fromGround = 0, unresolved = 0, kept = 0;
     unsigned takeoffs = 0, landings = 0, lowPasses = 0;  // the player's
+    // What became of those cleared to land, and of any on final within 5 NM that left it.
+    std::map<std::string, unsigned> cleared, leftFinal;
+    std::vector<std::string> silent;  // cleared, turned away and not a word
     std::vector<std::string> objections;
 };
 
@@ -341,6 +349,7 @@ public:
             p.phase = c.phase;
             if (c.place < 0) continue;
             const accept::Field& f = fields_[static_cast<size_t>(c.place)];
+            if (c.runway >= 0) follow(p, c, s.simTimeS);
             for (int r = 0; r < f.rw.count(); ++r) {
                 const size_t i = static_cast<size_t>(r);
                 const bool on = c.pose.onGround && onRunway(c.place, r, c.pose, 5);
@@ -352,6 +361,7 @@ public:
             }
         }
         lookAtPlayer(s);
+        if (s.gpws || s.timeScale > 1 || landing_) quiet_.insert(s.simTimeS);
         for (size_t i = 0; i < promises_.size();) {
             if (settled(promises_[i], s)) {
                 promises_.erase(promises_.begin() + static_cast<long>(i));
@@ -411,6 +421,11 @@ public:
         promises_.push_back({Promise::Pool, craft->id, craft->place, r, 0, s.simTimeS,
                              craft->goArounds, false, said_});
         for (const Claim& c : w.claims) claim(c, *craft, r, s, no);
+        for (const Claim& c : w.claims)
+            if (c.phrase == Phrase::GoAround || c.phrase == Phrase::GoingAround) {
+                past_[craft->id].aroundSaidS = s.simTimeS;
+                past_[craft->id].approached = true;
+            }
         const auto says = [&](Phrase phrase) {
             for (const Claim& c : w.claims)
                 if (c.phrase == phrase) return true;
@@ -425,6 +440,8 @@ public:
 
     void finish() {
         totals.unresolved += static_cast<unsigned>(promises_.size());
+        for (const Promise& p : promises_)
+            if (p.kind == Promise::Outcome) ++totals.cleared["cut by a reset"];
         promises_.clear();
     }
 
@@ -437,19 +454,25 @@ private:
         unsigned events = 0;  // touchdowns, takeoffs and go-arounds
         std::array<double, kMaxRunwayEnds> lastOnS;
         std::array<double, kMaxRunwayEnds> stoodFromS;
+        double aroundSaidS = -1e9;  // when GO AROUND was last said about it
+        double lowFt = 1e9;         // the lowest on this final
+        double leftS = -1;          // when it left the final from within 5 NM, -1: it has not
+        bool approached = false, inFive = false;
         Past() {
             lastOnS.fill(-1e9);
             stoodFromS.fill(-1);
         }
     };
     struct Promise {
-        enum Kind { Pool, Downwind, NoTouchAndGo, Airborne, Climbs, StaysDown } kind;
+        enum Kind { Pool, Downwind, NoTouchAndGo, Airborne, Around, Outcome, StaysDown } kind;
         std::uint32_t id;
         int place, runway, side;
         double sinceS;
         int goArounds;
-        bool flag;  // NoTouchAndGo: has touched down; Climbs: has climbed
+        bool flag;  // NoTouchAndGo: has touched down; Around: has left the final
         std::string rows;
+        double offDeg = 0, leftS = -1;  // Around: track then; Outcome: when it left the final
+        double lowFt = 1e9;             // Outcome: the lowest on the final
     };
     struct Told {
         unsigned events = 0, times = 0;
@@ -555,23 +578,96 @@ private:
         lastEndS_ = t + std::max(2.5, static_cast<double>(rows[0].size() + rows[1].size()) / 14.0);
     }
 
+    // {on or beside a runway there; landing there, leaving it or in its pattern}
+    std::pair<bool, bool> playerAtField(int place, const State& s) const {
+        const accept::Field& f = fields_[static_cast<size_t>(place)];
+        std::pair<bool, bool> at{false, false};
+        for (int r = 0; r < f.rw.count(); ++r) {
+            const Rel o = rel(place, r, poseOf(s.player));
+            at.first = at.first || (!o.air && onRunway(place, r, poseOf(s.player), 100));
+            const double pastM = o.x - f.rw[r].endM;
+            at.second =
+                at.second || (o.linedUp(30) && o.dNm() <= 10) ||
+                (o.air && std::fabs(o.offDeg) < 30 && o.x >= 0 && pastM < 5 * kNm &&
+                 std::fabs(o.y) < 600) ||
+                (o.air && o.upFt < 3000 && std::fabs(o.x) < 4 * kNm && std::fabs(o.y) < 3.5 * kNm);
+        }
+        at.second = at.second || at.first;
+        return at;
+    }
+
     template <class No>
     void station(const Words& w, const Place& place, int index, const State& s, const No& no) {
         if (!w.stations.empty() && w.stations[0] != place.name)
             no("the aircraft is at " + place.name + ", not " + w.stations[0]);
         if (std::find(s.active.begin(), s.active.end(), index) == s.active.end())
             no("the station is not an active airport");
+        // The field the player lands at, leaves or is on or beside a runway of comes first, then
+        // the one whose pattern it is in, then the nearest.
         double nearest = 1e9;
-        for (const int i : s.active)
+        bool clearly = false, here = false, maybe = false;
+        for (const int i : s.active) {
             nearest = std::min(nearest, toAirportNm(*places_[static_cast<size_t>(i)].airport,
                                                     s.player.latDeg, s.player.lonDeg));
-        if (toAirportNm(*place.airport, s.player.latDeg, s.player.lonDeg) > nearest + 2.2)
+            const auto [sure, could] = playerAtField(i, s);
+            clearly = clearly || sure;
+            here = here || (i == index && sure);
+            maybe = maybe || (i == index && could);
+        }
+        if (clearly && !here) no("the player is on or beside a runway of another field");
+        if (!clearly && !maybe &&
+            toAirportNm(*place.airport, s.player.latDeg, s.player.lonDeg) > nearest + 2.2)
             no("another station is more than 2.2 NM nearer");
         // "TRAFFIC" only without an open tower, anything else only with one.
         bool fits = false;
         for (const double dt : {0.0, -1.1, 1.1})
             fits = fits || towerOpenAt(place, s.simTimeS + dt) != w.traffic;
         if (!fits) no(w.traffic ? "TRAFFIC while the tower is open" : "TOWER while it is closed");
+    }
+
+    // Lined up and near the line, not climbing: what is "on the final".
+    static bool onTheFinal(const Rel& o) {
+        return o.air && o.x < 0 && std::fabs(o.offDeg) < 30 && std::fabs(o.y) < 150 &&
+               o.vsFpm < 300;
+    }
+    // Sent another way, as far as can be seen: told to go around, beside the line at pattern
+    // height, or lined up with much further to fly (the flow's book) than the runway is away.
+    bool turnedAway(const Craft& c) {
+        const Past& p = past_[c.id];
+        if (p.approached && p.aroundSaidS > -1e9) return true;
+        const Rel o = rel(c.place, c.runway, c.pose);
+        if (o.air && o.x < 0 && o.dNm() < 8 && std::fabs(o.offDeg) < 10 && std::fabs(o.y) > 300 &&
+            std::fabs(o.y) < 800)
+            return true;
+        return o.linedUp(20) && c.bookNm > o.dNm() + 2;
+    }
+    void follow(Past& p, const Craft& c, double t) {
+        const Rel o = rel(c.place, c.runway, c.pose);
+        if (o.final() && o.dNm() < 6) p.approached = true;
+        if (p.approached && o.air && std::fabs(wrap180(o.offDeg - 180)) < 45) {
+            p.approached = false;
+            p.aroundSaidS = -1e9;
+            ++p.events;
+        }
+        if (!o.air) p.inFive = false;
+        if (c.phase == FlowPhase::Approach && o.final() && o.dNm() < 5 && std::fabs(o.y) < 150)
+            p.inFive = true;
+        p.lowFt = p.inFive ? std::min(p.lowFt, o.upFt) : 1e9;
+        if (p.inFive && o.air &&
+            (std::fabs(o.y) > 300 || o.upFt > p.lowFt + 500 || c.phase == FlowPhase::Outbound)) {
+            p.inFive = false;
+            p.leftS = t;
+        }
+        if (p.leftS >= 0 && (p.aroundSaidS > p.leftS - 60 || t - p.leftS > 30)) {
+            ++totals.leftFinal[p.aroundSaidS > p.leftS - 60 ? "GO AROUND" : "without a word"];
+            p.leftS = -1;
+        }
+    }
+    void clearedEnds(const Promise& p, const std::string& how) {
+        ++totals.cleared[how];
+        if (how.rfind("no word", 0) == 0)
+            totals.silent.push_back(p.rows + " cleared " + std::to_string(p.sinceS) + ", left " +
+                                    std::to_string(p.leftS));
     }
 
     // How far it still has to fly, at least and at most.
@@ -606,7 +702,10 @@ private:
             if (c.id == 0 || c.id == me.id || c.place != me.place || c.runway < 0) continue;
             if (c.phase != FlowPhase::Approach || !f.conflict(r, c.runway)) continue;
             const Rel o = rel(c.place, c.runway, c.pose);
-            count(toGoNm(o), c.pose.gsKt, !o.final() || o.upFt <= 650 * o.dNm() + 100);
+            const auto p = past_.find(c.id);
+            const bool told =
+                p != past_.end() && p->second.approached && p->second.aroundSaidS > -1e9;
+            count(toGoNm(o), c.pose.gsKt, !told && (!o.final() || o.upFt <= 650 * o.dNm() + 100));
         }
         // The player, once for all the runways it could be landing on.
         std::pair<double, double> player{1e9, 1e9};
@@ -690,7 +789,17 @@ private:
                 const double from = past_[other.id].stoodFromS[static_cast<size_t>(r)];
                 need(from < 0 || s.simTimeS - from < 10, "one has stood on the runway for 10 s");
             }
+            need(!turnedAway(craft), "it has been turned away");
+            for (const Craft& other : s.craft) {
+                if (other.id == 0 || other.id == craft.id || other.place != ap ||
+                    other.runway < 0 || other.phase != FlowPhase::Approach)
+                    continue;
+                const Rel q = rel(ap, r, other.pose);
+                need(!(onTheFinal(q) && q.x > o.x && turnedAway(other)),
+                     "one turned away is still on the final ahead");
+            }
             if (c.phrase == Phrase::Land) promise(Promise::NoTouchAndGo, r, 0);
+            promise(Promise::Outcome, r, 0);
             break;
         }
         case Phrase::Number: {
@@ -736,7 +845,8 @@ private:
         case Phrase::GoingAround:
             need(!ground, "on the ground");
             need(toAirportNm(airport, craft.pose.latDeg, craft.pose.lonDeg) <= 6, "far away");
-            promise(Promise::Climbs, r, 0);
+            promise(Promise::Around, r, 0);
+            promises_.back().offDeg = rel(ap, craft.runway, craft.pose).offDeg;
             break;
         case Phrase::Exit:
             need(ground && onRunway(ap, r, craft.pose, 0), "not on the runway");
@@ -823,6 +933,7 @@ private:
                 return down || broken("gone from the air within 60 s");
             }
             if (p.kind == Promise::Airborne) return broken("gone before it took off");
+            if (p.kind == Promise::Outcome) clearedEnds(p, down ? "landed" : "gone from the air");
             return true;
         }
         const bool wentAround = c->goArounds != p.goArounds || c->phase == FlowPhase::Outbound;
@@ -845,11 +956,37 @@ private:
             if (s.player.onGround && onConflicting(p.place, p.runway, poseOf(s.player), 0))
                 return true;
             return age > 150 && broken("not in the air within 150 s");
-        case Promise::Climbs:
-            p.flag = p.flag || c->pose.vsFpm > 100;
-            if (age > 15 && !p.flag) return broken("does not climb within 15 s");
-            if (ground) return broken("touched down after going around");
-            return age > 60;
+        case Promise::Around: {
+            // Until it is on a downwind again, which is another approach.
+            const Rel o = rel(p.place, c->runway < 0 ? p.runway : c->runway, c->pose);
+            p.flag = p.flag || o.vsFpm > 100 || std::fabs(wrap180(o.offDeg - p.offDeg)) > 10;
+            if (ground) return broken("landed from the approach it was sent around from");
+            if (age > 15 && !p.flag) return broken("neither climbs nor turns within 15 s");
+            return (p.flag && std::fabs(wrap180(o.offDeg - 180)) < 45) || age > 600;
+        }
+        case Promise::Outcome: {
+            if (past_[p.id].aroundSaidS > p.sinceS) return clearedEnds(p, "GO AROUND"), true;
+            if (p.leftS >= 0) {
+                if (s.simTimeS - p.leftS < 30) return false;
+                // 10 s is the card's own limit, and silence is silence.
+                if (p.leftS - p.sinceS <= 10)
+                    return clearedEnds(p, "no word, left within 10 s"), true;
+                const auto q = quiet_.lower_bound(p.leftS - 10);
+                if (q != quiet_.end() && *q <= p.leftS + 10)
+                    return clearedEnds(p, "no word, silence then"), true;
+                clearedEnds(p, "no word, left later");
+                return broken("cleared, turned away and no GO AROUND");
+            }
+            if (ground) return clearedEnds(p, "landed"), true;
+            const Rel o = rel(p.place, p.runway, c->pose);
+            p.flag = p.flag || onTheFinal(o);
+            if (p.flag) p.lowFt = std::min(p.lowFt, o.upFt);
+            if (wentAround || (p.flag && (std::fabs(o.y) > 300 || o.upFt > p.lowFt + 500)))
+                p.leftS = s.simTimeS;
+            else if (age > 600)
+                return clearedEnds(p, "still in the air after 600 s"), true;
+            return false;
+        }
         case Promise::StaysDown:
             if (!ground) return broken("in the air within 90 s of being told to exit");
             return age > 90;
@@ -890,6 +1027,7 @@ private:
     std::vector<Promise> promises_;
     std::deque<double> begins_;
     double lastEndS_ = -1e9;
+    std::set<double> quiet_;  // when nothing may begin
     std::uint32_t subject_ = 0;
     bool landing_ = false, wasLow_ = false;
 };
@@ -1333,6 +1471,9 @@ void add(Totals& to, const Totals& from) {
     sum(to.dropped, from.dropped);
     sum(to.kinds, from.kinds);
     for (const auto& [phase, n] : from.gone) to.gone[phase] += n;
+    for (const auto& [how, n] : from.cleared) to.cleared[how] += n;
+    for (const auto& [how, n] : from.leftFinal) to.leftFinal[how] += n;
+    to.silent.insert(to.silent.end(), from.silent.begin(), from.silent.end());
     to.exchanges += from.exchanges;
     to.fromGround += from.fromGround;
     to.unresolved += from.unresolved;
@@ -1425,9 +1566,10 @@ void fly(const Flight& flight, Totals& totals) {
             c.runway = f.runway;
             c.phase = f.phase;
             c.goArounds = f.goArounds;
+            if (const BookEntry* e = flow->book(f.field).find(f.bookId)) c.bookNm = e->distNm;
         }
-        checker.observe(s);
         const size_t objections = checker.found.size();
+        checker.observe(s);
         if (radio->count() != seen) {
             REQUIRE(radio->count() == seen + 1);
             seen = radio->count();
@@ -1454,6 +1596,8 @@ void fly(const Flight& flight, Totals& totals) {
                 std::to_string(static_cast<int>(flight.wind.kt)) + " " + checker.found[i];
     }
     checker.finish();
+    for (std::string& line : checker.totals.silent)
+        line = "seed " + std::to_string(flight.seed) + " " + flight.name + " " + line;
     checker.totals.objections = checker.found;
     add(totals, checker.totals);
     for (int i = 0; i < kRadioDrops; ++i)
@@ -1475,6 +1619,10 @@ std::string figures(const Totals& t, double hours) {
                std::to_string(t.dropped[static_cast<size_t>(i)]) + ",";
     out += " gone within 60 s:";
     for (const auto& [phase, n] : t.gone) out += " " + phase + " " + std::to_string(n) + ",";
+    out += " cleared:";
+    for (const auto& [how, n] : t.cleared) out += " " + how + " " + std::to_string(n) + ";";
+    out += " left the final from within 5 NM:";
+    for (const auto& [how, n] : t.leftFinal) out += " " + how + " " + std::to_string(n) + ";";
     return out;
 }
 
@@ -1496,8 +1644,10 @@ void report(const Totals& t, double hours) {
     std::string first;
     for (size_t i = 0; i < std::min<size_t>(t.objections.size(), 8); ++i)
         first += "\n" + t.objections[i];
-    if (envInt("FSIM_RADIO_TRACE", 0) != 0)
+    if (envInt("FSIM_RADIO_TRACE", 0) != 0) {
         for (const std::string& o : t.objections) std::printf("OBJECTION %s\n", o.c_str());
+        for (const std::string& o : t.silent) std::printf("SILENT %s\n", o.c_str());
+    }
     CHECK_MESSAGE(t.objections.empty(), t.objections.size(), " objections", first);
 }
 
@@ -1727,11 +1877,11 @@ TEST_CASE("radio truth: the checker watches a landing clearance and a go-around 
           std::string::npos);
     const char* around = "ALASKA 452, TOWER: GO AROUND";
     CHECK(flown(around, [](int i) { return 900.0 + 12.0 * i; }).empty());
-    CHECK(flown(around, [](int i) { return 900.0 - 5.0 * i; }).find("does not climb") !=
+    CHECK(flown(around, [](int i) { return 900.0 - 5.0 * i; }).find("neither climbs nor turns") !=
           std::string::npos);
     CHECK(flown(around, [](int i) {
               return i < 30 ? 900.0 + 12.0 * i : 1248.0 - 60.0 * (i - 29);
-          }).find("touched down") != std::string::npos);
+          }).find("landed from the approach") != std::string::npos);
 }
 
 // ---- the runs -----------------------------------------------------------------------------------
@@ -1782,11 +1932,11 @@ TEST_CASE("radio truth: every call in six hours of five seeds") {
     CHECK(totals.takeoffs >= 20);
     CHECK(totals.landings >= 15);
     CHECK(totals.lowPasses >= 3);
-    CHECK(totals.exchanges >= 120);
+    CHECK(totals.exchanges >= 130);
     // In Phrase's order. No LINE UP (nobody waits on a runway long enough); the OPTION has its own
     // flight below, seeds 1 to 5 never get a circuit that far.
-    constexpr unsigned kAtLeast[kPhrases] = {1, 30, 1, 3, 2, 2, 15, 0, 5, 10,
-                                             0, 10, 1, 5, 2, 8, 5,  5, 8};
+    constexpr unsigned kAtLeast[kPhrases] = {1, 30, 1, 3, 2, 2, 19, 0, 5, 14,
+                                             0, 12, 1, 7, 4, 8, 5,  8, 9};
     for (int i = 0; i < kPhrases; ++i)
         CHECK_MESSAGE(totals.phrases[static_cast<size_t>(i)] >= kAtLeast[i], kPhraseNames[i]);
 }
