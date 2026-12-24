@@ -8,6 +8,7 @@
 
 #include <string>
 
+#include "core/AircraftState.h"
 #include "core/Geo.h"
 #include "gfx/GlApi.h"
 #include "gfx/Shader.h"
@@ -59,6 +60,16 @@ struct FogParams {
     float visibilityM = 25000.0f;
 };
 
+// W10: the aircraft's landing light. Position and axis are in ECEF axes RELATIVE TO THE EYE.
+struct LandingLamp {
+    float strength01 = 0;  // 0: off
+    float posFromEyeEcefM[3] = {0, 0, 0};
+    float dirEcef[3] = {1, 0, 0};  // unit vector
+    // The ground can be in reach: false higher above it than the range, where the ground and the
+    // airports keep their shaders without the lamp. The rain is at the eye and ignores this.
+    bool reachesGround = false;
+};
+
 struct LightParams {
     // Terrain shading: albedo * (ambientRgb + diffuseRgb * max(0, dot(normal, sunDir))).
     float ambientRgb[3] = {0.35f, 0.40f, 0.48f};
@@ -69,7 +80,18 @@ struct LightParams {
     // (full moon); nightFactor is 0 by day, 1 at night (drives city lights).
     float moonRgb[3] = {0, 0, 0};
     float nightFactor = 0;
+    LandingLamp lamp;  // W10
 };
+
+// W10: the lamp shines from dusk to dawn (no button): with the gear down on an aircraft that can
+// raise it, else below kLampFixedGearMaxAglFt.
+constexpr float kLampFixedGearMaxAglFt = 1000.0f;
+constexpr float kLampTiltDeg = 4.0f;   // the axis points this far below the nose
+constexpr float kLampRangeM = 250.0f;  // no light beyond this
+float landingLampStrength01(float sunElevDeg, bool gearRetractable, float gearPosNorm,
+                            float altAglFt);
+// The lamp sits at the aircraft's position, so it is right in the cockpit and the chase view.
+LandingLamp landingLampFor(const AircraftState& s, float sunElevDeg, const Ecef& eyeEcef);
 
 struct SkyColors {
     float zenithRgb[3] = {0.25f, 0.45f, 0.85f};
@@ -95,6 +117,8 @@ public:
     // Observer position and height above the surface that defines the horizon. Recomputes the sun
     // direction, haze color and light terms; cheap enough to call every frame.
     void setObserver(double latDeg, double lonDeg, double heightAglM);
+    // W10: kept until the next call; setObserver() and setUtc() leave it alone.
+    void setLamp(const LandingLamp& lamp) { light_.lamp = lamp; }
 
     const FogParams& fog() const { return fog_; }
     const LightParams& light() const { return light_; }
@@ -130,6 +154,23 @@ struct FogUniforms {
     void locate(const gfx::ShaderProgram& program);
     // The program must be in use.
     void set(const gfx::GlApi& gl, const FogParams& fog) const;
+};
+
+// W10: GLSL for the landing light. Declares
+//   uniform vec4 uLampPos;   // xyz from the eye in metres, w = 1 / range
+//   uniform vec3 uLampDir;   // unit axis of the beam
+//   uniform vec3 uLampRgb;   // colour times strength
+//   vec3 fsimLamp(vec3 rel);  // light arriving at a point `rel` metres from the eye
+// Positions can be tens of km, so a fragment shader using it needs highp (a mediump float is
+// 16 bit on the device's Mali-G31 and the squares overflow).
+const char* lampGlsl();
+
+struct LampUniforms {
+    gfx::GLint pos = -1, dir = -1, rgb = -1;
+    void locate(const gfx::ShaderProgram& program);
+    // The program must be in use. rot turns the ECEF-axes vectors into the axes the shader works
+    // in; null keeps ECEF axes.
+    void set(const gfx::GlApi& gl, const LandingLamp& lamp, const Mat3d* rot = nullptr) const;
 };
 
 }  // namespace fsim::world

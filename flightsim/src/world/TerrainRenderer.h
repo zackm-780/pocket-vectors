@@ -86,8 +86,10 @@ private:
         gfx::ShaderProgram program;
         Locations loc;
         FogUniforms fog;
+        LampUniforms lamp;  // W10
     };
-    bool buildProgram(Program& p, const char* noiseGlsl);
+    // lamp: the variant with the landing light (W10).
+    bool buildProgram(Program& p, const char* noiseGlsl, bool lamp);
 
     ViewParams makeView(const gfx::Camera& camera) const;
     int buildQueued(int maxBuilds);
@@ -106,7 +108,9 @@ private:
     TerrainRenderConfig cfg_;
     TerrainSelector selector_;
     Program procedural_, textured_;  // X3c: the two detail-noise shaders
-    Locations loc_;                  // the locations of the program in use this frame
+    // W10: the same two with the landing light, drawn only while it is on.
+    Program proceduralLamp_, texturedLamp_;
+    Locations loc_;  // the locations of the program in use this frame
     gfx::GLuint noiseTex_ = 0;
     gfx::GLuint ibo_ = 0;
     int vboCount_ = 0;

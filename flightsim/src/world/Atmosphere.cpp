@@ -42,6 +42,26 @@ constexpr char kFogGlsl[] =
     "  return mix(uFogColor, rgb, fsimFogFactor(distM));\n"
     "}\n";
 
+// W10: a soft cone (full within 7 deg of the axis, nothing past 20 deg) that fades smoothly to
+// nothing at the range. No surface-normal term: at the 3 deg of an approach it would leave next
+// to nothing, while runway paint and aggregate do throw light back.
+constexpr char kLampGlsl[] =
+    "uniform vec4 uLampPos;\n"
+    "uniform vec3 uLampDir;\n"
+    "uniform vec3 uLampRgb;\n"
+    "vec3 fsimLamp(vec3 rel) {\n"
+    "  vec3 d = rel - uLampPos.xyz;\n"
+    "  float distM = length(d);\n"
+    // Points out of reach skip the rest (a real branch on the Mali).
+    "  if (distM * uLampPos.w >= 1.0) return vec3(0.0);\n"
+    "  float c = dot(d, uLampDir) / max(distM, 0.01);\n"
+    "  float cone = smoothstep(0.93969, 0.99255, c);\n"  // cos 20 deg, cos 7 deg
+    "  float r = distM * uLampPos.w;\n"
+    "  float reach = 1.0 - r * r;\n"
+    "  return uLampRgb * (cone * reach * reach);\n"
+    "}\n";
+constexpr float kLampRgb[3] = {1.15f, 1.09f, 0.95f};  // warm white
+
 }  // namespace
 
 bool parseUtc(const std::string& text, UtcTime& out) {
@@ -113,6 +133,37 @@ SunAngles sunAngles(const SolarPosition& sun, double latDeg, double lonDeg) {
     a.elevationRad = std::asin(std::max(-1.0, std::min(1.0, -ned.z)));
     a.azimuthTrueRad = wrap2Pi(std::atan2(ned.y, ned.x));
     return a;
+}
+
+float landingLampStrength01(float sunElevDeg, bool gearRetractable, float gearPosNorm,
+                            float altAglFt) {
+    const bool on = gearRetractable ? gearPosNorm >= 0.99f : altAglFt < kLampFixedGearMaxAglFt;
+    return on ? nightFactor(sunElevDeg) : 0.0f;
+}
+
+LandingLamp landingLampFor(const AircraftState& s, float sunElevDeg, const Ecef& eyeEcef) {
+    LandingLamp lamp;
+    if (!s.valid) return lamp;
+    lamp.strength01 =
+        landingLampStrength01(sunElevDeg, s.gearRetractable, s.gearPosNorm, s.altAglFt);
+    if (lamp.strength01 <= 0.0f) return lamp;
+    lamp.reachesGround = s.altAglFt <= static_cast<float>(mToFt(kLampRangeM));
+    GeoPos pos;
+    pos.latDeg = s.latDeg;
+    pos.lonDeg = s.lonDeg;
+    pos.altMslM = ftToM(s.altMslFt);
+    const Ecef p = geodeticToEcef(pos);
+    lamp.posFromEyeEcefM[0] = static_cast<float>(p.x - eyeEcef.x);
+    lamp.posFromEyeEcefM[1] = static_cast<float>(p.y - eyeEcef.y);
+    lamp.posFromEyeEcefM[2] = static_cast<float>(p.z - eyeEcef.z);
+    const double tiltRad = degToRad(kLampTiltDeg);
+    const Vec3d body{std::cos(tiltRad), 0.0, std::sin(tiltRad)};  // body z is down
+    const Vec3d dir =
+        nedToEcef(s.latDeg, s.lonDeg) * (bodyToNed(s.rollRad, s.pitchRad, s.headingTrueRad) * body);
+    lamp.dirEcef[0] = static_cast<float>(dir.x);
+    lamp.dirEcef[1] = static_cast<float>(dir.y);
+    lamp.dirEcef[2] = static_cast<float>(dir.z);
+    return lamp;
 }
 
 float fogDensityPerM(float visibilityM) {
@@ -241,6 +292,34 @@ void FogUniforms::locate(const gfx::ShaderProgram& program) {
 void FogUniforms::set(const gfx::GlApi& gl, const FogParams& fog) const {
     if (color >= 0) gl.Uniform3f(color, fog.colorRgb[0], fog.colorRgb[1], fog.colorRgb[2]);
     if (density >= 0) gl.Uniform1f(density, fog.densityPerM);
+}
+
+const char* lampGlsl() {
+    return kLampGlsl;
+}
+
+void LampUniforms::locate(const gfx::ShaderProgram& program) {
+    pos = program.uniform("uLampPos");
+    dir = program.uniform("uLampDir");
+    rgb = program.uniform("uLampRgb");
+}
+
+void LampUniforms::set(const gfx::GlApi& gl, const LandingLamp& lamp, const Mat3d* rot) const {
+    Vec3d p{lamp.posFromEyeEcefM[0], lamp.posFromEyeEcefM[1], lamp.posFromEyeEcefM[2]};
+    Vec3d d{lamp.dirEcef[0], lamp.dirEcef[1], lamp.dirEcef[2]};
+    if (rot) {
+        p = *rot * p;
+        d = *rot * d;
+    }
+    if (pos >= 0)
+        gl.Uniform4f(pos, static_cast<float>(p.x), static_cast<float>(p.y), static_cast<float>(p.z),
+                     1.0f / kLampRangeM);
+    if (dir >= 0)
+        gl.Uniform3f(dir, static_cast<float>(d.x), static_cast<float>(d.y),
+                     static_cast<float>(d.z));
+    if (rgb >= 0)
+        gl.Uniform3f(rgb, kLampRgb[0] * lamp.strength01, kLampRgb[1] * lamp.strength01,
+                     kLampRgb[2] * lamp.strength01);
 }
 
 }  // namespace fsim::world
