@@ -143,6 +143,15 @@ const SettingDef kSettingDefs[] = {
          return kNames[static_cast<int>(s.radioChatter)];
      },
      [](Settings& s, int d) { s.radioChatter = cycleEnum(s.radioChatter, d, 3); }},
+    {"RADIO VOICE", false,  // A8: the calls spoken
+     [](const Settings& s) -> std::string { return s.radioVoice ? "ON" : "OFF"; },
+     [](Settings& s, int) { s.radioVoice = !s.radioVoice; }},
+    {"RADIO VOLUME", false,
+     [](const Settings& s) -> std::string {
+         static const char* const kNames[] = {"LOW", "NORMAL", "HIGH"};
+         return kNames[static_cast<int>(s.radioVolume)];
+     },
+     [](Settings& s, int d) { s.radioVolume = cycleEnum(s.radioVolume, d, 3); }},
     {"GPWS VOICE", false,  // S2
      [](const Settings& s) -> std::string { return s.gpwsVoice ? "ON" : "OFF"; },
      [](Settings& s, int) { s.gpwsVoice = !s.gpwsVoice; }},

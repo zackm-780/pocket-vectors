@@ -85,6 +85,8 @@ public:
     // A7: what is said on the radio, brought up to date at each traffic tick. Off until set.
     void setRadioChatter(traffic::RadioChatter chatter) { radio_.setChatter(chatter); }
     void setRadioQuiet(bool gpwsTalks) { radioQuiet_ = gpwsTalks; }  // until the next call
+    // A8: how long a call takes to say (audio/RadioSpeech.h); nullptr: the length of its text.
+    void setRadioTalkTime(traffic::RadioTalkTime* talkTime) { radio_.setTalkTime(talkTime); }
     const traffic::Radio& radio() const { return radio_; }
     const traffic::RadioExchange* radioCall() const {  // nullptr: nothing on the screen
         return model_.state().crashed ? nullptr : radio_.shown();

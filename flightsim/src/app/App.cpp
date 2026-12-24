@@ -26,6 +26,8 @@
 #include "audio/AudioEngine.h"    // S1
 #include "audio/Callouts.h"       // S2
 #include "audio/GroundSurface.h"  // S3
+#include "audio/RadioBank.h"      // A8
+#include "audio/RadioSpeech.h"    // A8
 #include "audio/VoiceBank.h"      // S2
 #include "core/Baro.h"            // X1
 #include "core/FlatTerrain.h"
@@ -541,6 +543,10 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
     if (!opt.screenshotPath.empty() && frames == 0) frames = kDefaultScreenshotFrames;
     const bool interactive = frames == 0;  // --frames runs are scripted and deterministic
 
+    // The clips the engine plays, GPWS (S2) and radio (A8), declared before it: the audio thread
+    // must stop before they go.
+    audio::VoiceBank voiceBank;
+    audio::RadioBank radioBank;
     // S1: procedural audio. No device is never an error (init just returns false); scripted
     // --frames runs stay silent.
     audio::AudioEngine audioEngine;
@@ -553,7 +559,6 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
     LowFuelMonitor lowFuel;                      // F6
     gpwsToneBuf.reserve(8);
     // S2: GPWS voice clips (missing clips fall back to the tones).
-    audio::VoiceBank voiceBank;
     {
         const int n = voiceBank.loadDir(paths.asset("assets/audio/voice"));
         LOG_INFO("voice: %d of %d GPWS clips (%zu KiB)", n, audio::kVoiceClipCount,
@@ -564,6 +569,20 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
     if (interactive)
         audioEngine.init(
             audio::audioBufferSamples(settings.audioBufferSamples, isPortMasterPlatform()));
+    // A8: the calls are spoken where there is sound. Headless and scripted runs stay text only.
+    audio::RadioTalker radioTalker;
+    if (audioEngine.deviceOpen()) {
+        const int n = radioBank.loadDir(paths.asset("assets/audio/radio"));
+        LOG_INFO("radio: %d of %d voices (%zu KiB)", n, audio::kRadioVoices,
+                 radioBank.bytes() / 1024);
+        audioEngine.setRadioBank(&radioBank);
+        radioTalker.setBank(settings.radioVoice ? &radioBank : nullptr);
+        sim.setRadioTalkTime(&radioTalker);
+    }
+    struct TalkTimeHook {  // unhooks before the talker goes out of scope
+        Simulation& sim;
+        ~TalkTimeHook() { sim.setRadioTalkTime(nullptr); }
+    } talkTimeHook{sim};
 
     AppState state = AppState::Flying;
     bool quitRequested = false;
@@ -639,6 +658,8 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         audioControl.setVoiceBank(settings.gpwsVoice ? &voiceBank : nullptr);  // S2
         if (interactive) sim.setTrafficDensity(settings.traffic);              // A1
         sim.setRadioChatter(settings.radioChatter);                            // A7
+        if (audioEngine.deviceOpen())                                          // A8
+            radioTalker.setBank(settings.radioVoice ? &radioBank : nullptr);
     };
     // X3: frames left out of the timing after the window opens or a flight starts (shader
     // compiles and the first tile uploads are load time, not the frame rate).
@@ -990,6 +1011,18 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
                     world::precipAmount01(precip, precipTopFtMsl, static_cast<float>(as.altMslFt));
             audioEvents.clear();
             audioControl.update(ain, audioParams, audioEvents);
+            // A8: before this frame's alerts are posted, so that they cut a call said now.
+            audioParams.radioGain01 = audio::radioVolumeGain(settings.radioVolume);
+            switch (radioTalker.update(sim.radioCall(), sim.timeScale())) {
+            case audio::RadioTalker::Action::Say: audioEngine.say(radioTalker.speech()); break;
+            case audio::RadioTalker::Action::Stop: {
+                audio::AudioEvent stop;
+                stop.type = audio::AudioEventType::RadioStop;
+                audioEngine.postEvent(stop);
+                break;
+            }
+            case audio::RadioTalker::Action::None: break;
+            }
             if (!ain.paused)  // X2: GPWS tones
                 audioEvents.insert(audioEvents.end(), gpwsToneBuf.begin(), gpwsToneBuf.end());
             audioEngine.update(audioParams, audioEvents);

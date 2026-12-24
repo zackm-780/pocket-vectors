@@ -377,6 +377,32 @@ TEST_CASE("ui: RADIO CHATTER is the settings row after TRAFFIC (A7)") {
     CHECK(saved.radioChatter == traffic::RadioChatter::Off);
 }
 
+TEST_CASE("ui: RADIO VOICE and RADIO VOLUME are the rows after RADIO CHATTER (A8)") {
+    MenuFixture mf("radio_voice_setting");
+    MenuSystem& m = *mf.menu;
+    std::string err;
+    REQUIRE(m.openCanned("settings", err));
+    tap(m, &MenuInput::down, 25);  // TRAFFIC, RADIO CHATTER, RADIO VOICE
+    CHECK(mf.settings.radioVoice);
+    tap(m, &MenuInput::right);
+    CHECK_FALSE(mf.settings.radioVoice);
+    tap(m, &MenuInput::down);  // RADIO VOLUME
+    CHECK(mf.settings.radioVolume == RadioVolume::Normal);
+    tap(m, &MenuInput::right);
+    CHECK(mf.settings.radioVolume == RadioVolume::High);
+    tap(m, &MenuInput::accept);  // A cycles on: round to LOW
+    CHECK(mf.settings.radioVolume == RadioVolume::Low);
+    tap(m, &MenuInput::left);
+    CHECK(mf.settings.radioVolume == RadioVolume::High);
+    CHECK(mf.settings.radioChatter == traffic::RadioChatter::Key);  // the row above untouched
+    CHECK(mf.settings.gpwsVoice);
+    CHECK(tap(m, &MenuInput::back).settingsChanged);
+    Settings saved;
+    saved.load("", mf.env.settingsPath);
+    CHECK_FALSE(saved.radioVoice);
+    CHECK(saved.radioVolume == RadioVolume::High);
+}
+
 TEST_CASE("ui: RADIO LOG is the pause menu's last row; B goes back, Start resumes (A7)") {
     MenuFixture mf("radio_log");
     MenuSystem& m = *mf.menu;

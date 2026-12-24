@@ -1,5 +1,6 @@
 #pragma once
 // S1: data handed from the game thread to the audio synthesizer. Plain structs, no SDL.
+#include <array>
 #include <cstdint>
 
 namespace fsim::audio {
@@ -8,6 +9,17 @@ constexpr int kSampleRateHz = 22050;
 constexpr int kMaxEngineVoices = 4;
 
 enum class EngineKind : std::uint8_t { None, Piston, Turboprop, Jet };
+
+// A8: the RADIO VOLUME setting and the gain of the radio for each level (AudioParams). Chosen by
+// measurement with clips at -16 dBFS: at NORMAL the speech is about 6 dB over the ducked C172 at
+// cruise power, between 300 Hz and 3 kHz.
+enum class RadioVolume : std::uint8_t { Low, Normal, High };
+constexpr float kRadioGainLow = 0.30f, kRadioGainNormal = 0.53f, kRadioGainHigh = 0.84f;
+constexpr float radioVolumeGain(RadioVolume v) {
+    return v == RadioVolume::Low    ? kRadioGainLow
+           : v == RadioVolume::High ? kRadioGainHigh
+                                    : kRadioGainNormal;
+}
 
 // Continuous state, refreshed once per frame. The synthesizer smooths everything it reads.
 struct AudioParams {
@@ -30,10 +42,34 @@ struct AudioParams {
     float dragNoise01 = 0;    // gear, flaps and speed brakes in the wind: 0 clean .. about 1.25
     bool engReverse[kMaxEngineVoices] = {};
     float rain01 = 0;  // rain on the windshield: 0 none, 1 heavy
+    // A8: linear gain of the radio voices (radioVolumeGain).
+    float radioGain01 = kRadioGainNormal;
 };
 
 // Voice (additive, S2): play a VoiceBank clip (audio/VoiceBank.h) on the single voice channel.
-enum class AudioEventType : std::uint8_t { Touchdown, Tone, UiClick, Voice };
+// Radio and RadioStop (additive, A8): start the next speech given to AudioSynth::say(), and cut
+// the one that plays.
+enum class AudioEventType : std::uint8_t { Touchdown, Tone, UiClick, Voice, Radio, RadioStop };
+
+// A8: one radio call to say: clips of a RadioBank and the gaps between them (audio/RadioSpeech.h
+// builds it, AudioSynth plays it). The timing is in audio/RadioBank.h.
+enum class RadioGap : std::uint8_t {
+    Tight,   // none: "FIFTY TWO" holds together
+    Word,    // between words
+    Phrase,  // a comma
+    Over     // the other side's transmission begins
+};
+struct RadioWord {
+    std::uint16_t clip = 0;
+    std::uint8_t voice = 0;         // of the bank: 0 tower, 1..3 pilots
+    RadioGap gap = RadioGap::Word;  // before it; not used for the first word
+};
+constexpr int kMaxRadioWords = 64;
+struct RadioSpeech {
+    std::array<RadioWord, kMaxRadioWords> words{};
+    int count = 0;
+    float durS = 0;  // as long as the synthesizer takes to play it
+};
 
 // One-shot event. Which fields matter depends on `type`.
 struct AudioEvent {

@@ -28,6 +28,10 @@ public:
     void postEvent(const AudioEvent& e);  // e.g. UiClick, GPWS tones (X2 hook)
     // S2: the clips Voice events play (nullptr = none). Keep the bank alive while it is set.
     void setVoiceBank(const VoiceBank* bank);
+    // A8: the radio voices and a call to say with them (AudioSynth). Keep the bank alive while it
+    // is set.
+    void setRadioBank(const RadioBank* bank);
+    bool say(const RadioSpeech& speech);  // false: not queued, or no device
 
     // Underruns cannot be observed through the callback API; this counts callbacks, so a device
     // test can confirm the stream is alive.
@@ -45,6 +49,7 @@ private:
     bool first_ = true;
     int bufferObtained_ = 0;
     const VoiceBank* bank_ = nullptr;
+    const RadioBank* radioBank_ = nullptr;
 };
 
 // Buffer size to ask for. `settingSamples` is settings.ini audio_buffer_samples: 0 = automatic

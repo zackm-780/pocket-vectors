@@ -112,11 +112,21 @@ struct RadioInputs {
     bool playerOnFinal = false;  // TrafficSystem::playerOnFinal; only asked for low down
 };
 
+// A8: how long a call takes to say, asked as it begins. 0: it is not spoken, and the length of
+// its text counts.
+class RadioTalkTime {
+public:
+    virtual ~RadioTalkTime() = default;
+    virtual double talkS(const RadioCall& call, const RadioFacts& facts) = 0;
+};
+
 class Radio {
 public:
     // Off: no work and nothing on the screen; back on, it starts from what is so then. The log stays.
     void setChatter(RadioChatter chatter);
     RadioChatter chatter() const { return chatter_; }
+    // A8: the voices; nullptr: text only. It must stay alive while it is set.
+    void setTalkTime(RadioTalkTime* talkTime) { talkTime_ = talkTime; }
     // A new flight, or the pool was filled again: forgets everything but count().
     void reset(const RadioConditions& conditions);
     // Once a traffic tick, after TrafficSystem::tick. Pins the aircraft of a call it begins.
@@ -140,6 +150,7 @@ private:
     bool silent(const RadioInputs& in);
 
     RadioChatter chatter_ = RadioChatter::Off;
+    RadioTalkTime* talkTime_ = nullptr;  // A8
     RadioWatch watch_;
     RadioQueue queue_;
     int station_ = -1;

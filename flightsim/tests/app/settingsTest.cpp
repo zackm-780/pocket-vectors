@@ -92,6 +92,8 @@ TEST_CASE("settings: round trip of every key") {
     s.overlayVpath = world::OverlayMode::On;
     s.traffic = traffic::TrafficDensity::Normal;   // A1
     s.radioChatter = traffic::RadioChatter::Full;  // A7
+    s.radioVoice = false;                          // A8
+    s.radioVolume = RadioVolume::High;
     REQUIRE(s.save(t.file("settings.ini")));
 
     Settings r;
@@ -110,6 +112,8 @@ TEST_CASE("settings: round trip of every key") {
     CHECK(r.overlayVpath == world::OverlayMode::On);
     CHECK(r.traffic == traffic::TrafficDensity::Normal);
     CHECK(r.radioChatter == traffic::RadioChatter::Full);
+    CHECK_FALSE(r.radioVoice);
+    CHECK(r.radioVolume == RadioVolume::High);
 }
 
 TEST_CASE(
@@ -499,4 +503,23 @@ TEST_CASE("settings: quick_flight round trips through the last flight file (U1)"
     CHECK(scenarioToIni(r) == scenarioToIni(sc));
     REQUIRE(parseScenario("[scenario]\naircraft = c172p\n", r, err));
     CHECK_FALSE(r.quickFlight);
+}
+
+TEST_CASE("settings: radio_voice is on and radio_volume normal by default (A8)") {
+    Settings s;
+    CHECK(s.radioVoice);
+    CHECK(s.radioVolume == RadioVolume::Normal);
+    CHECK(s.applyText("[settings]\nradio_voice = false\nradio_volume = low\n") == 0);
+    CHECK_FALSE(s.radioVoice);
+    CHECK(s.radioVolume == RadioVolume::Low);
+    CHECK(s.applyText("[settings]\nradio_voice = loud\nradio_volume = 3\n") == 2);  // kept
+    CHECK_FALSE(s.radioVoice);
+    CHECK(s.radioVolume == RadioVolume::Low);
+    CHECK(s.toKeyValueText().find("radio_voice = false") != std::string::npos);
+    CHECK(s.toKeyValueText().find("radio_volume = low") != std::string::npos);
+    CHECK(s.applyText("[settings]\nradio_voice = true\nradio_volume = HIGH\n") == 0);
+    CHECK(s.radioVoice);
+    CHECK(s.radioVolume == RadioVolume::High);
+    CHECK(s.applyText("[settings]\nradio_volume = normal\n") == 0);
+    CHECK(s.radioVolume == RadioVolume::Normal);
 }

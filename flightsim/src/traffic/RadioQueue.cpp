@@ -225,7 +225,8 @@ void Radio::tick(TrafficSystem& traffic, const AirportFlow& flow, const RadioInp
     watch_.facts(call, scene, e.facts);
     radioText(e.facts, e.text);
     e.startS = in.simTimeS;
-    e.talkS = radioTalkS(e.text);
+    e.talkS = talkTime_ ? talkTime_->talkS(call, e.facts) : 0;  // A8
+    if (!(e.talkS > 0)) e.talkS = radioTalkS(e.text);
     ++count_;
     logged_ = std::min(logged_ + 1, kRadioLog);
     showing_ = true;
