@@ -1,6 +1,9 @@
 // A6: AirportFlow driving the ground traffic: departures from a spot to the runway, arrivals from
 // the runway to a spot, the parked ones, and a field whose taxiways serve no runway end. The checker
 // of flowChecker.h works its rules out on its own; the flow's own check() runs after every tick.
+// An hour at each of four real airports, local only (the pack's data directory), with what came of
+// it; the rules are reported there, not required:
+//   FSIM_PACK=<dir> ./flightsim_tests -tc="ground traffic: the real pack" -ns
 
 #include <doctest/doctest.h>
 
@@ -11,10 +14,13 @@
 #include <string>
 
 #include "core/FlatTerrain.h"
+#include "nav/NavDb.h"
 #include "traffic/allocCounter.h"
 #include "traffic/flowChecker.h"
 #include "traffic/taxiFixture.h"
 #include "traffic/trafficFixture.h"
+#include "world/AirportGeometry.h"
+#include "world/terrain/TerrainService.h"
 
 using namespace fsim;
 using namespace fsim::traffic;
@@ -97,8 +103,12 @@ struct Scene {
     };
     std::array<Seen, kMaxTraffic> was{};
 
-    Scene(Airport a, float elevM) : db(only(std::move(a))), terrain(elevM) {
-        h = std::make_unique<Harness>(db, terrain,
+    double windDeg = 100;  // at 8 kt; the 09 ends are in use
+
+    Scene(Airport a, float elevM) : db(only(std::move(a))), terrain(elevM) { make(terrain); }
+    Scene(Airport a, const TerrainQuery& ground) : db(only(std::move(a))) { make(ground); }
+    void make(const TerrainQuery& ground) {
+        h = std::make_unique<Harness>(db, ground,
                                       std::vector<const Airport*>{&db.airports.front()});
     }
     const Airport& airport() const { return db.airports.front(); }
@@ -106,7 +116,7 @@ struct Scene {
                TrafficDensity density = TrafficDensity::Normal) {
         player = v;
         FlowConditions conditions;
-        conditions.surface = {100, 8};  // the 09 ends are in use
+        conditions.surface = {static_cast<float>(windDeg), 8};
         h->configure(density, conditions);
         h->reset(player, seed);
         was = {};
@@ -376,5 +386,70 @@ TEST_CASE("ground traffic: an hour at a KOTH-like and at a KPDX-sized field") {
         CHECK(t.landings >= site.landings);
         CHECK(t.takeoffs >= site.landings);
         CHECK(t.noExit == 0);
+    }
+}
+
+TEST_CASE("ground traffic: the real pack" * doctest::skip()) {
+    const char* dir = std::getenv("FSIM_PACK");
+    REQUIRE_MESSAGE(dir != nullptr, "set FSIM_PACK to the pack's data directory");
+    CsvNavDatabase nav;
+    std::string error;
+    REQUIRE_MESSAGE(nav.load(std::string(dir) + "/nav", error), error);
+    terrain::TerrainConfig config;
+    config.cacheMaxBytes = 768u << 20;
+    terrain::TerrainService ground(std::string(dir) + "/terrain", config);
+    REQUIRE_MESSAGE(ground.isOpen(), ground.error());
+    struct Site {
+        const char* ident;
+        double windDeg;
+    };
+    for (const Site site :
+         {Site{"KPDX", 280}, Site{"KOTH", 150}, Site{"KEUG", 340}, Site{"KHIO", 310}}) {
+        const Airport* ap = nav.findAirport(site.ident);
+        REQUIRE(ap != nullptr);
+        ground.prefetch(ap->latDeg, ap->lonDeg, 40000);
+        ground.update(ap->latDeg, ap->lonDeg);
+        REQUIRE(ground.waitForIdle(300));
+        world::registerAirportFlatten(*ap, ground);
+        Scene w(*ap, ground);
+        w.windDeg = site.windDeg;
+        w.start(standing(w.airport()));
+        std::string served;
+        for (std::size_t r = 0; r < ap->runways.size(); ++r)
+            if (w.h->flow().served(0, static_cast<int>(r))) served += " " + ap->runways[r].ident;
+        w.run(3600);
+        std::string rules;
+        for (int i = 0; i < kRules; ++i) {
+            const Finding& f = w.h->checker().finding(static_cast<Rule>(i));
+            if (f.episodes)
+                rules += "\n  " + std::to_string(f.episodes) + " x " +
+                         ruleName(static_cast<Rule>(i)) + ": " + f.first;
+        }
+        CHECK_MESSAGE(w.broken.empty(), w.broken);
+        MESSAGE(std::string(site.ident) << " served:" << served << "\n  " << w.summary() << rules);
+
+        // The same hour without the checker, for what it costs.
+        auto system = std::make_unique<TrafficSystem>();
+        auto flow = std::make_unique<AirportFlow>();
+        system->configure({TrafficDensity::Normal, {}, {}}, w.db, ground, shippedTypes());
+        FlowConditions conditions;
+        conditions.surface = {static_cast<float>(site.windDeg), 8};
+        flow->configure(TrafficDensity::Normal, conditions, nullptr, w.db, ground);
+        system->reset(w.player, 1);
+        flow->reset(*system, {w.player, 0.0, 1, nullptr}, 1);
+        double totalUs = 0, mostUs = 0;
+        for (long tick = 1; tick <= 36000; ++tick) {
+            const double t = static_cast<double>(tick) * kTrafficTickS;
+            const auto start = std::chrono::steady_clock::now();
+            flow->tick(*system, {w.player, t, 1, nullptr});
+            system->tick(w.player, t);
+            const double us =
+                std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start)
+                    .count();
+            totalUs += us;
+            mostUs = std::max(mostUs, us);
+        }
+        MESSAGE(std::string(site.ident)
+                << " tick: mean " << totalUs / 36000 << " us, longest " << mostUs << " us");
     }
 }

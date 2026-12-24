@@ -908,7 +908,8 @@ private:
     void stuck(Mem& m, const Craft& c, const Snapshot& s, double dtS) {
         if (!c.flow) return;
         if (greatCircleDistM(m.anchorLat, m.anchorLon, c.pose.latDeg, c.pose.lonDeg) > 50 ||
-            c.phase == FlowPhase::Stopped || c.phase == FlowPhase::HoldShort) {
+            c.phase == FlowPhase::Stopped || c.phase == FlowPhase::HoldShort ||
+            c.phase == FlowPhase::AtSpot) {
             m.anchorLat = c.pose.latDeg;
             m.anchorLon = c.pose.lonDeg;
             m.anchorS = now_;
@@ -925,8 +926,8 @@ private:
             add(Rule::Stuck, c.id, 1, m.holdFreeS,
                 "t=%.1f held short %.0f s with the runway free: %s", now_, m.holdFreeS,
                 describe(c).c_str());
-        m.unseenS =
-            c.phase == FlowPhase::Stopped && !seenByPlayer(c, s.player) ? m.unseenS + dtS : 0;
+        const bool stands = c.phase == FlowPhase::Stopped || c.phase == FlowPhase::AtSpot;
+        m.unseenS = stands && !seenByPlayer(c, s.player) ? m.unseenS + dtS : 0;
         if (m.unseenS > 600)
             add(Rule::Stuck, c.id, 2, m.unseenS, "t=%.1f stopped and unseen for %.0f s: %s", now_,
                 m.unseenS, describe(c).c_str());
