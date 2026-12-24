@@ -1357,7 +1357,7 @@ struct AirportFlow::Impl {
     // share of the way to the hold short point is behind it.
     bool taxiOut(Field& f, bool atReset, double share) {
         const int field = indexOf(f), runway = f.runway;
-        if ((planned && !atReset) || conflicts(f.runways, runway, f.closed)) return false;
+        if (conflicts(f.runways, runway, f.closed)) return false;
         Parking& parking = ground.flow().parking(field);
         const auto hidden = [&](const TrafficPose& at) {
             if (!atReset) return unseen(at);
@@ -1397,7 +1397,6 @@ struct AirportFlow::Impl {
             spot = empty[static_cast<std::size_t>(rng.index(n))];
         }
 
-        planned = true;
         const GroundView v = view(f);
         if (!ground.planDeparture(field, runway, spot, typeIndex, v)) return false;
         GroundPlan& plan = ground.plan();
@@ -2190,6 +2189,10 @@ const RunwayBook& AirportFlow::book(int field) const {
 }
 const FlowTotals& AirportFlow::totals() const {
     return impl_->totals;
+}
+
+bool AirportFlow::served(int field, int runway) const {
+    return impl_->ground.served(field, runway);
 }
 
 const char* AirportFlow::check(const TrafficSystem& traffic) const {

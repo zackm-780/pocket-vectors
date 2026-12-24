@@ -117,6 +117,8 @@ public:
     // nullptr, or what is broken between the records, the pool and the books. After tick() and
     // TrafficSystem::tick().
     const char* check(const TrafficSystem& traffic) const;
+    // Whether the airport's taxiways serve a runway end of a field: its traffic taxis there.
+    bool served(int field, int runway) const;
 
 private:
     struct Impl;
