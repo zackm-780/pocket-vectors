@@ -493,6 +493,7 @@ std::string scenarioToIni(const Scenario& sc) {
         put("temp_c", w.tempC);
         put("turbulence", w.turbulence);
         if (w.metar) wx += std::string("metar = ") + (*w.metar ? "on" : "off") + "\n";
+        if (w.precip) wx += std::string("precip = ") + world::precipName(*w.precip) + "\n";  // S3
         if (w.seed != 1) wx += "seed = " + std::to_string(w.seed) + "\n";
         if (!wx.empty()) out += "\n[weather]\n" + wx;
     }

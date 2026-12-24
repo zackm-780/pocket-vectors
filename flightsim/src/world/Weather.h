@@ -18,6 +18,8 @@
 
 namespace fsim::world {
 
+struct CloudDeck;  // S3: CloudsLogic.h
+
 // What a scenario (or a test) asks for. Unset fields come from the METAR, then the defaults.
 struct WeatherSetup {
     std::optional<float> windFromTrueDeg, windKt, gustKt;
@@ -27,7 +29,8 @@ struct WeatherSetup {
     std::optional<float> turbulence;    // 0..1
     // Legacy [wind] scenarios: the same wind at every height (no default veer/strengthening).
     bool uniformWind = false;
-    std::optional<bool> metar;  // false: ignore METAR files for this scenario
+    std::optional<bool> metar;     // false: ignore METAR files for this scenario
+    std::optional<Precip> precip;  // S3
     std::uint32_t seed = 1;
 };
 
@@ -50,6 +53,7 @@ struct WeatherConditions {
     bool hasTemp = false;
     float tempC = 15.0f;
     float turbulence = 0;
+    Precip precip;  // S3
     std::uint32_t seed = 1;
     std::string source = "default";  // "default", "scenario", "metar KPDX", "scenario+metar KPDX"
 };
@@ -61,6 +65,17 @@ WeatherConditions resolveWeather(const WeatherSetup& setup, const WeatherOptions
 
 // Visibility the fog should use: "10 km or more" reports clear air (25 km).
 float fogVisibilityM(const WeatherConditions& c);
+
+// S3: the height rain and snow fall from: the top of the highest broken or overcast layer whose base
+// is below kPrecipCloudMaxBaseAglFt (a high overcast does not rain), else the highest top of any
+// layer, else kPrecipNoCloudTopAglFt above the field (a METAR with rain and no cloud group).
+constexpr float kPrecipCloudMaxBaseAglFt = 12000.0f;
+constexpr float kPrecipNoCloudTopAglFt = 5000.0f;
+float precipTopFtMsl(const CloudDeck& deck, float fieldElevFt);
+// How hard it falls at the eye, 0..1: light 0.35, moderate 0.65, heavy 1 below and inside the cloud,
+// fading to 0 over the last kPrecipFadeFt below the top.
+constexpr float kPrecipFadeFt = 300.0f;
+float precipAmount01(const Precip& p, float topFtMsl, float eyeFtMsl);
 
 // Temperature deviation from ISA at a given elevation (ISA: 15 C at sea level, -1.98 C / 1000 ft).
 float isaDeviationC(float tempC, float elevationFt);

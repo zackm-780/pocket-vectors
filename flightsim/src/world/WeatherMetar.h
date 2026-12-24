@@ -1,10 +1,13 @@
 #pragma once
 // X1: METAR parser. Reads one raw METAR/SPECI line as served by
 // https://aviationweather.gov/api/data/metar?ids=KPDX&format=raw and extracts what the sim uses:
-// wind (incl. VRB and gusts), visibility, cloud layers, temperature/dewpoint and altimeter.
+// wind (incl. VRB and gusts), visibility, cloud layers, temperature/dewpoint, altimeter and (S3)
+// what falls at the field.
 // Free of I/O and GL; tolerant of missing or unknown groups (they are skipped).
 
+#include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace fsim::world {
@@ -14,6 +17,24 @@ struct MetarCloud {
     Cover cover = Cover::Few;
     float baseAglFt = 0;
 };
+
+// S3: what falls at the field, once for the sound and the picture (W10).
+enum class PrecipStrength : std::uint8_t { None, Light, Moderate, Heavy };
+enum class PrecipKind : std::uint8_t { Rain, Snow };
+struct Precip {
+    PrecipStrength strength = PrecipStrength::None;
+    PrecipKind kind = PrecipKind::Rain;  // means nothing without a strength
+
+    bool any() const { return strength != PrecipStrength::None; }
+    bool operator==(const Precip& o) const {
+        return strength == o.strength && (!any() || kind == o.kind);
+    }
+    bool operator!=(const Precip& o) const { return !(*this == o); }
+};
+// "none", "light rain", "heavy snow": the words of the scenario's [weather] precip. Static strings.
+const char* precipName(const Precip& p);
+// The same words in any case; a strength alone means rain. False (out unchanged) for anything else.
+bool parsePrecip(std::string_view text, Precip& out);
 
 struct Metar {
     std::string station;  // "KPDX"
@@ -39,6 +60,8 @@ struct Metar {
 
     bool hasAltimeter = false;
     float altimeterHpa = 0;  // from A (inHg) or Q (hPa)
+
+    Precip precip;  // S3: from the present-weather groups; VC, drifting and blowing do not count
 
     bool valid() const { return !station.empty() && (hasWind || hasVisibility || hasAltimeter); }
 };
