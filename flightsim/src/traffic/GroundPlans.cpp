@@ -286,6 +286,11 @@ bool finishWay(const ground::Field& f, const Trail& trail, const Want& want, Gro
     return true;
 }
 
+// Of the way past the corner at the centerline, from where the gate's line meets it.
+double pastMeetM(const TrafficType& type, double turnRad) {
+    return runwayRadiusM(type) * std::tan(0.5 * turnRad) + kPastCornerM;
+}
+
 // The end of a departure's way: by the gate to the centerline and round into the takeoff direction.
 bool toRunway(const ground::Field& f, int gate, Trail& trail, Want& want, GroundPlan& out) {
     const RunwayGate& g = f.graph.gate(gate);
@@ -295,7 +300,7 @@ bool toRunway(const ground::Field& f, int gate, Trail& trail, Want& want, Ground
     const double turnRad = offRunwayRad(r, f.graph.at(g.place), want.meet);
     if (turnRad > kMostRunwayTurnRad) return false;
     const double radiusM = runwayRadiusM(*want.type);
-    const double onM = radiusM * std::tan(0.5 * turnRad) + kPastCornerM;
+    const double onM = pastMeetM(*want.type, turnRad);
     trail.add(want.meet, radiusM);
     trail.add(onRunway(r, g.alongM + onM), radiusM);
     out.runwayAlongM = g.alongM + onM;
@@ -433,6 +438,14 @@ bool GroundFlow::Impl::gateFits(const Field& f, int gate, int typeIndex, GroundK
     const std::size_t size = static_cast<std::size_t>(spotSizeFor(f.types[typeIndex]));
     const int part = f.part[size][static_cast<std::size_t>(g.place.link)];
     return part >= 0 && f.withSpot[size].test(static_cast<std::size_t>(part));
+}
+
+double GroundFlow::lineUpM(int field, int gate, int typeIndex) const {
+    const Impl::Field& f = impl_->fields[static_cast<std::size_t>(field)];
+    const RunwayGate& g = graph(field).gate(gate);
+    const RunwayEnd& r = f.runways[g.runway];
+    const double turnRad = offRunwayRad(r, f.graph.at(g.place), onRunway(r, g.alongM));
+    return g.alongM + pastMeetM(f.types[typeIndex], turnRad);
 }
 
 bool GroundFlow::Impl::departure(Field& f, int spot, int gate, int typeIndex,

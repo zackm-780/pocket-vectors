@@ -185,6 +185,9 @@ public:
     // Whether an aircraft of this type can taxi between the gate and some reachable spot of its
     // size, and turn there from its line onto the runway (departing) or off it. Cheap: a look-up.
     bool gateFits(int field, int gate, int typeIndex, GroundKind kind) const;
+    // Where on the centerline, from the threshold, a departure's way by this gate ends
+    // (GroundPlan::runwayAlongM): known without planning it.
+    double lineUpM(int field, int gate, int typeIndex) const;
 
     // ---- plans ----------------------------------------------------------------------------------
     // All avoid the player and the obstacles where there is another way; false when there is none
