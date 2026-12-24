@@ -73,9 +73,12 @@ private:
     void addStands(SpotSize size, int most);
     // shared: one apron after the other takes one, else the largest is filled first.
     void addGrid(SpotSize size, int most, bool shared);
-    int scanApron(SpotSize size, int want);
+    // The places of one apron of the given bounds, into Work; how many.
+    int scanApron(const world::Pt2& low, const world::Pt2& high, SpotSize size, int want);
     bool clearOfSpots(const world::Pt2& at, double radiusM) const;
     void add(ParkingSpot spot);
+    // Marks the taxiways a heavy one needs from its spot to the runways; false: there is no way.
+    bool keepWay(const ParkingSpot& spot);
     void setRooms();
 
     std::unique_ptr<Work> work_;
