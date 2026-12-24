@@ -386,8 +386,8 @@ until the player has left it or been still for 60 s.
 - **Turned away, but it does not look like it yet.** High up, the flow gives an arrival a new way and
   leaves it in Approach, so for some seconds it still flies down the final. The book has the distance
   still to fly: more than 1 NM over what is left of the final means turned away. Such an aircraft is
-  not cleared to land, and one behind it only when it has left the final. If it was within 5 NM, it is
-  told to go around, and its next circuit is called again.
+  not cleared to land, and one behind it only when it has left the final. If it had 5 NM or less still
+  to fly, it is told to go around, and its next circuit is called again.
 - **Not annoying:** one voice at a time; a queue of 3; at least 4 s between exchanges, and at most 5
   exchanges a minute *(start)*; the same aircraft at most once every 20 s; nothing during a GPWS
   alert, below 200 ft on the player's landing, or at more than 1x. RADIO CHATTER is FULL, KEY (only
