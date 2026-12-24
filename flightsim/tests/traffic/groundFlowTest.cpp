@@ -76,7 +76,127 @@ struct World {
         const TrafficPose p = ground->pose(slot);
         return frame.toLocal({p.latDeg, p.lonDeg});
     }
+
+    // Everybody on the field, moving and parked. mayBeOn: by slot, the runways it has been let on.
+    void craft(const std::array<std::uint16_t, kMaxTraffic>& mayBeOn,
+               std::vector<GroundCraft>& out) const {
+        out.clear();
+        for (int slot = 0; slot < kMaxTraffic; ++slot) {
+            const GroundMover& m = ground->mover(slot);
+            if (m.id == 0 || m.field != 0) continue;
+            GroundCraft c;
+            c.id = m.id;
+            c.pose = ground->pose(slot);
+            c.shape = typeAt(m.typeIndex).shape;
+            c.spanM = typeAt(m.typeIndex).wingspanM;
+            c.moving = true;
+            c.wait = m.wait;
+            c.waitsFor = m.waitsFor;
+            c.standsS = m.standsS;
+            c.done = ground->arrived(slot);
+            c.mayBeOn = mayBeOn[static_cast<std::size_t>(slot)];
+            out.push_back(c);
+        }
+        const Parking& parking = ground->parking(0);
+        for (int i = 0; i < parking.spotCount(); ++i) {
+            const int t = parking.parkedType(i);
+            if (t < 0) continue;
+            GroundCraft c;
+            c.id = 1000000u + static_cast<std::uint32_t>(i);
+            c.pose = parkedPose(parking.spot(i), runways, terrain);
+            c.shape = typeAt(t).shape;
+            c.spanM = typeAt(t).wingspanM;
+            out.push_back(c);
+        }
+    }
 };
+
+// ---- one scenario -------------------------------------------------------------------------------
+
+// A world with a few aircraft that the test starts by hand, and the checker watching.
+struct Scene : World {
+    GroundChecker checker{airport};
+    std::unique_ptr<GroundPlan> plan = std::make_unique<GroundPlan>();
+    std::array<std::uint16_t, kMaxTraffic> mayBeOn{};
+    std::vector<GroundCraft> seen;
+    std::vector<GroundObstacle> obstacles;
+    int light = typeIndex("c172p");
+
+    explicit Scene(const Airport& a) : World(a) {}
+
+    void tick() {
+        view.nowS += kTrafficTickS;
+        view.obstacles = obstacles.data();
+        view.obstacleCount = static_cast<int>(obstacles.size());
+        ground->tick(0, view);
+        craft(mayBeOn, seen);
+        checker.tick(seen, view.player, typeAt(light).shape);
+        REQUIRE(ground->check() == nullptr);
+    }
+    template <class Done> bool runUntil(double seconds, const Done& done) {
+        for (long k = std::lround(seconds / kTrafficTickS); k > 0; --k) {
+            if (done()) return true;
+            tick();
+        }
+        return done();
+    }
+    void run(double seconds) {
+        runUntil(seconds, [] { return false; });
+    }
+
+    // The reachable spot for a light one nearest to a place, emptied.
+    int spotNear(const Pt2& p) {
+        Parking& parking = ground->parking(0);
+        int best = -1;
+        for (int i = 0; i < parking.spotCount(); ++i) {
+            const ParkingSpot& s = parking.spot(i);
+            if (!s.reachable || s.size != SpotSize::Light || parking.heldBy(i) != 0) continue;
+            if (best < 0 || distM(s.at, p) < distM(parking.spot(best).at, p)) best = i;
+        }
+        REQUIRE(best >= 0);
+        parking.unpark(best);
+        return best;
+    }
+    int gateNear(int runway, double alongM) const {
+        const GroundFlow::Gates g = ground->gates(0, runway);
+        REQUIRE(g.count > 0);
+        int best = g.first;
+        for (int i = g.first; i < g.first + g.count; ++i)
+            if (std::fabs(ground->graph(0).gate(i).alongM - alongM) <
+                std::fabs(ground->graph(0).gate(best).alongM - alongM))
+                best = i;
+        return best;
+    }
+    void depart(int slot, const Pt2& from, double gateAlongM, int runway = 0) {
+        const int spot = spotNear(from), gate = gateNear(runway, gateAlongM);
+        REQUIRE(ground->planDeparture(spot, gate, light, view, 0, *plan));
+        REQUIRE(ground->fits(*plan, view));
+        ground->start(slot, static_cast<std::uint32_t>(slot + 1), *plan, 0, view);
+    }
+    void land(int slot, double alongM, double mps, int runway = 0) {
+        REQUIRE(ground->findArrival(0, runway, light, alongM, mps, view, *plan));
+        mayBeOn[static_cast<std::size_t>(slot)] = plan->runways;
+        ground->start(slot, static_cast<std::uint32_t>(slot + 1), *plan, mps, view);
+    }
+    void release(int slot) {
+        mayBeOn[static_cast<std::size_t>(slot)] = ground->mover(slot).holdRunways;
+        ground->release(slot);
+    }
+    const GroundMover& mover(int slot) const { return ground->mover(slot); }
+    bool stands(int slot, GroundWait why) const {
+        return mover(slot).wait == why && mover(slot).standsS > 1;
+    }
+    bool atHoldShort(int slot) const {
+        return stands(slot, GroundWait::Released) && ground->nextCrossing(slot) < 0;
+    }
+    // Between the circles of two movers, or of a mover and a point.
+    double gapM(int a, int b) const {
+        return distM(at(a), at(b)) - mover(a).radiusM - mover(b).radiusM;
+    }
+};
+
+// Where aircraft start on the made-up fields.
+const Pt2 kSpurApron{750, 320};  // smallTaxiField
 
 // ---- the traffic of a soak ----------------------------------------------------------------------
 
@@ -375,38 +495,18 @@ private:
     // ---- the independent checker ----------------------------------------------------------------
 
     void check() {
-        craft_.clear();
+        std::array<std::uint16_t, kMaxTraffic> mayBeOn{};
         for (int slot = 0; slot < kMaxTraffic; ++slot) {
             const One& one = ones_[static_cast<std::size_t>(slot)];
             const GroundMover& m = ground_.mover(slot);
             if (m.id == 0) continue;
-            GroundCraft c;
-            c.id = m.id;
-            c.pose = ground_.pose(slot);
-            c.shape = typeAt(m.typeIndex).shape;
-            c.spanM = typeAt(m.typeIndex).wingspanM;
-            c.moving = true;
-            c.wait = m.wait;
-            c.waitsFor = m.waitsFor;
-            c.standsS = m.standsS;
-            c.done = ground_.arrived(slot);
+            std::uint16_t& on = mayBeOn[static_cast<std::size_t>(slot)];
             const bool departure = ground_.kind(slot) == GroundKind::Departure;
-            if (departure || m.alongM < one.clearM + 1) c.mayBeOn = one.bits;
+            if (departure || m.alongM < one.clearM + 1) on = one.bits;
             for (const auto& [clearM, bits] : one.crossed)
-                if (m.alongM < clearM + 1) c.mayBeOn = static_cast<std::uint16_t>(c.mayBeOn | bits);
-            craft_.push_back(c);
+                if (m.alongM < clearM + 1) on = static_cast<std::uint16_t>(on | bits);
         }
-        const Parking& parking = ground_.parking(0);
-        for (int i = 0; i < parking.spotCount(); ++i) {
-            const int t = parking.parkedType(i);
-            if (t < 0) continue;
-            GroundCraft c;
-            c.id = 1000000u + static_cast<std::uint32_t>(i);
-            c.pose = parkedPose(parking.spot(i), w_.runways, w_.terrain);
-            c.shape = typeAt(t).shape;
-            c.spanM = typeAt(t).wingspanM;
-            craft_.push_back(c);
-        }
+        w_.craft(mayBeOn, craft_);
         checker_.tick(craft_, w_.view.player, playerShape_);
     }
 
@@ -446,6 +546,526 @@ std::string describe(const Traffic& t) {
 }
 
 }  // namespace
+
+// ---- the checker --------------------------------------------------------------------------------
+
+namespace {
+
+struct Staged {  // a made-up aircraft for the checker, placed in east/north
+    Airport airport = smallTaxiField();
+    world::LocalFrame frame{airport.latDeg, airport.lonDeg};
+    GroundChecker checker{airport};
+    AircraftShape shape = typeAt(typeIndex("c172p")).shape;
+
+    GroundCraft craft(std::uint32_t id, const Pt2& p, double headingRad, double mps) const {
+        GroundCraft c;
+        c.id = id;
+        const LatLon where = frame.toLatLon(p);
+        c.pose.latDeg = where.latDeg;
+        c.pose.lonDeg = where.lonDeg;
+        c.pose.headingTrueRad = c.pose.trackTrueRad = static_cast<float>(headingRad);
+        c.pose.gsKt = static_cast<float>(mpsToKt(mps));
+        c.pose.onGround = c.pose.gearDown = true;
+        c.shape = shape;
+        c.spanM = 11;
+        c.moving = true;
+        return c;
+    }
+    void tick(const std::vector<GroundCraft>& now, const PlayerView* player = nullptr) {
+        checker.tick(now, player, shape);
+    }
+    // Only this rule, and it once at least.
+    bool only(GroundRule r) const {
+        return checker.count(r) > 0 && checker.total() == checker.count(r);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("ground flow: the checker sees what it is there for") {
+    const Pt2 p{300, 150};
+    SUBCASE("nothing in order") {
+        Staged s;
+        for (int k = 0; k < 100; ++k)
+            s.tick({s.craft(1, {300 + 0.5 * k, 150}, kPi / 2, 5), s.craft(2, {300, 250}, 0, 0)});
+        CHECK(s.checker.total() == 0);
+    }
+    SUBCASE("overlap") {
+        Staged s;
+        s.tick({s.craft(1, p, 0, 0), s.craft(2, {303, 152}, 0, 0)});
+        CHECK(s.only(GroundRule::Overlap));
+    }
+    SUBCASE("driving at a player who stands") {
+        Staged s;
+        World w(s.airport);
+        w.player({360, 150});
+        for (int k = 0; k < 120; ++k) s.tick({s.craft(1, {310 + 0.2 * k, 150}, kPi / 2, 2)}, &w.me);
+        CHECK(s.only(GroundRule::TooNearPlayer));
+    }
+    SUBCASE("jump") {
+        Staged s;
+        s.tick({s.craft(1, p, 0, 1)});
+        s.tick({s.craft(1, {300, 160}, 0, 1)});
+        CHECK(s.only(GroundRule::Jump));
+    }
+    SUBCASE("too fast off the runway") {
+        Staged s;
+        s.tick({s.craft(1, p, 0, ktToMps(20))});
+        CHECK(s.only(GroundRule::TooFast));
+    }
+    SUBCASE("heading jump") {
+        Staged s;
+        s.tick({s.craft(1, p, 0, 0)});
+        s.tick({s.craft(1, p, degToRad(10), 0)});
+        CHECK(s.only(GroundRule::Spin));
+    }
+    SUBCASE("deadlock") {
+        Staged s;
+        GroundCraft a = s.craft(1, p, kPi / 2, 0), b = s.craft(2, {340, 150}, -kPi / 2, 0);
+        a.wait = b.wait = GroundWait::Traffic;
+        a.waitsFor = 2;
+        b.waitsFor = 1;
+        a.standsS = b.standsS = 31;
+        s.tick({a, b});
+        CHECK(s.only(GroundRule::Deadlock));
+        // One that waits for one that is waiting to be released is in a queue, not stuck.
+        Staged queue;
+        b.wait = GroundWait::Released;
+        queue.tick({a, b});
+        CHECK(queue.checker.total() == 0);
+    }
+    SUBCASE("on a runway strip") {
+        Staged s;
+        GroundCraft a = s.craft(1, {300, 30}, 0, 0);
+        s.tick({a});
+        CHECK(s.only(GroundRule::OnStrip));
+        Staged released;
+        a.mayBeOn = 3;  // both ends
+        released.tick({a});
+        CHECK(released.checker.total() == 0);
+    }
+}
+
+// ---- plans --------------------------------------------------------------------------------------
+
+namespace {
+
+// How far a place is off the pavement of the runways in bits.
+double offPavementM(const World& w, const Pt2& p, std::uint16_t bits) {
+    double leastM = 1e9;
+    for (int r = 0; r < w.runways.count(); ++r) {
+        if ((bits >> r & 1u) == 0) continue;
+        const RunwayEnd& end = w.runways[r];
+        const LatLon at = w.frame.toLatLon(p);
+        const RunwayPos q = w.runways.position(r, at.latDeg, at.lonDeg);
+        const double pastM = std::max({0.0, end.startM - q.alongM, q.alongM - end.endM});
+        const double besideM = std::max(0.0, std::fabs(q.rightM) - end.halfWidthM);
+        leastM = std::min(leastM, std::hypot(pastM, besideM));
+    }
+    return leastM;
+}
+
+// "" when the departure's way is as it should be.
+std::string wrongWithDeparture(const World& w, const GroundPlan& plan) {
+    const GroundPath& path = plan.path;
+    const ParkingSpot& spot = w.ground->parking(0).spot(plan.spot);
+    if (distM(path.at(0).at, spot.at) > 0.5) return "does not start on its spot";
+    const LatLon last = w.frame.toLatLon(path.at(path.lengthM).at);
+    if (std::fabs(w.runways.position(plan.runway, last.latDeg, last.lonDeg).rightM) > 0.5)
+        return "does not end on the centerline";
+    const double radiusM =
+        0.5 * std::max(typeAt(plan.typeIndex).wingspanM, typeAt(plan.typeIndex).shape.lengthM);
+    const double offM = offPavementM(w, path.at(plan.holdM).at, plan.runways);
+    if (offM < radiusM + 4.9) return "holds short on the pavement";
+    if (offM < kHoldShortM - 1) {
+        for (double s = std::max(0.0, plan.holdM - 100); s < plan.holdM; s += 2)
+            if (offPavementM(w, path.at(s).at, plan.runways) > offM + 1.5)
+                return "holds short nearer than it had to";
+    }
+    for (double s = 0; s < plan.holdM; s += 2) {
+        const Pt2 p = path.at(s).at;
+        bool crossing = false;
+        for (int i = 0; i < path.crossingCount; ++i) {
+            const GroundPath::Crossing& c = path.crossings[static_cast<std::size_t>(i)];
+            crossing = crossing || (s >= c.holdM && s <= c.clearM);
+        }
+        for (int r = 0; r < w.runways.count() && !crossing; ++r) {
+            const RunwayEnd& end = w.runways[r];
+            const LatLon at = w.frame.toLatLon(p);
+            const RunwayPos q = w.runways.position(r, at.latDeg, at.lonDeg);
+            if (q.alongM > end.startM - 59 && q.alongM < end.endM + 59 &&
+                std::fabs(q.rightM) < end.halfWidthM + 14)
+                return "is on a strip before its hold short point";
+        }
+    }
+    return "";
+}
+
+}  // namespace
+
+TEST_CASE("ground flow: departures start on a spot and hold short of the runway") {
+    for (const Airport& airport : {smallTaxiField(), kothLikeField(), oneWayInField(), heavyField(),
+                                   fsim::testing::kpdxSizedAirport()}) {
+        Scene w(airport);
+        const Parking& parking = w.ground->parking(0);
+        int planned = 0, crossing = 0;
+        for (const char* id : {"c172p", "737", "B747"}) {
+            const int type = typeIndex(id);
+            for (int spot = 0; spot < parking.spotCount(); spot += 3) {
+                if (!parking.spot(spot).reachable ||
+                    parking.spot(spot).size != spotSizeFor(typeAt(type)))
+                    continue;
+                for (int gate = 0; gate < w.ground->graph(0).gateCount(); ++gate) {
+                    if (!w.ground->gateFits(0, gate, type, GroundKind::Departure) ||
+                        !w.ground->planDeparture(spot, gate, type, w.view, 0, *w.plan))
+                        continue;
+                    ++planned;
+                    crossing += w.plan->path.crossingCount > 0;
+                    const std::string wrong = wrongWithDeparture(w, *w.plan);
+                    REQUIRE_MESSAGE(wrong.empty(), airport.ident << " " << id << " spot " << spot
+                                                                 << " gate " << gate << ": "
+                                                                 << wrong);
+                }
+            }
+        }
+        CHECK_MESSAGE(planned > 0, airport.ident);
+        if (airport.ident == "XKPX") CHECK(crossing > 0);
+    }
+}
+
+TEST_CASE("ground flow: an arrival takes the first exit it can make") {
+    Scene w(smallTaxiField());  // exits at 0, 550 and 1,500 m
+    const auto exitM = [&w](double alongM) {
+        REQUIRE(w.ground->findArrival(0, 0, w.light, alongM, ktToMps(40), w.view, *w.plan));
+        return w.ground->graph(0).gate(w.plan->gate).alongM;
+    };
+    CHECK(exitM(150) == doctest::Approx(550).epsilon(0.05));
+    CHECK(exitM(500) == doctest::Approx(1500).epsilon(0.05));
+    // It rolls on at 40 kt and stops on its spot, nose in.
+    w.land(0, 150, ktToMps(40));
+    const int spot = w.plan->spot;
+    CHECK(w.ground->parking(0).heldBy(spot) == 1);
+    REQUIRE(w.runUntil(400, [&w] { return w.ground->arrived(0); }));
+    CHECK(w.mover(0).mps == 0);
+    CHECK(distM(w.at(0), w.ground->parking(0).spot(spot).at) < 0.5);
+    w.ground->stop(0);
+    CHECK(w.mover(0).id == 0);
+    CHECK(w.ground->parking(0).heldBy(spot) == 0);
+    CHECK_MESSAGE(w.checker.total() == 0, w.checker.report());
+}
+
+// ---- among each other ---------------------------------------------------------------------------
+
+TEST_CASE("ground flow: a queue at the hold short point, 30 m apart") {
+    Scene w(smallTaxiField());
+    w.depart(0, kSpurApron, 0);
+    const int spot = w.mover(0).spot;
+    CHECK(w.ground->parking(0).heldBy(spot) == 1);
+    w.run(40);
+    CHECK(w.ground->parking(0).heldBy(spot) == 0);  // it has left it behind
+    w.depart(1, kSpurApron, 0);
+    REQUIRE(w.runUntil(600, [&w] { return w.atHoldShort(0) && w.stands(1, GroundWait::Traffic); }));
+    CHECK(w.mover(1).waitsFor == 1);
+    // Measured along the way: round a corner the straight line between them is a little shorter.
+    CHECK(w.gapM(0, 1) > kGroundGapM - 6);
+    CHECK(w.gapM(0, 1) < kGroundGapM + 6);
+    CHECK(w.mover(0).alongM == doctest::Approx(w.mover(0).holdM).epsilon(0.001));
+    CHECK_FALSE(w.ground->clearTo(1, w.ground->path(1).lengthM, w.view));
+    // Released, the first one goes onto the runway and the second moves up.
+    REQUIRE(w.ground->clearTo(0, w.ground->path(0).lengthM, w.view));
+    w.release(0);
+    REQUIRE(w.runUntil(200, [&w] { return w.ground->arrived(0); }));
+    CHECK(w.mover(0).mps <= doctest::Approx(ktToMps(8)).epsilon(0.01));
+    w.ground->stop(0);
+    REQUIRE(w.runUntil(200, [&w] { return w.atHoldShort(1); }));
+    CHECK_MESSAGE(w.checker.total() == 0, w.checker.report());
+}
+
+TEST_CASE("ground flow: the one that gets to a junction first goes first") {
+    Scene w(kothLikeField());
+    w.depart(0, {1700, 320}, 0);  // from the far apron: a long way to the junction at (600, 150)
+    w.depart(1, {600, 330}, 0);   // next to it
+    bool stoodForTheFar = false;
+    REQUIRE(w.runUntil(600, [&w, &stoodForTheFar] {
+        stoodForTheFar = stoodForTheFar || (w.mover(1).waitsFor == 1 && w.mover(1).standsS > 1);
+        return w.atHoldShort(1);
+    }));
+    CHECK_FALSE(stoodForTheFar);
+    REQUIRE(w.runUntil(600, [&w] { return w.stands(0, GroundWait::Traffic); }));
+    CHECK(w.mover(0).waitsFor == 2);
+    CHECK_MESSAGE(w.checker.total() == 0, w.checker.report());
+}
+
+TEST_CASE("ground flow: head on on one taxiway, one waits outside") {
+    Scene w(kothLikeField());
+    // The far apron is taken: the arrival has to come west along the parallel taxiway.
+    Parking& parking = w.ground->parking(0);
+    for (int i = 0; i < parking.spotCount(); ++i)
+        if (parking.spot(i).at.eM > 1000) parking.hold(i, 999);
+    w.land(0, 1500, 15);
+    w.depart(1, {700, 330}, 0, 1);  // to the runway end at the other side of the field
+    bool waited = false;
+    REQUIRE(w.runUntil(900, [&w, &waited] {
+        waited = waited || w.stands(1, GroundWait::Traffic);
+        return w.ground->arrived(0) && w.atHoldShort(1);
+    }));
+    CHECK(waited);
+    CHECK_MESSAGE(w.checker.total() == 0, w.checker.report());
+}
+
+TEST_CASE("ground flow: a runway in the way waits for its release") {
+    Scene w(fsim::testing::kpdxSizedAirport());
+    const Parking& parking = w.ground->parking(0);
+    bool found = false;
+    for (int spot = 0; spot < parking.spotCount() && !found; ++spot) {
+        if (!parking.spot(spot).reachable || parking.spot(spot).size != SpotSize::Light) continue;
+        for (int gate = 0; gate < w.ground->graph(0).gateCount() && !found; ++gate) {
+            found = w.ground->gateFits(0, gate, w.light, GroundKind::Departure) &&
+                    w.ground->planDeparture(spot, gate, w.light, w.view, 0, *w.plan) &&
+                    w.plan->path.crossingCount > 0;
+            if (found) w.ground->parking(0).unpark(spot);
+        }
+    }
+    REQUIRE(found);
+    REQUIRE(w.ground->fits(*w.plan, w.view));
+    w.ground->start(0, 1, *w.plan, 0, w.view);
+    const GroundPath::Crossing crossing = w.plan->path.crossings[0];
+    REQUIRE(w.runUntil(1500, [&w] { return w.stands(0, GroundWait::Released); }));
+    CHECK(w.ground->nextCrossing(0) == 0);
+    CHECK(w.mover(0).alongM == doctest::Approx(crossing.holdM).epsilon(0.001));
+    w.run(30);
+    CHECK(w.mover(0).alongM == doctest::Approx(crossing.holdM).epsilon(0.001));
+    w.mayBeOn[0] = crossing.runways;
+    w.ground->release(0);
+    CHECK(w.ground->nextCrossing(0) != 0);
+    REQUIRE(w.runUntil(300, [&w, &crossing] { return w.mover(0).alongM > crossing.clearM + 1; }));
+    w.mayBeOn[0] = 0;
+    REQUIRE(w.runUntil(1500, [&w] { return w.stands(0, GroundWait::Released); }));
+    CHECK_MESSAGE(w.checker.total() == 0, w.checker.report());
+}
+
+TEST_CASE("ground flow: halt stops it and lets it go on") {
+    Scene w(smallTaxiField());
+    w.depart(0, kSpurApron, 0);
+    w.run(40);
+    w.ground->halt(0, true);
+    w.run(5);
+    CHECK(w.mover(0).mps == 0);
+    const double stoodM = w.mover(0).alongM;
+    w.run(20);
+    CHECK(w.mover(0).alongM == stoodM);
+    w.ground->halt(0, false);
+    w.run(10);
+    CHECK(w.mover(0).alongM > stoodM + 10);
+    // And what it says it takes is what it takes.
+    const double toM = w.mover(0).holdM - 60, fromS = w.view.nowS;  // before it brakes
+    const double saidS = w.ground->secondsTo(0, toM);
+    REQUIRE(w.runUntil(600, [&w, toM] { return w.mover(0).alongM > toM; }));
+    CHECK(w.view.nowS - fromS == doctest::Approx(saidS).epsilon(0.05));
+}
+
+// ---- the player and obstacles -------------------------------------------------------------------
+
+TEST_CASE("ground flow: stops 60 m from the player and goes round when there is a way") {
+    Scene w(smallTaxiField());  // entries at 0 and 550 m, the taxiway from the apron at 750 m
+    w.depart(0, kSpurApron, 0);
+    const Pt2 me{500, 150};  // the mover stops before it has passed the entry at 550 m
+    w.player(me);
+    REQUIRE(w.runUntil(300, [&w] { return w.stands(0, GroundWait::Player); }));
+    CHECK(distM(w.at(0), me) > kPlayerGapM - 2);
+    CHECK(distM(w.at(0), me) < kPlayerGapM + 8);
+    CHECK(w.ground->facesPlayer(0, w.view));
+    // No way but by the gate asked for: nothing changes.
+    const int gate0 = w.gateNear(0, 0);
+    CHECK_FALSE(w.ground->reroute(
+        0, 0, false, w.view,
+        [](const void* wanted, int gate) { return gate == *static_cast<const int*>(wanted); },
+        &gate0));
+    REQUIRE(w.ground->reroute(0, 0, false, w.view, nullptr, nullptr));
+    CHECK(w.ground->kind(0) == GroundKind::Departure);
+    REQUIRE(w.runUntil(300, [&w] { return w.atHoldShort(0); }));
+    CHECK(w.at(0).eM == doctest::Approx(550).epsilon(0.05));
+    CHECK_MESSAGE(w.checker.total() == 0, w.checker.report());
+}
+
+TEST_CASE("ground flow: waits, and after 20 s turns round and goes back") {
+    Scene w(oneWayInField());
+    w.depart(0, {900, 330}, 0);
+    const int spot = w.mover(0).spot;
+    w.player({1000, 170});
+    REQUIRE(w.runUntil(300, [&w] { return w.stands(0, GroundWait::Player); }));
+    CHECK(distM(w.at(0), {1000, 170}) > kPlayerGapM - 2);
+    CHECK_FALSE(w.ground->reroute(0, 0, false, w.view, nullptr, nullptr));
+    w.run(20);
+    CHECK(w.ground->playerStillS() >= 20);
+    REQUIRE(w.ground->facesPlayer(0, w.view));
+    REQUIRE(w.ground->reroute(0, 0, true, w.view, nullptr, nullptr));
+    CHECK(w.ground->kind(0) == GroundKind::Arrival);
+    const int back = w.mover(0).spot;
+    CHECK(w.ground->parking(0).heldBy(back) == 1);
+    if (back != spot) CHECK(w.ground->parking(0).heldBy(spot) == 0);
+    REQUIRE(w.runUntil(600, [&w] { return w.ground->arrived(0); }));
+    CHECK(distM(w.at(0), w.ground->parking(0).spot(back).at) < 0.5);
+    CHECK_MESSAGE(w.checker.total() == 0, w.checker.report());
+}
+
+TEST_CASE("ground flow: a player beside the taxiway holds nobody up") {
+    Scene alone(smallTaxiField()), beside(smallTaxiField());
+    beside.player({300, 170});  // 20 m off the line: wing tips 9 m clear
+    for (Scene* w : {&alone, &beside}) {
+        w->depart(0, kSpurApron, 0);
+        REQUIRE(w->runUntil(600, [w] { return w->atHoldShort(0); }));
+    }
+    CHECK(beside.view.nowS == alone.view.nowS);
+    CHECK_MESSAGE(beside.checker.total() == 0, beside.checker.report());
+}
+
+TEST_CASE("ground flow: an obstacle is kept 30 m off, and planned round") {
+    Scene w(smallTaxiField());
+    w.depart(0, kSpurApron, 0);
+    w.obstacles.push_back({{300, 150}, 8});
+    REQUIRE(w.runUntil(300, [&w] { return w.stands(0, GroundWait::Obstacle); }));
+    const double gapM = distM(w.at(0), {300, 150}) - 8 - w.mover(0).radiusM;
+    CHECK(gapM > kGroundGapM - 1);
+    CHECK(gapM < kGroundGapM + 6);
+    w.obstacles.clear();
+    REQUIRE(w.runUntil(600, [&w] { return w.atHoldShort(0); }));
+    // With something on the exit at 550 m an arrival goes on to the next.
+    w.obstacles.push_back({{550, 100}, 8});
+    w.view.obstacles = w.obstacles.data();
+    w.view.obstacleCount = 1;
+    REQUIRE(w.ground->findArrival(0, 0, w.light, 150, ktToMps(40), w.view, *w.plan));
+    CHECK(w.ground->graph(0).gate(w.plan->gate).alongM == doctest::Approx(1500).epsilon(0.05));
+    CHECK_MESSAGE(w.checker.total() == 0, w.checker.report());
+}
+
+// ---- the net below the rule ---------------------------------------------------------------------
+
+TEST_CASE("ground flow: a ring made by hand is found and pushed through") {
+    Scene w(smallTaxiField());
+    // An arrival that will go east along the taxiway, planned while nothing is on it.
+    auto arrival = std::make_unique<GroundPlan>();
+    REQUIRE(w.ground->findArrival(0, 0, w.light, 150, 15, w.view, *arrival));
+    const int spot = w.spotNear({850, 390});
+    REQUIRE(spot != arrival->spot);
+    REQUIRE(w.ground->planDeparture(spot, w.gateNear(0, 0), w.light, w.view, 0, *w.plan));
+    w.ground->start(0, 1, *w.plan, 0, w.view);
+    w.run(20);
+    CHECK(w.ground->ring(0) < 0);
+    // Put on the taxiway head on, without asking whether it fits.
+    arrival->startM = arrival->path.nearestM({650, 150}, 0, arrival->path.lengthM);
+    w.ground->start(1, 2, *arrival, 0, w.view);
+    const auto tick = [&w](int times) {
+        for (int k = 0; k < times; ++k) w.ground->tick(0, w.view);
+    };
+    for (int k = 0; k < 600 && w.ground->ring(0) < 0; ++k) tick(10);
+    const int stuck = w.ground->ring(0);
+    REQUIRE(stuck >= 0);
+    CHECK(w.ground->check() != nullptr);
+    w.ground->pushOn(stuck);
+    tick(12000);
+    CHECK(w.ground->ring(0) < 0);
+    CHECK(w.ground->check() == nullptr);
+    CHECK(w.mover(0).alongM == doctest::Approx(w.mover(0).holdM).epsilon(0.001));
+    CHECK(w.ground->arrived(1));
+}
+
+// ---- airports -----------------------------------------------------------------------------------
+
+TEST_CASE("ground flow: opening in steps gives the same airport") {
+    const Airport airport = fsim::testing::kpdxSizedAirport();
+    Scene whole(airport);
+    World steps(airport);
+    steps.ground->beginOpen(0, steps.airport, steps.runways, shippedTypes().data(), typeCount(),
+                            steps.terrain, nullptr);
+    int taken = 1;
+    while (!steps.ground->openStep(0)) {
+        CHECK(steps.ground->parking(0).spotCount() == 0);
+        CHECK(steps.ground->gates(0, 0).count == 0);
+        steps.ground->tick(0, steps.view);
+        REQUIRE(++taken < 20);
+    }
+    CHECK(taken >= 3);
+    const Parking &a = whole.ground->parking(0), &b = steps.ground->parking(0);
+    REQUIRE(a.spotCount() == b.spotCount());
+    for (int i = 0; i < a.spotCount(); ++i) {
+        CHECK(a.spot(i).at.eM == b.spot(i).at.eM);
+        CHECK(a.parkedType(i) == b.parkedType(i));
+    }
+    REQUIRE(whole.ground->graph(0).gateCount() == steps.ground->graph(0).gateCount());
+    for (int g = 0; g < whole.ground->graph(0).gateCount(); ++g)
+        CHECK(whole.ground->gateFits(0, g, whole.light, GroundKind::Departure) ==
+              steps.ground->gateFits(0, g, whole.light, GroundKind::Departure));
+    CHECK(steps.ground->openStep(0));
+}
+
+TEST_CASE("ground flow: the fields are independent, and closing one forgets it") {
+    Scene w(smallTaxiField());
+    w.depart(0, kSpurApron, 0);
+    w.ground->open(1, w.airport, w.runways, shippedTypes().data(), typeCount(), w.terrain, nullptr);
+    w.ground->tick(1, w.view);
+    CHECK(w.mover(0).alongM == 0);
+    w.run(20);
+    CHECK(w.mover(0).alongM > 10);
+    w.ground->close(1);
+    CHECK(w.mover(0).id == 1);
+    w.ground->close(0);
+    CHECK(w.mover(0).id == 0);
+    CHECK(w.ground->parking(0).spotCount() == 0);
+    CHECK(w.ground->check() == nullptr);
+}
+
+TEST_CASE("ground flow: nothing is allocated once an airport is open") {
+    Scene w(fsim::testing::kpdxSizedAirport());
+    const Parking& parking = w.ground->parking(0);
+    std::vector<int> spots;
+    for (int i = 0; i < parking.spotCount() && spots.size() < 40; ++i)
+        if (parking.spot(i).reachable && parking.spot(i).size == SpotSize::Light)
+            spots.push_back(i);
+    w.player({0, 0});
+    const std::size_t before = fsim::test::allocationCount();
+    int started = 0;
+    for (std::size_t k = 0; k < spots.size() && started < 6; ++k) {
+        const GroundFlow::Gates gates = w.ground->gates(0, static_cast<int>(k % 4));
+        if (gates.count == 0 ||
+            !w.ground->planDeparture(spots[k], gates.first, w.light, w.view, 0, *w.plan) ||
+            !w.ground->fits(*w.plan, w.view))
+            continue;
+        w.ground->parking(0).unpark(spots[k]);
+        w.ground->start(started, static_cast<std::uint32_t>(started + 1), *w.plan, 0, w.view);
+        ++started;
+    }
+    if (w.ground->findArrival(0, 0, w.light, 200, 15, w.view, *w.plan))
+        w.ground->start(7, 8, *w.plan, 15, w.view);
+    for (int k = 0; k < 3000; ++k) {
+        w.view.nowS += kTrafficTickS;
+        w.ground->tick(0, w.view);
+    }
+    for (int slot = 0; slot < 8; ++slot) {
+        w.ground->pose(slot);
+        w.ground->release(slot);
+        w.ground->clearTo(slot, 500, w.view);
+        w.ground->secondsTo(slot, 500);
+        w.ground->reroute(slot, 0, true, w.view, nullptr, nullptr);
+    }
+    w.ground->ring(0);
+    w.ground->check();
+    w.ground->stop(0);
+    CHECK(started >= 4);
+    CHECK(fsim::test::allocationCount() == before);
+}
+
+TEST_CASE("ground flow: the same seed gives the same run") {
+    World a(fsim::testing::kpdxSizedAirport()), b(fsim::testing::kpdxSizedAirport());
+    Traffic first(a, 7, true), second(b, 7, true);
+    first.run(300);
+    second.run(300);
+    CHECK(describe(first) == describe(second));
+    for (int slot = 0; slot < kMaxTraffic; ++slot) {
+        CHECK(a.ground->mover(slot).id == b.ground->mover(slot).id);
+        CHECK(a.ground->mover(slot).alongM == b.ground->mover(slot).alongM);
+    }
+}
 
 // ---- soak ---------------------------------------------------------------------------------------
 

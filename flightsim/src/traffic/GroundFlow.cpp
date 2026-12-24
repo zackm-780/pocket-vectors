@@ -567,8 +567,7 @@ bool GroundFlow::fits(const GroundPlan& plan, const GroundView& view) const {
 }
 
 void GroundFlow::start(int slot, std::uint32_t id, const GroundPlan& plan, double mps,
-                       const GroundView& view) {
-    (void)view;
+                       const GroundView&) {
     Impl::Field& f = impl_->fields[static_cast<std::size_t>(plan.field)];
     Impl::Mover& m = impl_->movers[static_cast<std::size_t>(slot)];
     m.pub = {};

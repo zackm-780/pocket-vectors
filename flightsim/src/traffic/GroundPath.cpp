@@ -352,7 +352,7 @@ double GroundPath::secondsTo(double toM, double alongM, double nowMps) const {
                              : i + 1 < count ? pieces[static_cast<std::size_t>(i + 1)].fromMps
                                              : endMps;
         const double a = kAccelMps2, b = p.brakeMps2;
-        const double outMps = std::min(onMps, brakingMps(v, a, lenM));
+        const double outMps = std::min({onMps, p.limitMps, brakingMps(v, a, lenM)});
         // Up at a, along at the top and down at b.
         double top = std::min(
             p.limitMps, std::sqrt((2 * a * b * lenM + b * v * v + a * outMps * outMps) / (a + b)));
