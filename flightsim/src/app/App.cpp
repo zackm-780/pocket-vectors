@@ -61,6 +61,7 @@
 #include "world/Atmosphere.h"              // W4
 #include "world/Clouds.h"                  // W7
 #include "world/ExternalView.h"            // V1
+#include "world/Precipitation.h"           // W10
 #include "world/Sky.h"                     // W4
 #include "world/TerrainRenderer.h"         // W2
 #include "world/TrafficRenderer.h"         // A2
@@ -309,6 +310,8 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
     if (!worldOverlay.init()) LOG_WARN("world overlay: shader failed; markers stay hidden");
     world::Clouds clouds(window.gl(), window.flavor());  // W7
     if (!clouds.init()) LOG_WARN("clouds: shader failed; no cloud layers");
+    world::Precipitation precipitation(window.gl(), window.flavor());  // W10
+    if (!precipitation.init()) LOG_WARN("precipitation: shader failed; rain and snow stay unseen");
     // W7: layers from the scenario, the clouds setting or the METAR, above the start airport.
     float precipTopFtMsl = 0;  // S3: where the rain comes from, for its sound
     auto setClouds = [&]() {
@@ -916,6 +919,10 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         if (skyClock.advance(sim.aircraft().simTimeS, skyUtc)) atmosphere.setUtc(skyUtc);
         atmosphere.setObserver(camera.eyeGeo().latDeg, camera.eyeGeo().lonDeg,  // W4
                                ftToM(view.altAglFt));
+        // W10: the landing light goes with the aircraft, the wet look with the weather.
+        atmosphere.setLamp(world::landingLampFor(
+            view, static_cast<float>(radToDeg(atmosphere.sun().elevationRad)), camera.eyeEcef()));
+        airports.setWetness01(world::wetSurface01(sim.weather().conditions().precip));
         passEnd(PerfPass::Update);  // X3
         renderer.render(camera, w, h);
         passEnd(PerfPass::Terrain);
@@ -947,6 +954,25 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         if (chase) externalView.render(camera, view, atmosphere.light());      // V1: one draw
         passEnd(PerfPass::Model);
         perf.passMs[static_cast<int>(PerfPass::Model)] += trafficMs;  // A2
+        {  // W10: rain and snow, in front of the model and behind the overlays; timed as Clouds
+            world::PrecipInputs rain;
+            rain.precip = sim.weather().conditions().precip;
+            rain.topFtMsl = precipTopFtMsl;
+            rain.eyeAltMslFt = static_cast<float>(mToFt(camera.eyeGeo().altMslM));
+            rain.windFromTrueDeg = view.windFromTrueDeg;
+            rain.windKt = view.windKt;
+            rain.eyeVelNedMps[0] = view.velNorthMps;
+            rain.eyeVelNedMps[1] = view.velEastMps;
+            rain.eyeVelNedMps[2] = view.velDownMps;
+            rain.maxDrops = renderQualityFor(settings.graphicsQuality).precipDrops;
+            rain.viewShown = cloudsOn;
+            precipitation.render(camera, atmosphere, rain, view.simTimeS, h);
+            if (precipitation.lastDrawCalls() > 0) {
+                const double cloudsMs = perf.passMs[static_cast<int>(PerfPass::Clouds)];
+                passEnd(PerfPass::Clouds);
+                perf.passMs[static_cast<int>(PerfPass::Clouds)] += cloudsMs;
+            }
+        }
         {  // W6: route, vertical path, airports, runway outlines (at most 4 draws)
             // H10: route and path in AUTO show only at FULL declutter (a Y press applies next frame).
             const world::OverlayToggles layers = world::resolveOverlay(
@@ -1071,6 +1097,7 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
                              clouds.lastDrawCalls() + (chase ? externalView.lastDrawCalls() : 0) +
                              worldOverlay.lastDrawCalls() + hudDraws;
             perf.drawCalls += trafficRenderer.stats().drawCalls;  // A2
+            perf.drawCalls += precipitation.lastDrawCalls();      // W10
             perf.terrainTriangles += trafficRenderer.stats().triangles;
             if (perfSkipFrames > 0) {
                 --perfSkipFrames;
