@@ -36,8 +36,10 @@ using world::Pt2;
 
 namespace {
 
-constexpr double kDriveKt = 10;          // the driving player
-constexpr double kShortFinalS = 20;      // an arrival this close to its threshold has the runway
+constexpr double kDriveKt = 10;  // the driving player
+constexpr double kShortFinalS = 20;
+constexpr double kBesideM =
+    90;  // of a pavement: holding short of it (PlayerIntent)      // an arrival this close to its threshold has the runway
 constexpr double kInFrontM = 60;         // of a standing player
 constexpr double kPlayerSettlesS = 20;   // standing
 constexpr double kInFrontAllowedS = 40;  // for one that stands there after that
@@ -657,7 +659,7 @@ TEST_CASE("ground acceptance: a player parked on a junction") {
         const Airport a = kSites[site].make();
         const Roads roads(a);
         const std::vector<int> junctions = roads.junctions();
-        int runs = 0, stood = 0;
+        int runs = 0, stood = 0, atRunway = 0;
         unsigned up = 0;
         for (std::size_t j = 0; j < junctions.size(); j += all ? 3 : junctions.size() / 2 + 1) {
             for (int seed = 1; seed <= (all ? 3 : 1); ++seed) {
@@ -679,13 +681,20 @@ TEST_CASE("ground acceptance: a player parked on a junction") {
                 if (!found.empty()) MESSAGE(head << found);
                 if (w.stoodInFront) MESSAGE(head << "\n  stood in front: " << w.firstInFront);
                 CHECK_MESSAGE(found.empty(), head);
+                // Takeoffs go on, round the player, unless it is taken as on a runway or holding
+                // short of one: then the runway is its own, or a slot is kept for it.
+                if (!nearPavement(w.rw, w.frame.toLatLon(at), kBesideM))
+                    CHECK_MESSAGE(w.h->checker().stats().liftoffs > 0, head);
+                else
+                    ++atRunway;
                 ++runs;
                 stood += w.stoodInFront;
                 up += w.h->checker().stats().liftoffs;
             }
         }
-        MESSAGE(std::string(kSites[site].name) << ": " << runs << " runs, " << up << " takeoffs, "
-                                               << stood << " stood in front for over 40 s");
+        MESSAGE(std::string(kSites[site].name)
+                << ": " << runs << " runs (" << atRunway << " with the junction at a runway), "
+                << up << " takeoffs, " << stood << " stood in front for over 40 s");
         CHECK(up > 0);
     }
 }
