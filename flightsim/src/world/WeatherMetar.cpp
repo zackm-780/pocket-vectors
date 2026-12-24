@@ -1,10 +1,12 @@
 #include "world/WeatherMetar.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <sstream>
 
 #include "core/Baro.h"
+#include "core/Ini.h"
 #include "core/Units.h"
 
 namespace fsim::world {
@@ -175,7 +177,82 @@ bool parseAltimeter(const std::string& t, Metar& m) {
     return true;
 }
 
+// S3: a present-weather group: -, + or VC, then two-letter codes and nothing else ("+TSRAGR").
+// False for anything else, "RERA" (recent rain) included; `out` then stays as it was.
+bool parsePresentWeather(std::string_view t, Precip& out) {
+    static constexpr std::string_view kDescriptors = "MI PR BC DR BL SH TS FZ";
+    static constexpr std::string_view kFalling = "DZ RA SN SG IC PL GR GS UP";
+    static constexpr std::string_view kOther = "BR FG FU VA DU SA HZ PY PO SQ FC SS DS";
+    // A code of a list starts at every third character.
+    auto listed = [](std::string_view list, std::string_view code) {
+        const size_t at = list.find(code);
+        return at != std::string_view::npos && at % 3 == 0;
+    };
+    PrecipStrength strength = PrecipStrength::Moderate;
+    bool atField = true;
+    if (!t.empty() && (t[0] == '-' || t[0] == '+')) {
+        strength = t[0] == '-' ? PrecipStrength::Light : PrecipStrength::Heavy;
+        t.remove_prefix(1);
+    } else if (t.substr(0, 2) == "VC") {
+        atField = false;  // in the vicinity
+        t.remove_prefix(2);
+    }
+    if (t.empty() || t.size() % 2 != 0) return false;
+    std::string_view dominant;  // the first code that falls
+    bool drizzleOnly = true;
+    for (size_t i = 0; i < t.size(); i += 2) {
+        const std::string_view code = t.substr(i, 2);
+        if (listed(kFalling, code)) {
+            if (dominant.empty()) dominant = code;
+            if (code != "DZ") drizzleOnly = false;
+        } else if (code == "DR" || code == "BL") {
+            atField = false;  // snow or dust the wind lifts, nothing falls
+        } else if (!listed(kDescriptors, code) && !listed(kOther, code)) {
+            return false;
+        }
+    }
+    out = Precip{};
+    if (!atField || dominant.empty()) return true;  // a group, but nothing falls here
+    if (dominant == "SN" || dominant == "SG" || dominant == "IC") out.kind = PrecipKind::Snow;
+    if (drizzleOnly && strength != PrecipStrength::Light)  // a step lighter than rain
+        strength = static_cast<PrecipStrength>(static_cast<int>(strength) - 1);
+    out.strength = dominant == "IC" ? PrecipStrength::Light : strength;
+    return true;
+}
+
 }  // namespace
+
+const char* precipName(const Precip& p) {
+    static constexpr const char* kNames[2][3] = {{"light rain", "moderate rain", "heavy rain"},
+                                                 {"light snow", "moderate snow", "heavy snow"}};
+    if (!p.any()) return "none";
+    return kNames[p.kind == PrecipKind::Snow ? 1 : 0]
+                 [std::min(static_cast<int>(p.strength), 3) - 1];
+}
+
+bool parsePrecip(std::string_view text, Precip& out) {
+    std::vector<std::string> words;
+    for (const std::string& w : splitTrim(toLower(text), ' '))
+        if (!w.empty()) words.push_back(w);
+    if (words.empty() || words.size() > 2) return false;
+    Precip p;
+    if (words[0] == "light")
+        p.strength = PrecipStrength::Light;
+    else if (words[0] == "moderate")
+        p.strength = PrecipStrength::Moderate;
+    else if (words[0] == "heavy")
+        p.strength = PrecipStrength::Heavy;
+    else if (words[0] != "none" || words.size() != 1)
+        return false;
+    if (words.size() == 2) {
+        if (words[1] == "snow")
+            p.kind = PrecipKind::Snow;
+        else if (words[1] != "rain")
+            return false;
+    }
+    out = p;
+    return true;
+}
 
 bool parseMetar(const std::string& text, Metar& out) {
     // Find the first line that holds a time group (ddhhmmZ); that is the report.
@@ -243,7 +320,12 @@ bool parseMetar(const std::string& text, Metar& out) {
         if (!m.hasTemp && (t[0] == 'M' || std::isdigit(static_cast<unsigned char>(t[0]))) &&
             parseTemp(t, m))
             continue;
-        // Everything else (RVR, weather phenomena, 180V240, COR, AUTO, ...) is skipped.
+        Precip precip;  // S3: the strongest of the groups, the first one on a tie
+        if (parsePresentWeather(t, precip)) {
+            if (precip.strength > m.precip.strength) m.precip = precip;
+            continue;
+        }
+        // Everything else (RVR, 180V240, COR, AUTO, ...) is skipped.
     }
     if (m.cavok) m.ceilingFt = -1;
     if (!m.valid()) return false;

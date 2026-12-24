@@ -20,6 +20,8 @@ struct AudioFrameInput {
     bool paused = false;         // menu open / sim paused
     int volumePct = 80;          // Settings::volumePct, 0..100
     float dtS = 1.0f / 60.0f;
+    bool groundSoft = false;  // S3: the wheels are on grass or dirt (audio/GroundSurface.h)
+    float rain01 = 0;         // S3: rain on the windshield, 0..1
 };
 
 class AudioControl {
