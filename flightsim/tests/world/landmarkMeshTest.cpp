@@ -112,7 +112,9 @@ struct TempDir {
 
 int partTriangles(const LandmarkPart& p) {
     if (p.kind == LandmarkPart::Kind::Prism) return 3 * p.sides - 2;
-    return p.aM[2] <= 1e-3f && p.bM[2] > p.aM[2] ? 7 : 8;
+    // Three sides, the end at b unless it is a point, the end at a unless it is in the ground.
+    const bool grounded = p.aM[2] <= 1e-3f && p.bM[2] > p.aM[2];
+    return (p.bRadiusM > 0 ? 7 : 3) + (grounded ? 0 : 1);
 }
 
 int shapeTriangles(const LandmarkShape& s) {
@@ -298,6 +300,22 @@ TEST_CASE("landmarks: each landmark stands on the ground under it") {
     REQUIRE(cell.grounds.size() == 2);
     CHECK(cell.grounds[0].elevM == doctest::Approx(120).epsilon(0.001));
     CHECK(cell.grounds[1].elevM == doctest::Approx(300).epsilon(0.001));
+}
+
+TEST_CASE("landmarks: a turbine's blades end in a point on the rotor circle") {
+    const Obstacle o = make(Kind::Turbine, 120);
+    const LandmarkShape s = landmarkShape(o);
+    REQUIRE(s.partCount == 4);
+    const double h = ftToM(o.heightAglFt);
+    for (int i = 1; i < 4; ++i) {
+        const LandmarkPart& blade = s.parts[static_cast<size_t>(i)];
+        CHECK(blade.bRadiusM == 0);
+        CHECK(partTriangles(blade) == 4);
+        CHECK(std::hypot(blade.bM[0] - blade.aM[0], blade.bM[1] - blade.aM[1],
+                         blade.bM[2] - blade.aM[2]) == doctest::Approx(0.38 * h));
+        CHECK(blade.bM[2] <= s.heightM);
+    }
+    CHECK(shapeTriangles(s) == 19);
 }
 
 TEST_CASE("landmarks: buildings are 20 to 45 m wide and quantity makes small groups") {

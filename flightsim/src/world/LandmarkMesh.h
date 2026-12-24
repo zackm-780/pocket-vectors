@@ -33,7 +33,7 @@ constexpr LandmarkKinds kBasicLandmarks =  // graphics LOW
 struct LandmarkPart {
     enum class Kind : std::uint8_t {
         Prism,  // upright, flat roof: `sides` corners, from the ground up to topM
-        Bar     // three-sided, from a to b, tapered
+        Bar     // three-sided, from a to b, tapered; to a point at b when bRadiusM is 0
     };
     static constexpr int kMaxSides = 6;
     Kind kind = Kind::Prism;

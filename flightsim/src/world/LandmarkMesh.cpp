@@ -118,13 +118,21 @@ BarRings barRings(const LandmarkPart& p) {
     return r;
 }
 
+bool endsInPoint(const LandmarkPart& p) {
+    return p.bRadiusM <= 0;
+}
+
 // How many vertices and triangles a part takes.
 struct PartSize {
     int verts, triangles;
 };
 PartSize partSize(const LandmarkPart& p) {
     if (p.kind == LandmarkPart::Kind::Prism) return {5 * p.sides, 3 * p.sides - 2};  // walls, roof
-    return standsOnGround(p) ? PartSize{15, 7} : PartSize{18, 8};
+    // Three sides (quads, or triangles to a point), the end at b if it has one, the end at a
+    // unless it is in the ground.
+    PartSize s = endsInPoint(p) ? PartSize{9, 3} : PartSize{15, 7};
+    if (!standsOnGround(p)) s = {s.verts + 3, s.triangles + 1};
+    return s;
 }
 
 // ---- shapes ------------------------------------------------------------------------------------
@@ -179,17 +187,16 @@ void addTurbine(LandmarkShape& s, double h, PositionHash& hash) {
     const double yawRad = degToRad(250 + 40 * hash.next());  // facing the west wind
     const double firstRad = kTwoPi * hash.next();
     const double rotorM = 0.38 * h, hubM = h - rotorM;
-    const double rootM = 0.012 * h, tipM = 0.003 * h;
+    const double rootM = 0.012 * h;
     addBar(s, {0, 0, 0}, {0, 0, hubM}, 0.018 * h, 0.011 * h, kTurbineRgb);
     const Vec3d face{std::sin(yawRad), std::cos(yawRad), 0};
     const Vec3d side{std::cos(yawRad), -std::sin(yawRad), 0};
     const Vec3d hub = add(scaled(face, 0.03 * h), {0, 0, hubM});
-    // Short enough that the tip's corners stay inside the rotor circle: the height is the tip's.
-    const double bladeM = std::sqrt(rotorM * rotorM - tipM * tipM);
     double c = std::cos(firstRad), sn = std::sin(firstRad);
     for (int i = 0; i < 3; ++i) {
-        const Vec3d tip = add(hub, add(scaled(side, bladeM * c), {0, 0, bladeM * sn}));
-        addBar(s, hub, tip, rootM, tipM, kTurbineRgb);
+        // Pointed, so the rotor circle goes through the tips: the height is the highest tip's.
+        const Vec3d tip = add(hub, add(scaled(side, rotorM * c), {0, 0, rotorM * sn}));
+        addBar(s, hub, tip, rootM, 0, kTurbineRgb);
         const double next = c * kBarCos - sn * kBarSin;
         sn = sn * kBarCos + c * kBarSin;
         c = next;
@@ -414,13 +421,16 @@ void addBarFaces(Writer& w, const LandmarkPart& p) {
         w.corner(low[i], r.a[k], fromAxis(r.a[k]));
         w.corner(high[i], r.b[k], fromAxis(r.b[k]));
     }
+    const bool point = endsInPoint(p);  // the three corners at b are one place
     for (int i = 0; i < 3; ++i) {
         const int j = (i + 1) % 3;
         const Corner* side[4] = {&low[i], &low[j], &high[j], &high[i]};
-        w.face(side, 4);
+        w.face(side, point ? 3 : 4);
     }
-    const Corner* end[3] = {&high[0], &high[1], &high[2]};
-    w.face(end, 3);
+    if (!point) {
+        const Corner* end[3] = {&high[0], &high[1], &high[2]};
+        w.face(end, 3);
+    }
     if (!r.grounded) {
         const Corner* start[3] = {&low[0], &low[2], &low[1]};
         w.face(start, 3);
