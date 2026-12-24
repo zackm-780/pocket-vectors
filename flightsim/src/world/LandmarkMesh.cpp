@@ -854,7 +854,7 @@ const Obstacle* SolidLandmarks::update(const traffic::TrafficPose& now,
         if (distM(o.latDeg, o.lonDeg) > n.shape.reachM + reach + movedM) continue;
         // High above the file's top needs no look at the ground; the margin covers terrain that
         // differs from the file's ground.
-        constexpr double kGroundSlackM = 100;
+        constexpr double kGroundSlackM = 300;
         if (lowM > ftToM(o.topMslFt) + kGroundSlackM) continue;
         const double groundM = terrain.elevationM(o.latDeg, o.lonDeg);
         if (landmarkHit(o, n.shape, groundM, prev, now, aircraft)) return &o;

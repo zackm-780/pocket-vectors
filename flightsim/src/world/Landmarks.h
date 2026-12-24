@@ -28,6 +28,7 @@ namespace fsim::world {
 struct LandmarkRenderConfig {
     double rangeM = 25000;  // cells are loaded and drawn within this
     LandmarkKinds kinds = kAllLandmarks;
+    double rebuildEveryS = 1.0;  // per cell, at most
 };
 
 struct LandmarkRenderStats {

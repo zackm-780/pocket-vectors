@@ -26,8 +26,7 @@ constexpr int kRows = static_cast<int>(180 / ObstacleDb::kCellDeg);
 constexpr int kCols = static_cast<int>(360 / ObstacleDb::kCellDeg);
 constexpr double kFreeFactor = 1.4;  // of the range: cells farther than this are freed
 constexpr double kScanMoveM = 250.0;
-constexpr double kRebuildEveryS = 1.0;  // per cell, at most
-constexpr float kMinPx = 1.5f;          // lower landmarks are not drawn
+constexpr float kMinPx = 1.5f;  // lower landmarks are not drawn
 constexpr float kLightPeriodS = 1.5f;
 constexpr float kPointDepthBias = 3e-6f;  // as the airports' lights
 constexpr float kMaxPointPx = 10.0f;
@@ -35,9 +34,9 @@ constexpr std::size_t kMaxFound = 4096;
 
 // Lit walls, haze, and a slow growth out of the ground: a landmark between 1.5 and 3 px high is
 // only partly up, so nothing pops. Parts narrower than 1.2 px are widened (to 2.2 px at the thick
-// end of one that ends in a point, so that the blades stay lines for most of their length). A vertex of a landmark
-// that is not up at all goes beyond the far plane (x and y stay, so that a triangle with other
-// vertices does not stretch across the screen).
+// end of one that ends in a point, so that the blades stay lines for most of their length). A
+// vertex of a landmark that is not up at all goes beyond the far plane (x and y stay, so that a
+// triangle with other vertices does not stretch across the screen).
 static_assert(kLandmarkOffsetPerM == 32.0f, "the shader divides the offsets by 32");
 constexpr char kMeshVertexBody[] =
     "attribute vec4 aPos;\n"     // from the anchor; w: the landmark's height
@@ -212,7 +211,9 @@ void Landmarks::setTerrain(const TerrainQuery* terrain) {
 }
 
 void Landmarks::setConfig(const LandmarkRenderConfig& config) {
-    if (config.rangeM == config_.rangeM && config.kinds == config_.kinds) return;
+    if (config.rangeM == config_.rangeM && config.kinds == config_.kinds &&
+        config.rebuildEveryS == config_.rebuildEveryS)
+        return;
     freeAll();
     config_ = config;
 }
@@ -407,7 +408,7 @@ void Landmarks::updateCells(const Camera& camera) {
         const double nowS = wallS();
         Cell* due = nullptr;
         for (Cell& c : cells_)
-            if (c.used && c.stale && nowS - c.builtAtS >= kRebuildEveryS &&
+            if (c.used && c.stale && nowS - c.builtAtS >= config_.rebuildEveryS &&
                 (!due || c.distM < due->distM))
                 due = &c;
         if (due) build(*due, true);

@@ -17,8 +17,8 @@
 namespace fsim {
 
 // "update" is everything before the 3D view: input, menus, the flight model, GPWS, audio and the
-// terrain tile requests. "terrain" is the clear, the sky and the terrain. "marks" (Landmarks) is the
-// landmarks, W9b: building their cells and drawing them.
+// terrain tile requests. "terrain" is the clear, the sky and the terrain. "marks" (Landmarks) is
+// the landmarks, W9b: building their cells and drawing them.
 enum class PerfPass { Update, Terrain, Airports, Landmarks, Clouds, Model, Overlay, Hud, Swap };
 constexpr int kPerfPassCount = 9;
 const char* perfPassName(PerfPass p);
