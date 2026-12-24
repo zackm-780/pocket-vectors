@@ -20,11 +20,12 @@ constexpr double kMostRunwayTurnRad = degToRad(100.5);  // at the centerline
 constexpr double kPastCornerM = 3;                      // a departure's way goes on this far
 constexpr double kLineUpMps = ktToMps(8);
 constexpr double kRunwayBrakeMps2 = 2;
-constexpr double kHoldLookM = 160;   // back along the way for the hold short point
-constexpr double kOffPavementM = 5;  // between a circle that stops and the pavement
-constexpr double kSpotShare = 0.8;   // of a spot's circle, kept off with ...
-constexpr double kSpotMarginM = 1;   // ... half the span and this
-constexpr double kOwnTurnM = 25;     // ... but for this far where it turns round on its own spot
+constexpr double kHoldLookM = 160;     // back along the way for the hold short point
+constexpr double kOffPavementM = 5;    // between a circle that stops and the pavement
+constexpr double kSpotShare = 0.8;     // of a spot's circle, kept off with ...
+constexpr double kSpotMarginM = 1;     // ... half the span and this
+constexpr double kOwnTurnM = 25;       // ... but for this far where it turns round on its own spot
+constexpr double kOwnSpotTurnM = 1.5;  // radius of turning round on its own spot, between others
 constexpr double kSpotStepM = 4;
 constexpr double kClosedStepM = 4;
 constexpr int kGateTries = 3, kSpotTries = 2, kRerouteSpotTries = 8;
@@ -470,7 +471,7 @@ bool GroundFlow::Impl::departure(Field& f, int spot, int gate, int typeIndex,
         reset(out, static_cast<int>(&f - fields.data()), typeIndex);
         out.spot = spot;
         trail.count = trail.stretchCount = 0;
-        trail.add(from.at, taxiRadiusM(type));
+        trail.add(from.at, noseIn ? kOwnSpotTurnM : taxiRadiusM(type));
         trail.add(from.jointAt, taxiRadiusM(type));
         trail.add(f.graph, route, taxiRadiusM(type));
         if (toRunway(f, gate, trail, want, out) && finishWay(f, trail, want, out)) return true;

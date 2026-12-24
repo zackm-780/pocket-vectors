@@ -23,7 +23,7 @@ constexpr double kMostCornerRad = degToRad(170);
 constexpr double kNoCornerRad = 1e-4;        // less is straight on
 constexpr double kSameM = 0.1;               // points this close are one
 constexpr double kAlignedRad = degToRad(1);  // a heading this far off the line is turned onto it
-constexpr double kTurnRadiusM = 2;           // of turning round
+constexpr double kTurnRadiusM = 2;           // of turning round, at most
 constexpr double kBackOnM = 20;              // on the line again after turning
 constexpr double kThinM[] = {0.05, 0.5, 1, 2};
 
@@ -66,8 +66,8 @@ struct Line {  // a polyline with the radius of each of its points
 void thin(const Line& in, double tolM, Line& out) {
     std::array<bool, GroundPath::kMaxPoints> keep{};
     std::array<std::array<int, 2>, GroundPath::kMaxPoints> spans;
-    double leastM = in.radiusM[0];
-    for (int i = 0; i < in.count; ++i)
+    double leastM = in.radiusM[1];  // the first one's is for turning round, not for a corner
+    for (int i = 1; i < in.count; ++i)
         leastM = std::min(leastM, in.radiusM[static_cast<std::size_t>(i)]);
     int from = 0;
     keep[0] = true;
@@ -141,15 +141,16 @@ bool turnOnto(GroundPath& path, Line& line, double headingRad) {
     if (std::fabs(offRad) <= kAlignedRad) return true;
     // Right when the way is back the way it came: 4 m to the right and onto the line.
     const double side = offRad > 0 || std::fabs(offRad) > kMostCornerRad ? 1.0 : -1.0;
-    const Pt2 centre = ahead(from, headingRad + side * kPi / 2, kTurnRadiusM);
+    const double radiusM = std::clamp(line.radiusM[0], kLeastRadiusM, kTurnRadiusM);
+    const Pt2 centre = ahead(from, headingRad + side * kPi / 2, radiusM);
     const double awayM = distM(centre, join);
-    if (awayM <= kTurnRadiusM + kSameM) return false;
-    const double outRad = bearingRad(centre, join) + side * std::asin(kTurnRadiusM / awayM);
+    if (awayM <= radiusM + kSameM) return false;
+    const double outRad = bearingRad(centre, join) + side * std::asin(radiusM / awayM);
     const double turnRad = wrap2Pi(side * (outRad - headingRad));
-    if (!push(path, from, headingRad, kTurnRadiusM * turnRad, side / kTurnRadiusM)) return false;
+    if (!push(path, from, headingRad, radiusM * turnRad, side / radiusM)) return false;
     // The rest: from the end of the turn over the joining point.
     Line rest;
-    rest.add(ahead(centre, outRad - side * kPi / 2, kTurnRadiusM), line.radiusM[0]);
+    rest.add(ahead(centre, outRad - side * kPi / 2, radiusM), line.radiusM[0]);
     rest.add(join, line.radiusM[0]);
     for (int i = next; i < line.count; ++i)
         rest.add(line.at[static_cast<std::size_t>(i)], line.radiusM[static_cast<std::size_t>(i)]);
