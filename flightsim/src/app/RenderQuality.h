@@ -23,6 +23,9 @@ struct RenderQuality {
     // Node meshes built and uploaded per frame: fewer smooths CPU spikes, more fills holes sooner.
     int terrainUploadsPerFrame = 4;
     world::DetailNoise terrainNoise = world::DetailNoise::Texture;  // detail on near terrain
+    // W10: the most rain or snow drops drawn (one draw call, see-through lines). 0 = none, to
+    // leave LOW the fill rate.
+    int precipDrops = 400;
 };
 
 RenderQuality renderQualityFor(GraphicsQuality quality);

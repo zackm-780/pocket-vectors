@@ -9,6 +9,7 @@ RenderQuality renderQualityFor(GraphicsQuality quality) {
         rq.terrainPixelsPerCell = 14.0f;  // about half the triangles and node draws of MED
         rq.terrainUploadsPerFrame = 2;
         rq.terrainNoise = world::DetailNoise::Off;
+        rq.precipDrops = 0;  // W10
         break;
     case GraphicsQuality::Med: break;
     case GraphicsQuality::High:
