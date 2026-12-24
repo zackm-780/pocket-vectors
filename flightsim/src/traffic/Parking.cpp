@@ -13,16 +13,19 @@ namespace {
 
 using world::Pt2;
 
-constexpr double kJetSpanM = 15;      // wider ones need a paved runway and wide taxilanes
-constexpr double kJetLaneM = 21;      // free on either side of a link: an A320's half span + 4
-constexpr double kLightLaneM = 9;     // ... where there are no jets
-constexpr double kRunwayClearM = 60;  // from a spot's circle to the pavement
+constexpr double kJetSpanM = 15;          // wider ones need a paved runway and wide taxilanes
+constexpr double kJetLaneM = 21;          // free on either side of a link: an A320's half span + 4
+constexpr double kLightLaneM = 9;         // ... where there are no jets
+constexpr double kWideLaneM = 36;         // ... beside the links the heavy ones use
+constexpr double kHeavyHalfSpanM = 32.5;  // of the widest of them
+constexpr double kRunwayClearM = 60;      // from a spot's circle to the pavement
 constexpr double kStandMinM = 35, kStandMaxM = 130;  // a stand's own taxilane
 constexpr double kStandBackM = 15;                   // from the lane's dead end
 constexpr double kWaySlackM = 0.5;                   // a way may touch another circle by this much
 constexpr double kRoomReachM = 50;    // links further from a spot's circle keep their room
 constexpr float kNoRoomLimit = 1e9f;  // TaxiLink's default
 constexpr int kMaxAprons = 64;        // the largest ones
+constexpr int kMaxSegments = kMaxTaxiPoints + kMaxTaxiLinks;  // of the links' lines
 constexpr int kMaxRing = 512;         // of an outline's points; longer ones lose some
 constexpr int kMaxCandidates = 4096;  // grid places of one size, all aprons
 constexpr int kLargeHeavy = 4, kLargeAirliner = 44, kLargeLight = 40;
@@ -32,18 +35,39 @@ constexpr double kReachableShare = 0.6;                  // of the reachable one
 constexpr double kJetShare = 0.6;                        // of those parked at a large airport
 constexpr int kMaxParkedHeavy = 2;
 
-double radiusOf(SpotSize size) {
+constexpr double radiusOf(SpotSize size) {
     return 0.5 * kSpotSpacingM[static_cast<int>(size)];
 }
-double distM(const Pt2& a, const Pt2& b) {  // not hypot: too slow for how often this is asked
-    const double e = a.eM - b.eM, n = a.nM - b.nM;
-    return std::sqrt(e * e + n * n);
+// How far from its joint a spot may be, beside a link that keeps widthM free.
+constexpr double reachM(double radiusM, double widthM) {
+    return std::max(kSpotReachM, 2 * radiusM + widthM);
 }
-double segmentM(const Pt2& p, const Pt2& a, const Pt2& b) {
+constexpr double kMaxReachM = reachM(radiusOf(SpotSize::Heavy), kWideLaneM);
+
+double square(double v) {
+    return v * v;
+}
+// Squared, as all that is asked for every place of a grid. tOut: how far along, 0..1.
+double segmentSqM(const Pt2& p, const Pt2& a, const Pt2& b, double* tOut = nullptr) {
     const double e = b.eM - a.eM, n = b.nM - a.nM, len2 = e * e + n * n;
     const double t =
         len2 > 0 ? std::clamp(((p.eM - a.eM) * e + (p.nM - a.nM) * n) / len2, 0.0, 1.0) : 0.0;
-    return distM(p, {a.eM + t * e, a.nM + t * n});
+    if (tOut) *tOut = t;
+    return square(p.eM - a.eM - t * e) + square(p.nM - a.nM - t * n);
+}
+double distM(const Pt2& a, const Pt2& b) {  // not hypot: too slow for how often this is asked
+    return std::sqrt(square(a.eM - b.eM) + square(a.nM - b.nM));
+}
+double segmentM(const Pt2& p, const Pt2& a, const Pt2& b) {
+    return std::sqrt(segmentSqM(p, a, b));
+}
+double lineM(const TaxiGraph& graph, int link, const Pt2& p) {
+    const TaxiLink& l = graph.link(link);
+    const Pt2* points = graph.points(l);
+    double best = 1e18;
+    for (int i = 1; i < l.count; ++i)
+        best = std::min(best, segmentSqM(p, points[i - 1], points[i]));
+    return std::sqrt(best);
 }
 double pavementM(const FieldRunways& runways, const Pt2& p) {
     double nearest = 1e9;
@@ -99,6 +123,19 @@ struct Parking::Work {
         TaxiPlace joint;
         double offM = 0;  // to the joint
     };
+    // A straight piece of a link's line.
+    struct Segment {
+        Pt2 a, b;
+        double alongM = 0, lenM = 0;  // of a on the link, and to b
+        int link = 0;
+        bool crosses = false;  // a runway: stood off, but nobody joins it
+    };
+    // ... one near the apron at hand, in its grid's frame.
+    struct Near {
+        Segment s;
+        double lowX = 0, highX = 0, lowY = 0, highY = 0;  // outside these it is too far
+        double keepSqM = 0, reachSqM = 0;  // no closer to a spot; no further for its joint
+    };
 
     const Airport* airport = nullptr;
     const FieldRunways* runways = nullptr;
@@ -116,6 +153,31 @@ struct Parking::Work {
     std::bitset<kMaxTaxiLinks> standLane;              // dead ends on an apron
     std::bitset<2 * kMaxTaxiLinks> gated;              // networks that reach a runway
     std::array<int, kMaxTaxiLinks> close{};
+    std::array<Segment, kMaxSegments> segments{};  // of all links
+    int segmentCount = 0;
+    std::array<Near, kMaxSegments> nearby{};
+    std::array<int, kMaxSegments> rowNearby{};  // of nearby, within reach of one row
+    std::bitset<kMaxTaxiLinks> wide;            // links a heavy one needs
+    TaxiSearch search;
+    TaxiRoute route;
+
+    double widthM(int link) const {
+        return wide.test(static_cast<std::size_t>(link)) ? kWideLaneM : laneHalfM;
+    }
+    void listSegments() {
+        segmentCount = 0;
+        for (int i = 0; i < graph->linkCount(); ++i) {
+            const TaxiLink& l = graph->link(i);
+            const Pt2* p = graph->points(l);
+            double alongM = 0;
+            for (int k = 1; k < l.count; ++k) {
+                const double lenM = distM(p[k - 1], p[k]);
+                segments[static_cast<std::size_t>(segmentCount++)] = {
+                    p[k - 1], p[k], alongM, lenM, i, l.crosses != 0};
+                alongM += lenM;
+            }
+        }
+    }
 
     void loadRing(int apron) {
         const world::LocalFrame frame(airport->latDeg, airport->lonDeg);
@@ -224,12 +286,16 @@ void Parking::build(const Airport& airport, const FieldRunways& runways, TaxiGra
         apronMiddle_ = {0.5 * (a.low.eM + a.high.eM), 0.5 * (a.low.nM + a.high.nM)};
     }
     w.findStandLanes();
+    w.listSegments();
+    w.wide.reset();
+    for (int i = 0; i < graph.linkCount(); ++i) graph.setRoom(i, kNoRoomLimit);
 
     const bool large = airport.type == AirportType::Large;
     const int airliners = !jets ? 0 : large ? kLargeAirliner : kJetFieldAirliner;
-    addStands(jets ? SpotSize::Airliner : SpotSize::Light, jets ? airliners : kMaxSpots);
-    const int stands = count_;
     if (large && heavies) addGrid(SpotSize::Heavy, kLargeHeavy, false);
+    const int heavyCount = count_;
+    addStands(jets ? SpotSize::Airliner : SpotSize::Light, jets ? airliners : kMaxSpots);
+    const int stands = count_ - heavyCount;
     if (jets)
         addGrid(SpotSize::Airliner,
                 large ? airliners - stands : std::min(kJetFieldGrid, airliners - stands), true);
@@ -243,11 +309,14 @@ bool Parking::clearOfSpots(const Pt2& at, double radiusM) const {
     for (int i = 0; i < count_; ++i) {
         const ParkingSpot& s = spot(i);
         const double sumM = radiusM + s.radiusM;
-        const double apartM = distM(at, s.at);
-        if (apartM > sumM + kSpotReachM) continue;  // nor near its way
-        if (apartM < sumM - 1e-6) return false;
+        // Too far for it and for its way.
+        if (std::fabs(at.eM - s.at.eM) > sumM + kMaxReachM ||
+            std::fabs(at.nM - s.at.nM) > sumM + kMaxReachM)
+            continue;
+        if (square(at.eM - s.at.eM) + square(at.nM - s.at.nM) < square(sumM - 1e-6)) return false;
         // Nor in the way of one that can be driven to.
-        if (s.reachable && segmentM(at, s.jointAt, s.at) < sumM - kWaySlackM) return false;
+        if (s.reachable && segmentSqM(at, s.jointAt, s.at) < square(sumM - kWaySlackM))
+            return false;
     }
     return true;
 }
@@ -271,17 +340,43 @@ void Parking::add(ParkingSpot s) {
         }
     }
     s.blocked = w.keepFree && distM(*w.keepFree, s.at) < kKeepFreeM + s.radiusM;
+    if (s.size == SpotSize::Heavy && s.reachable) s.reachable = keepWay(s);
     spots_[static_cast<std::size_t>(count_++)] = s;
+}
+
+bool Parking::keepWay(const ParkingSpot& s) {
+    Work& w = *work_;
+    const TaxiGraph& graph = *w.graph;
+    // From a link already searched the ways are the same ones.
+    for (int i = 0; i < count_; ++i)
+        if (spot(i).size == SpotSize::Heavy && spot(i).reachable &&
+            spot(i).joint.link == s.joint.link)
+            return true;
+    // Heavy ones stand well off every link, so all have room for them; the way back is the same.
+    w.search.from(graph, s.joint, 0, kHeavyHalfSpanM);
+    bool found = false;
+    for (int i = 0; i < graph.gateCount(); ++i) {
+        const RunwayGate& gate = graph.gate(i);
+        if (!w.search.route(gate.place, gate.toward, w.route)) continue;
+        found = true;
+        for (int k = 0; k < w.route.count; ++k)
+            w.wide.set(static_cast<std::size_t>(w.route.steps[static_cast<std::size_t>(k)] / 2));
+    }
+    return found;
 }
 
 void Parking::addStands(SpotSize size, int most) {
     Work& w = *work_;
     const TaxiGraph& graph = *w.graph;
     const double radiusM = radiusOf(size);
+    const int end = std::min(count_ + most, kMaxSpots);
     for (int i = 0; i < graph.linkCount(); ++i) {
-        if (!w.standLane.test(static_cast<std::size_t>(i))) continue;
+        // None on a heavy one's way.
+        if (!w.standLane.test(static_cast<std::size_t>(i)) ||
+            w.wide.test(static_cast<std::size_t>(i)))
+            continue;
         const TaxiLink& l = graph.link(i);
-        for (int side = 0; side < 2 && count_ < std::min(most, kMaxSpots); ++side) {
+        for (int side = 0; side < 2 && count_ < end; ++side) {
             if (!w.deadEnd(l, side) || !w.onApron(graph.node(side == 0 ? l.a : l.b).at)) continue;
             ParkingSpot s;
             s.size = size;
@@ -292,11 +387,12 @@ void Parking::addStands(SpotSize size, int most) {
             if (pavementM(*w.runways, s.at) < kRunwayClearM + radiusM ||
                 !clearOfSpots(s.at, radiusM))
                 continue;
-            const double keepM = radiusM + w.laneHalfM - 1e-6;
-            const int n = graph.near(s.at, keepM, w.close.data(), kMaxTaxiLinks);
+            // Clear of every link but the other stands' own taxilanes.
+            const int n = graph.near(s.at, radiusM + kWideLaneM, w.close.data(), kMaxTaxiLinks);
             if (std::any_of(w.close.begin(), w.close.begin() + n, [&](int other) {
-                    return graph.link(other).crosses == 0 &&
-                           !w.standLane.test(static_cast<std::size_t>(other));
+                    const std::size_t o = static_cast<std::size_t>(other);
+                    return (!w.standLane.test(o) || w.wide.test(o)) &&
+                           lineM(graph, other, s.at) < radiusM + w.widthM(other) - 1e-6;
                 }))
                 continue;
             const Pt2 toB = graph.direction(s.joint);
@@ -309,33 +405,78 @@ void Parking::addStands(SpotSize size, int most) {
 
 // The places of the best of 2 x 2 phases of a grid along the loaded ring's longest edge, into
 // best; no more than want.
-int Parking::scanApron(SpotSize size, int want) {
+int Parking::scanApron(const Pt2& low, const Pt2& high, SpotSize size, int want) {
     Work& w = *work_;
     const double radiusM = radiusOf(size), pitchM = 2 * radiusM;
+    const double radiusSqM = square(radiusM - 1e-6);
     int longest = 0;
-    for (int k = 1; k < w.ringCount; ++k)
-        if (distM(w.corner(k), w.corner(k + 1)) > distM(w.corner(longest), w.corner(longest + 1)))
-            longest = k;
+    double longestSqM = 0;
+    for (int k = 0; k < w.ringCount; ++k) {
+        const Pt2 &a = w.corner(k), &b = w.corner(k + 1);
+        const double sqM = square(b.eM - a.eM) + square(b.nM - a.nM);
+        if (sqM > longestSqM) longest = k, longestSqM = sqM;
+    }
+    if (longestSqM <= 0) return 0;
     const Pt2 origin = w.corner(longest), to = w.corner(longest + 1);
-    const double lenM = distM(origin, to);
-    if (lenM <= 0) return 0;
+    const double lenM = std::sqrt(longestSqM);
     const Pt2 along{(to.eM - origin.eM) / lenM, (to.nM - origin.nM) / lenM};
-    // The ring in the grid's own frame: x along that edge, y across.
+    // The grid's own frame: x along that edge, y across.
+    const auto turned = [&](const Pt2& p) {
+        const double e = p.eM - origin.eM, n = p.nM - origin.nM;
+        return Pt2{e * along.eM + n * along.nM, n * along.eM - e * along.nM};
+    };
     double lowX = 1e9, highX = -1e9, lowY = 1e9, highY = -1e9;
     for (int k = 0; k < w.ringCount; ++k) {
         Pt2& p = w.ring[static_cast<std::size_t>(k)];
-        const double e = p.eM - origin.eM, n = p.nM - origin.nM;
-        p = {e * along.eM + n * along.nM, n * along.eM - e * along.nM};
+        p = turned(p);
         lowX = std::min(lowX, p.eM);
         highX = std::max(highX, p.eM);
         lowY = std::min(lowY, p.nM);
         highY = std::max(highY, p.nM);
     }
+    if (highX - lowX < pitchM || highY - lowY < pitchM) return 0;
+    // The pieces of links that matter to a place on this apron.
+    int nearby = 0;
+    for (int i = 0; i < w.segmentCount; ++i) {
+        Work::Near n;
+        n.s = w.segments[static_cast<std::size_t>(i)];
+        const Pt2 &a = n.s.a, &b = n.s.b;
+        if (std::max(a.eM, b.eM) < low.eM - kMaxReachM ||
+            std::min(a.eM, b.eM) > high.eM + kMaxReachM ||
+            std::max(a.nM, b.nM) < low.nM - kMaxReachM ||
+            std::min(a.nM, b.nM) > high.nM + kMaxReachM)
+            continue;
+        n.s.a = turned(n.s.a);
+        n.s.b = turned(n.s.b);
+        // A heavy one rolls in between its neighbours: every link keeps it as far off.
+        const double widthM = w.widthM(n.s.link);
+        const double keepM = radiusM + (size == SpotSize::Heavy ? kWideLaneM : widthM) - 1e-6;
+        const double farM = std::max(reachM(radiusM, widthM), keepM);
+        n.lowX = std::min(n.s.a.eM, n.s.b.eM) - farM;
+        n.highX = std::max(n.s.a.eM, n.s.b.eM) + farM;
+        n.lowY = std::min(n.s.a.nM, n.s.b.nM) - farM;
+        n.highY = std::max(n.s.a.nM, n.s.b.nM) + farM;
+        if (n.highX < lowX || n.lowX > highX || n.highY < lowY || n.lowY > highY) continue;
+        n.keepSqM = square(keepM);
+        n.reachSqM = square(reachM(radiusM, widthM));
+        w.nearby[static_cast<std::size_t>(nearby++)] = n;
+    }
+    if (nearby == 0) return 0;
+
+    // Light ones lie so close that two phases will do, on the diagonal; the others try all four.
+    const int phases = size == SpotSize::Light ? 2 : 4;
     int most = 0;
-    for (int phase = 0; phase < 4 && most < want; ++phase) {
+    for (int i = 0; i < phases && most < want; ++i) {
+        const int phase = size == SpotSize::Light ? 3 * i : i;
         int found = 0;
         for (double y = lowY + radiusM + (phase / 2) * radiusM;
              y <= highY - radiusM + 1e-6 && found < want; y += pitchM) {
+            int links = 0;
+            for (int k = 0; k < nearby; ++k) {
+                const Work::Near& n = w.nearby[static_cast<std::size_t>(k)];
+                if (y >= n.lowY && y <= n.highY) w.rowNearby[static_cast<std::size_t>(links++)] = k;
+            }
+            if (links == 0) continue;
             int edges = 0;
             for (int k = 0; k < w.ringCount; ++k) {
                 const double a = w.corner(k).nM, b = w.corner(k + 1).nM;
@@ -344,25 +485,38 @@ int Parking::scanApron(SpotSize size, int want) {
             }
             for (double x = lowX + radiusM + (phase % 2) * radiusM;
                  x <= highX - radiusM + 1e-6 && found < want; x += pitchM) {
+                // Off every link, with the nearest within reach: the joint.
+                const Work::Near* joint = nullptr;
+                bool clear = true;
+                double bestSqM = 1e18, bestT = 0, t = 0;
+                for (int k = 0; k < links && clear; ++k) {
+                    const Work::Near& n = w.nearby[static_cast<std::size_t>(
+                        w.rowNearby[static_cast<std::size_t>(k)])];
+                    if (x < n.lowX || x > n.highX) continue;
+                    const double sqM = segmentSqM({x, y}, n.s.a, n.s.b, &t);
+                    clear = sqM >= n.keepSqM;
+                    if (sqM < bestSqM && !n.s.crosses) joint = &n, bestSqM = sqM, bestT = t;
+                }
+                if (!clear || !joint || bestSqM > joint->reachSqM) continue;
                 // The whole circle inside the ring.
-                bool inside = false, clear = true;
+                bool inside = false;
                 for (int k = 0; k < edges && clear; ++k) {
                     const int e = w.row[static_cast<std::size_t>(k)];
                     const Pt2 &a = w.corner(e), &b = w.corner(e + 1);
                     if ((a.nM > y) != (b.nM > y) &&
                         x < a.eM + (b.eM - a.eM) * (y - a.nM) / (b.nM - a.nM))
                         inside = !inside;
-                    clear = segmentM({x, y}, a, b) >= radiusM - 1e-6;
+                    clear = segmentSqM({x, y}, a, b) >= radiusSqM;
                 }
                 if (!inside || !clear) continue;
                 Work::Candidate c;
                 c.at = {origin.eM + x * along.eM - y * along.nM,
                         origin.nM + x * along.nM + y * along.eM};
-                if (!clearOfSpots(c.at, radiusM) ||
-                    pavementM(*w.runways, c.at) < kRunwayClearM + radiusM ||
-                    !w.graph->nearest(c.at, kSpotReachM, c.joint, c.offM) ||
-                    c.offM < radiusM + w.laneHalfM)
+                if (pavementM(*w.runways, c.at) < kRunwayClearM + radiusM ||
+                    !clearOfSpots(c.at, radiusM))
                     continue;
+                c.joint = {joint->s.link, joint->s.alongM + bestT * joint->s.lenM};
+                c.offM = std::sqrt(bestSqM);
                 w.phase[static_cast<std::size_t>(found++)] = c;
             }
         }
@@ -382,7 +536,8 @@ void Parking::addGrid(SpotSize size, int most, bool shared) {
     for (int i = 0; i < w.areaCount; ++i) {
         Work::Area& a = w.areas[static_cast<std::size_t>(i)];
         w.loadRing(a.apron);
-        const int found = std::min(scanApron(size, want), kMaxCandidates - w.candidateCount);
+        const int found =
+            std::min(scanApron(a.low, a.high, size, want), kMaxCandidates - w.candidateCount);
         // The nearest the taxiway first.
         std::sort(w.best.begin(), w.best.begin() + found,
                   [](const Work::Candidate& p, const Work::Candidate& q) {
@@ -421,19 +576,14 @@ void Parking::addGrid(SpotSize size, int most, bool shared) {
 void Parking::setRooms() {
     Work& w = *work_;
     TaxiGraph& graph = *w.graph;
-    for (int i = 0; i < graph.linkCount(); ++i) graph.setRoom(i, kNoRoomLimit);
     for (int i = 0; i < count_; ++i) {
         const ParkingSpot& s = spot(i);
         const int n = graph.near(s.at, s.radiusM + kRoomReachM, w.close.data(), kMaxTaxiLinks);
         for (int k = 0; k < n; ++k) {
             const int link = w.close[static_cast<std::size_t>(k)];
             if (s.stand && link == s.joint.link) continue;
-            const TaxiLink& l = graph.link(link);
-            const Pt2* p = graph.points(l);
-            double awayM = 1e9;
-            for (int j = 1; j < l.count; ++j)
-                awayM = std::min(awayM, segmentM(s.at, p[j - 1], p[j]));
-            graph.setRoom(link, std::min(l.roomM, static_cast<float>(awayM - s.radiusM)));
+            const float roomM = static_cast<float>(lineM(graph, link, s.at) - s.radiusM);
+            graph.setRoom(link, std::min(graph.link(link).roomM, roomM));
         }
     }
     // Nobody is sent along a lane that another stand's circle cuts into.
@@ -538,6 +688,11 @@ void Parking::fill(const Airport& airport, const TrafficType* types) {
     const auto takeFrom = [&](int first, int end, int most) {
         for (int k = first; k < end && chosen < most; ++k) take(order[static_cast<std::size_t>(k)]);
     };
+    // One heavy one first, to be seen; with two spots or more another stays free for arrivals.
+    const auto heavy = [this](int i) { return spot(i).size == SpotSize::Heavy; };
+    if (std::count_if(order.begin(), order.begin() + jets, heavy) >= 2)
+        for (int k = 0; k < jets && heavies == 0; ++k)
+            if (heavy(order[static_cast<std::size_t>(k)])) take(order[static_cast<std::size_t>(k)]);
     // More jets than their share only where the light spots will not make up the number.
     takeFrom(0, jets, std::max(static_cast<int>(kJetShare * wanted), wanted - lights));
     takeFrom(jets, n, wanted);

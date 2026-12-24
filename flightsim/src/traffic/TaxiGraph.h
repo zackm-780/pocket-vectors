@@ -21,7 +21,9 @@ constexpr int kMaxTaxiGates = 400;
 constexpr double kTaxiJoinM = 1.0;    // points this close are one
 constexpr double kRunwayStripM = 15;  // beyond the pavement's edge: still the runway's strip
 constexpr double kHoldShortM = 60;    // of the runway's edge
-constexpr double kSpotReachM = 60;    // from a parking spot to the nearest taxiway point
+// From a parking spot to the nearest taxiway point; beside a lane that keeps much free, and for a
+// wide aircraft, a spot may be further (Parking).
+constexpr double kSpotReachM = 60;
 
 struct TaxiNode {
     world::Pt2 at;
