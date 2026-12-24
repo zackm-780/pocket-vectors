@@ -3,6 +3,7 @@
 #include <SDL.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -43,6 +44,7 @@
 #include "hud/MiniNav.h"               // H7
 #include "hud/NavHud.h"                // H3
 #include "hud/NavHudFake.h"            // H3
+#include "hud/RadioPanel.h"            // A7
 #include "hud/Renderer2D.h"            // H1
 #include "hud/Renderer2DGlyphSheet.h"  // H1
 #include "input/InputSystem.h"         // P2
@@ -134,6 +136,80 @@ private:
     unsigned resets_ = 0, created_ = 0, removed_ = 0;
 };
 
+// A7: a line for each exchange on the radio and, once a minute of sim time, how many were said and
+// why calls were dropped. Call after TrafficLog.
+class RadioLogger {
+public:
+    void update(Simulation& sim) {
+        const traffic::Radio& radio = sim.radio();
+        const double simTimeS = sim.aircraft().simTimeS;
+        if (sim.trafficResets() != resets_) {  // the radio was reset: its counts start again
+            resets_ = sim.trafficResets();
+            nextS_ = kIntervalS * (std::floor(simTimeS / kIntervalS) + 1);
+            said_ = 0;
+            dropped_ = {};
+        }
+        // count() goes on over flights, log() holds only this one's.
+        const int fresh =
+            std::min(static_cast<int>(radio.count() - seen_), radio.logCount());  // newest at 0
+        for (int i = fresh - 1; i >= 0; --i) {
+            const traffic::RadioExchange& e = radio.log(i);
+            const char* second = e.text.rows[1].text;
+            LOG_INFO("radio t=%.1f s: %s%s%s", e.startS, e.text.rows[0].text,
+                     second[0] ? " / " : "", second);
+            ++said_;
+        }
+        seen_ = radio.count();
+        if (simTimeS + 1e-6 < nextS_) return;
+        std::string drops;
+        const traffic::RadioCounts& c = radio.counts();
+        for (int i = 0; i < traffic::kRadioDrops; ++i) {
+            const auto at = static_cast<std::size_t>(i);
+            const unsigned n = c.dropped[at] - dropped_[at];
+            if (n == 0) continue;
+            drops += drops.empty() ? ", dropped " : ", ";
+            drops += std::to_string(n) + " " +
+                     traffic::radioDropName(static_cast<traffic::RadioDrop>(i));
+        }
+        if (said_ > 0 || !drops.empty())
+            LOG_INFO("radio t=%.0f s: %u said%s", nextS_, said_, drops.c_str());
+        said_ = 0;
+        dropped_ = c.dropped;
+        nextS_ += kIntervalS;
+    }
+
+private:
+    static constexpr double kIntervalS = 60;
+    double nextS_ = kIntervalS;
+    unsigned resets_ = 0, seen_ = 0, said_ = 0;
+    std::array<unsigned, traffic::kRadioDrops> dropped_{};
+};
+
+// A7: the radio is quiet while the GPWS talks: a warning is on, or a callout or alert (the TRAFFIC
+// voice is one) came in the last 2 s of sim time.
+class RadioQuiet {
+public:
+    void reset(Simulation& sim) {  // a flight starts
+        heard_ = false;
+        untilS_ = 0;
+        sim.setRadioQuiet(false);
+    }
+    void heard() { heard_ = true; }  // a GpwsEvent or a new traffic alert
+    void update(Simulation& sim, bool warning) {
+        const double simTimeS = sim.aircraft().simTimeS;
+        if (simTimeS < lastS_) untilS_ = 0;  // time went back
+        lastS_ = simTimeS;
+        if (heard_) untilS_ = simTimeS + kHoldS;
+        heard_ = false;
+        sim.setRadioQuiet(warning || simTimeS < untilS_);
+    }
+
+private:
+    static constexpr double kHoldS = 2;
+    double lastS_ = 0, untilS_ = 0;
+    bool heard_ = false;
+};
+
 // A3: the mini nav as Hud::draw's inset, so that warnings and messages are drawn over it. Lives on
 // the stack for one frame.
 template <class DrawFn> struct HudInset final : HudOverlay {
@@ -178,20 +254,27 @@ int runHeadless(Simulation& sim, const CliOptions& opt, terrain::TerrainService*
     const long steps = static_cast<long>(durationS * kSimHz + 0.5);
     GpwsMonitor gpws;                                         // X2
     TrafficLog trafficLog;                                    // A1
+    RadioLogger radioLog;                                     // A7
+    RadioQuiet radioQuiet;                                    // A7
     unsigned seenTrafficAlerts = sim.trafficAlert().count();  // A3
     for (long i = 0; i < steps; ++i) {
         sim.stepOnce();
         trafficLog.update(sim);
+        radioLog.update(sim);                                   // A7
         if (sim.trafficAlert().count() != seenTrafficAlerts) {  // A3
             seenTrafficAlerts = sim.trafficAlert().count();
+            radioQuiet.heard();  // A7
             LOG_INFO("TRAFFIC t=%.1f s: %s", sim.aircraft().simTimeS, sim.trafficAlert().text());
         }
         // X2: GPWS-lite events are logged with their time (no HUD or audio in headless runs).
         gpws.update(sim.aircraft(), sim.profile(), &sim.navState(), sim.terrain(), &sim.navDb());
-        for (GpwsEvent ev; gpws.consumeEvent(ev);)
+        for (GpwsEvent ev; gpws.consumeEvent(ev);) {
+            radioQuiet.heard();  // A7
             LOG_INFO("GPWS t=%.1f s: %s (agl %.0f ft)", sim.aircraft().simTimeS, ev.text,
                      sim.aircraft().altAglFt);
-        session.frame(false, gpws.warnings() != 0);  // U1
+        }
+        radioQuiet.update(sim, gpws.warnings() != 0);  // A7: for the next step
+        session.frame(false, gpws.warnings() != 0);    // U1
         // U6: a challenge is judged when its debrief would open, and the run ends there.
         if (session.challenge().active() &&
             session.landing().debriefDue(sim.aircraft(), 1.0 / kSimHz) &&
@@ -438,7 +521,8 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
     menuEnv.challengeResultsPath = paths.conf("challenges.csv");
     if (terrainSvc) menuEnv.groundElevFt = packGroundElevFn(terrainSvc->pack());
     MenuSystem menu(menuEnv);
-    menu.setFlight({&sim.navigator(), &sim.aircraft(), &sim.profile(), &sim.scenario()});
+    menu.setFlight(
+        {&sim.navigator(), &sim.aircraft(), &sim.profile(), &sim.scenario(), &sim.radio()});
     input.setPitchExpoOverride(sim.profile().pitchExpo);  // F9
     if (!opt.menuSpec.empty()) {
         std::string menuError;
@@ -530,6 +614,8 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         if (gpuClock.available()) LOG_INFO("%s", gpuClock.describe().c_str());  // X3c
     };
     TrafficLog trafficLog;  // A1
+    RadioLogger radioLog;   // A7
+    RadioQuiet radioQuiet;  // A7
     auto applySettings = [&]() {
         switch (settings.hudColor) {
         case HudColor::White: hudOptions.color = HudPalette::White; break;
@@ -549,6 +635,7 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         setClouds();                                                           // W7
         audioControl.setVoiceBank(settings.gpwsVoice ? &voiceBank : nullptr);  // S2
         if (interactive) sim.setTrafficDensity(settings.traffic);              // A1
+        sim.setRadioChatter(settings.radioChatter);                            // A7
     };
     // X3: frames left out of the timing after the window opens or a flight starts (shader
     // compiles and the first tile uploads are load time, not the frame rate).
@@ -566,7 +653,9 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         setSkyTime();
         setWeatherVisibility();  // X1
         setClouds();             // W7
-        menu.setFlight({&sim.navigator(), &sim.aircraft(), &sim.profile(), &sim.scenario()});
+        menu.setFlight(
+            {&sim.navigator(), &sim.aircraft(), &sim.profile(), &sim.scenario(), &sim.radio()});
+        radioQuiet.reset(sim);                                // A7
         input.setPitchExpoOverride(sim.profile().pitchExpo);  // F9: the aircraft's pitch expo
         pilotControls.resetFlight();                          // F9: no auto-trim hold carried over
         holdResumedFlight();                                  // U5
@@ -796,6 +885,7 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
             }
             sim.advance(dtS);
             trafficLog.update(sim);  // A1
+            radioLog.update(sim);    // A7
             lightClockS += dtS;
             // F10: what the armed speed brakes did (deployed at touchdown, stowed on a go-around).
             if (sim.speedbrakeEventCount() != shownSpeedbrakeEvents) {
@@ -848,6 +938,7 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
             gpws.update(sim.aircraft(), sim.profile(), &sim.navState(), sim.terrain(),
                         &sim.navDb());
             for (GpwsEvent ev; gpws.consumeEvent(ev);) {
+                radioQuiet.heard();  // A7
                 if (ev.kind == GpwsEventKind::Callout || ev.kind == GpwsEventKind::TooLowGear ||
                     ev.kind == GpwsEventKind::TooLowFlaps)
                     messages.post(ev.text);
@@ -870,8 +961,10 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
             gpwsToneBuf.push_back(audio::alertEvent(audio::AlertKind::Traffic, 0,
                                                     settings.gpwsVoice ? &voiceBank : nullptr));
             timeScale.drop("TRAFFIC");  // takes effect at the next updateTimeScale
+            radioQuiet.heard();         // A7
             LOG_INFO("TRAFFIC t=%.1f s: %s", sim.aircraft().simTimeS, sim.trafficAlert().text());
         }
+        radioQuiet.update(sim, gpws.warnings() != 0);  // A7: for the next traffic tick
         if (audioEngine.deviceOpen()) {  // S1: sim state -> audio params and one-shot events
             const AircraftState& as = sim.aircraft();
             audio::AudioFrameInput ain;
@@ -1041,6 +1134,10 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
                 hud.draw(hud2d, camera, sim.aircraft(), sim.finalControls(), sim.profile(),
                          messages, hudOptions, miniNavOn ? &inset : nullptr);
                 worldOverlay.drawLabels(hud2d);  // W6
+                // A7: in the chase view too (this branch draws both), not at MIN.
+                if (hudOptions.declutter != Declutter::Min)
+                    if (const traffic::RadioExchange* call = sim.radioCall())
+                        drawRadioPanel(hud2d, call->text, hudBaseColor(hudOptions.color));
             }
             if (showFps && !opt.glyphSheet && state != AppState::Menu) {  // X3: the device has
                 char line[48];  // no window title, so show_fps also puts the last second here
@@ -1264,6 +1361,7 @@ int App::run() {
             {settings.weatherMetar, settings.weatherGusts, settings.weatherTurbulence});
     };
     applyWeatherOptions();
+    sim.setRadioChatter(settings.radioChatter);  // A7: in every run mode
     // A1: the TRAFFIC setting and a new seed for each flight. Only an interactive run has them;
     // the others fly the scenario's [traffic] or none.
     auto applyTrafficDefaults = [&]() {
