@@ -246,6 +246,7 @@ public:
     // Goes on at 5 kt, whoever is first, until it stands clear of the one it waited for.
     void pushOn(int slot);
 
+    int placeChanges(int field) const;  // how often two have changed places since it was opened
     // nullptr, or what is broken in the line, the spots or the movers.
     const char* check() const;
 

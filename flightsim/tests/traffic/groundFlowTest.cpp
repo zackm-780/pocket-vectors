@@ -202,10 +202,32 @@ const Pt2 kSpurApron{750, 320};  // smallTaxiField
 
 struct Tally {
     int departures = 0, arrivals = 0, rings = 0, reroutes = 0, wentBack = 0;
-    int noDeparture = 0, noArrival = 0;  // times none could be planned
-    double taxiS = 0, aloneS = 0;        // of those that got through
-    std::array<double, 5> longestS{};    // standing, by GroundWait
-    std::string broken;                  // the first that check() said
+    // Times none was planned: no gate takes the type, no way to one, no room now; no arrival.
+    int noGate = 0, noWay = 0, noRoom = 0, noArrival = 0;
+    double taxiS = 0, aloneS = 0;      // of those that got through
+    std::array<double, 5> longestS{};  // standing, by GroundWait
+    std::string broken;                // the first that check() said
+};
+
+struct Timing {  // of the calls into GroundFlow
+    std::vector<float> us;
+    template <class Call> auto of(const Call& call) {
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto result = call();
+        us.push_back(std::chrono::duration<float, std::micro>(std::chrono::steady_clock::now() - t0)
+                         .count());
+        return result;
+    }
+    std::string text() {
+        if (us.empty()) return "-";
+        std::sort(us.begin(), us.end());
+        double sum = 0;
+        for (const float v : us) sum += v;
+        char out[96];
+        std::snprintf(out, sizeof out, "mean %.1f, 99.9%% %.0f, worst %.0f us", sum / us.size(),
+                      us[us.size() - 1 - us.size() / 1000], us.back());
+        return out;
+    }
 };
 
 // Stands in for AirportFlow: departures from random spots, arrivals at random places on the
@@ -241,7 +263,11 @@ public:
             }
             for (int slot = 0; slot < kMaxTraffic; ++slot)
                 if (ones_[static_cast<std::size_t>(slot)].id != 0) mind(slot);
-            ground_.tick(0, w_.view);
+            ticks.of([this] {
+                ground_.tick(0, w_.view);
+                return 0;
+            });
+            movers_ += count(GroundKind::Departure) + count(GroundKind::Arrival);
             const int ring = ground_.ring(0);
             if (ring >= 0) {
                 ++tally_.rings;
@@ -257,6 +283,10 @@ public:
     const Tally& tally() const { return tally_; }
     const GroundChecker& checker() const { return checker_; }
     double hours() const { return now_ / 3600; }
+    double movers() const { return ticks_ ? movers_ / static_cast<double>(ticks_) : 0; }
+
+    int mostDepartures = 5, mostArrivals = 4;  // at a time
+    Timing ticks, plans;
 
 private:
     struct One {
@@ -304,11 +334,12 @@ private:
 
     void depart() {
         const int slot = freeSlot();
-        if (slot < 0 || inUse_.empty() || count(GroundKind::Departure) >= 5) return;
+        if (slot < 0 || inUse_.empty() || count(GroundKind::Departure) >= mostDepartures) return;
         Parking& parking = ground_.parking(0);
         const int runway =
             inUse_[static_cast<std::size_t>(rng_.index(static_cast<int>(inUse_.size())))];
         const int first = rng_.index(std::max(1, parking.spotCount()));
+        bool tried = false, takes = false, way = false;
         for (int k = 0; k < parking.spotCount(); ++k) {
             const int spot = (first + k) % parking.spotCount();
             const ParkingSpot& s = parking.spot(spot);
@@ -317,11 +348,15 @@ private:
             if (type < 0) type = typeFor(s.size, w_.runways[runway]);
             if (type < 0 || typeAt(type).minRunwayFt > w_.runways[runway].lengthFt) continue;
             const GroundFlow::Gates gates = ground_.gates(0, runway);
+            tried = true;
             for (int g = gates.first; g < gates.first + gates.count; ++g) {
-                if (!ground_.gateFits(0, g, type, GroundKind::Departure) ||
-                    !ground_.planDeparture(spot, g, type, w_.view, 0, *plan_) ||
-                    !ground_.fits(*plan_, w_.view))
+                if (!ground_.gateFits(0, g, type, GroundKind::Departure)) continue;
+                takes = true;
+                if (!plans.of(
+                        [&] { return ground_.planDeparture(spot, g, type, w_.view, 0, *plan_); }))
                     continue;
+                way = true;
+                if (!ground_.fits(*plan_, w_.view)) continue;
                 parking.unpark(spot);
                 One& one = take(slot, *plan_, 0);
                 one.aloneS = ground_.path(slot).secondsTo(plan_->holdM, 0, 0);
@@ -329,19 +364,21 @@ private:
             }
             break;
         }
-        ++tally_.noDeparture;
+        if (tried) ++(way ? tally_.noRoom : takes ? tally_.noWay : tally_.noGate);
     }
 
     void arrive() {
         const int slot = freeSlot();
-        if (slot < 0 || inUse_.empty() || count(GroundKind::Arrival) >= 4) return;
+        if (slot < 0 || inUse_.empty() || count(GroundKind::Arrival) >= mostArrivals) return;
         const int runway =
             inUse_[static_cast<std::size_t>(rng_.index(static_cast<int>(inUse_.size())))];
         const SpotSize size = static_cast<SpotSize>(rng_.index(10) < 6 ? 0 : rng_.index(5) ? 1 : 2);
         const int type = typeFor(size, w_.runways[runway]);
         if (type < 0) return;
         const double alongM = rng_.uniform(150, 600), mps = ktToMps(rng_.uniform(20, 40));
-        if (!ground_.findArrival(0, runway, type, alongM, mps, w_.view, *plan_)) {
+        if (!plans.of([&] {
+                return ground_.findArrival(0, runway, type, alongM, mps, w_.view, *plan_);
+            })) {
             ++tally_.noArrival;
             return;
         }
@@ -522,7 +559,7 @@ private:
     std::vector<int> inUse_;
     std::vector<GroundCraft> craft_;
     Tally tally_;
-    double now_ = 0, departS_ = 0, arriveS_ = 10;
+    double now_ = 0, departS_ = 0, arriveS_ = 10, movers_ = 0;
     long ticks_ = 0;
     std::uint32_t lastId_ = 0;
     // The player's way.
@@ -537,11 +574,12 @@ std::string describe(const Traffic& t) {
     char text[320];
     std::snprintf(text, sizeof text,
                   "%.1f h: departures %d, arrivals %d (%.0f/h), taxi %.2f x alone, rings %d, "
-                  "reroutes %d (back %d), not planned D %d A %d, longest standing: released %.0f, "
-                  "traffic %.0f, player %.0f s",
+                  "reroutes %d (back %d), not planned D %d/%d/%d A %d, longest standing: released "
+                  "%.0f, traffic %.0f, player %.0f s",
                   t.hours(), a.departures, a.arrivals, (a.departures + a.arrivals) / t.hours(),
                   a.aloneS > 0 ? a.taxiS / a.aloneS : 0.0, a.rings, a.reroutes, a.wentBack,
-                  a.noDeparture, a.noArrival, a.longestS[1], a.longestS[2], a.longestS[3]);
+                  a.noGate, a.noWay, a.noRoom, a.noArrival, a.longestS[1], a.longestS[2],
+                  a.longestS[3]);
     return text;
 }
 
@@ -1100,6 +1138,82 @@ TEST_CASE("ground flow: soak") {
                 CHECK_MESSAGE(rate >= (player ? 0.5 : 1) * sites[i].leastPerHour, line);
                 if (!player) CHECK_MESSAGE(t.tally().taxiS < 2.0 * t.tally().aloneS, line);
             }
+        }
+    }
+}
+
+// ---- the real pack ------------------------------------------------------------------------------
+
+TEST_CASE("ground flow: the real pack" * doctest::skip()) {
+    const char* dir = std::getenv("FSIM_PACK");
+    REQUIRE(dir);
+    CsvNavDatabase nav;
+    std::string error;
+    REQUIRE_MESSAGE(nav.load(std::string(dir) + "/nav", error), error);
+    const double seconds = 3600.0 * envInt("FSIM_GROUND_HOURS", 2);
+    for (const char* ident : {"KPDX", "KOTH", "KEUG", "KHIO"}) {
+        const Airport* airport = nav.findAirport(ident);
+        REQUIRE(airport);
+        {
+            World w(*airport);
+            std::printf("%s: %d spots, %d links, %d gates\n", ident,
+                        w.ground->parking(0).spotCount(), w.ground->graph(0).linkCount(),
+                        w.ground->graph(0).gateCount());
+            double stepMs[3] = {1e9, 1e9, 1e9};
+            for (int i = 0; i < 5; ++i) {
+                w.ground->beginOpen(0, w.airport, w.runways, shippedTypes().data(), typeCount(),
+                                    w.terrain, nullptr);
+                bool done = false;
+                for (int k = 0; !done; ++k) {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    done = w.ground->openStep(0);
+                    const std::chrono::duration<double, std::milli> ms =
+                        std::chrono::steady_clock::now() - t0;
+                    stepMs[k] = std::min(stepMs[k], ms.count());
+                }
+            }
+            std::printf("  opening, ms: graph %.2f, spots %.2f, rest %.2f\n", stepMs[0], stepMs[1],
+                        stepMs[2]);
+            std::printf("  departure gates that take a Light/Airliner/Heavy (arrival):");
+            for (int r = 0; r < w.runways.count(); ++r) {
+                const GroundFlow::Gates g = w.ground->gates(0, r);
+                std::printf(" %s", airport->runways[static_cast<std::size_t>(r)].ident.c_str());
+                for (const GroundKind kind : {GroundKind::Departure, GroundKind::Arrival}) {
+                    const char* sep = kind == GroundKind::Departure ? " " : " (";
+                    for (const char* id : {"c172p", "A320", "B747"}) {
+                        int n = 0;
+                        for (int i = g.first; i < g.first + g.count; ++i)
+                            n += w.ground->gateFits(0, i, typeIndex(id), kind);
+                        std::printf("%s%d", sep, n);
+                        sep = "/";
+                    }
+                }
+                std::printf(")");
+            }
+            std::printf("\n");
+        }
+        for (const bool player : {false, true}) {
+            World w(*airport);
+            Traffic t(w, 11, player);
+            t.run(seconds);
+            std::printf("  %s: %s\n    changes %d; findings %ld %s; broken '%s'\n",
+                        player ? "a player" : "alone", describe(t).c_str(),
+                        w.ground->placeChanges(0), t.checker().total(),
+                        t.checker().report().c_str(), t.tally().broken.c_str());
+            std::printf("    %.1f movers; tick %s\n    plan %s\n", t.movers(),
+                        t.ticks.text().c_str(), t.plans.text().c_str());
+            CHECK(t.checker().total() == 0);
+            CHECK(t.tally().broken == "");
+        }
+        {  // as busy as it gets
+            World w(*airport);
+            Traffic t(w, 12, false);
+            t.mostDepartures = t.mostArrivals = 6;
+            t.run(seconds, 12, 15);
+            std::printf("  busy: %s\n    %.1f movers, changes %d, findings %ld; tick %s\n",
+                        describe(t).c_str(), t.movers(), w.ground->placeChanges(0),
+                        t.checker().total(), t.ticks.text().c_str());
+            CHECK(t.checker().total() == 0);
         }
     }
 }

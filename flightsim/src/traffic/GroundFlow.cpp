@@ -307,8 +307,8 @@ void GroundFlow::Impl::changePlaces(Field& f, double nowS) {
             }))
             continue;
         std::rotate(ix, iy, iy + 1);
-        f.swaps[static_cast<std::size_t>(f.nextSwap)] = {y.pub.id, x.pub.id, nowS};
-        f.nextSwap = (f.nextSwap + 1) % static_cast<int>(f.swaps.size());
+        f.swaps[static_cast<std::size_t>(f.changes++) % f.swaps.size()] = {y.pub.id, x.pub.id,
+                                                                           nowS};
         ++f.version;
     }
 }
@@ -479,7 +479,7 @@ bool GroundFlow::openStep(int field) {
     impl_->openField(f);
     f.noseIn.fill(false);
     f.swaps.fill({});
-    f.nextSwap = 0;
+    f.changes = 0;
     f.ticks = 0;
     f.stepsDone = 0;
     f.open = true;
@@ -814,6 +814,10 @@ void GroundFlow::pushOn(int slot) {
     m.pushed = true;
     impl_->remove(f, slot);
     impl_->insert(f, slot, 0);
+}
+
+int GroundFlow::placeChanges(int field) const {
+    return impl_->fields[static_cast<std::size_t>(field)].changes;
 }
 
 const char* GroundFlow::check() const {

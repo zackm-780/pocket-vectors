@@ -94,7 +94,7 @@ struct Field {  // one airport
     unsigned version = 1;  // of the line, its ways and releases
     long ticks = 0;
     std::array<Swap, 16> swaps{};
-    int nextSwap = 0;
+    int changes = 0;  // of places, since it was opened
 };
 
 }  // namespace ground
