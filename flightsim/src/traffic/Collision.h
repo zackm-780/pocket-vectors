@@ -2,6 +2,7 @@
 // A3: what the player can hit (TRAFFIC.md section 8): two capsules for each aircraft, one along the
 // fuselage and one along the wing, swept from the last pose to this one. Logic only.
 
+#include <array>
 #include <cstdint>
 
 #include "core/AircraftProfile.h"
@@ -24,6 +25,9 @@ struct Capsule {
     double radiusM = 0;
 };
 bool capsulesTouch(const Capsule& a, const Capsule& b);
+
+// W9b: the fuselage and the wing of an aircraft in this pose, from its reference point.
+std::array<Capsule, 2> aircraftCapsules(const TrafficPose& pose, const AircraftShape& shape);
 
 // Whether aircraft A and B touch while each goes from its prev pose to its cur pose. Both on the
 // ground (cur): their height difference is ignored. On a hit, atShare gets how far along that way

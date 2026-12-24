@@ -21,6 +21,7 @@
 | Instrument procedures (US) | **FAA CIFP**, ARINC 424 | US Government, public domain | N4 |
 | Magnetic variation | **WMM2025** (NOAA NCEI) | Public domain | N1 |
 | Taxiways, aprons | **OpenStreetMap** `aeroway=taxiway / taxilane / apron` via the Overpass API, extracted by `tools/nav/osm_taxiways.py` ([TAXIWAYS.md](TAXIWAYS.md)) | **ODbL 1.0**: attribution "© OpenStreetMap contributors"; the extracted files are shared under ODbL (PLAN D23) | W8a |
+| Obstacles (US) | **FAA Daily Digital Obstacle File** (DOF), `https://aeronav.faa.gov/Obst_Data/DAILY_DOF_CSV.ZIP`, extracted by `tools/nav/faa_obstacles.py` | US Government, public domain | W9a |
 
 URLs, bucket layouts and tile naming must be **verified by the implementing WP** before relying on
 them. Record the verified details in the tool's `README.md`. If a source is unreachable from the
@@ -41,6 +42,7 @@ data/
     ils.csv  fixes.csv  airways.csv          # US/FAA, optional
     airport_ops.csv              # §5.11 towers, frequencies, pattern; US/FAA, optional
     taxiways.csv  aprons.csv  TAXIWAYS-ODbL.txt   # §5.8-5.10, OpenStreetMap (ODbL), optional
+    obstacles.csv                # §5.12 towers, buildings, turbines; US/FAA, optional
     magvar.bin                   # §6
     procedures/{ICAO}.proc       # §7 (N4)
   plans/                         # user flight plans, *.fms (NAVIGATION §2.1)
@@ -153,6 +155,7 @@ ourairports = <download date>
 faa_nasr = <cycle effective date or empty>
 airport_ops = <cycle effective date; the line is there only with airport_ops.csv (§5.11)>
 faa_cifp = <cycle or empty>
+faa_obstacles = <date of the DOF data; the line is there only with obstacles.csv (§5.12)>
 wmm = WMM2025, epoch used <decimal year>
 ```
 
@@ -252,6 +255,56 @@ wmm = WMM2025, epoch used <decimal year>
 - Our packs limit the file to the region box (`build_navdb.py --ops-bbox`): the whole US is about
   7,400 rows and 200 KB, `sea_sfo` under 10 KB.
 - Packs without this file load unchanged.
+
+### 5.12 `obstacles.csv` (FAA Daily DOF, US, optional)
+`lat_deg,lon_deg,agl_ft,amsl_ft,kind,lighting,quantity`
+- One row per record of the FAA Daily Digital Obstacle File inside the pack's region box (edges
+  included). Built by `tools/nav/faa_obstacles.py`.
+- `lat_deg`, `lon_deg`: degrees with 6 decimals. `agl_ft`: height above ground, whole feet.
+  `amsl_ft`: height of the top above mean sea level, whole feet.
+- `kind`, with the FAA `TYPE`s behind it:
+
+| `kind` | FAA `TYPE` |
+|---|---|
+| `tower` | `TOWER`, `ANTENNA`, `MET`, `POLE` |
+| `building` | `BLDG`, `BLDG-TWR`, `CTRL TWR`, `HANGAR` |
+| `turbine` | `WINDMILL` |
+| `pylon` | `T-L TWR`, `UTILITY POLE` |
+| `stack` | `STACK`, `COOL TWR` |
+| `tank` | `TANK`, `SILO`, `GRAIN ELEVATOR`, `ELEVATOR` |
+| `bridge` | `BRIDGE` |
+| `other` | every other type that is not dropped; in `sea_sfo`: `VERTICAL STRUCTURE`, `PLANT`, `REFINERY`, `MONUMENT`, `RIG`, `STADIUM` |
+
+- `lighting`, from the FAA `LIGHTING` code: `red` = `R` (red), `W` (synchronized red); `white` = `M`
+  (medium intensity white strobe), `S` (high intensity white strobe); `dual` = `D` (medium
+  intensity white strobe and red), `H` (high intensity white strobe and red), `C` (dual medium
+  catenary); `none` = `N`; `unknown` = everything else (`F` flood, `L` lighted of unknown type, `U`,
+  blank).
+- `quantity`: the number of obstacles the record stands for, an integer of at least 1. A blank or
+  unreadable value is 1. In the real file these are masts, power line towers or chimneys close
+  together (up to 9), not turbines.
+- Limits: at least 150 ft above ground. `BLDG` and `BLDG-TWR` from 100 ft.
+- Dropped: dismantled and removed records (`ACTION` `D` or `R`), and types containing `CRANE`,
+  `BALLOON`, `FENCE`, `LANDFILL` or `CATENARY`.
+- Rows are sorted by 0.25 degree cell (`floor(lat_deg / 0.25)`, then `floor(lon_deg / 0.25)`, from
+  the written values), then by the whole row. The same input gives the same bytes.
+- The data's date is the timestamp of the CSV inside the ZIP (for a bare CSV, the file's date in
+  UTC). It goes into `nav.ini` (`faa_obstacles`) and `ATTRIBUTION.txt`.
+- A line that is cut off or has an unreadable position or height is skipped and counted. A damaged
+  file stops the tool and leaves an older `obstacles.csv` as it was.
+- `sea_sfo` from the file of 2026-12-21 is 3,857 rows and 167 KB: 1,592 towers, 903 turbines, 766
+  buildings, 397 pylons, 88 stacks, 43 bridges, 40 tanks, 28 other. The fullest cell holds 491 (wind
+  farm northeast of San Francisco Bay, cell 38.00, -122.00).
+- Packs without this file load unchanged.
+- **In the game (W9b)** each row is drawn as a simple shape and is solid. The size and the turn that
+  the file does not give come from a hash of the position. It stands on the pack's terrain and is
+  `agl_ft` high: where the terrain is coarse, the pack's ground and the file's differ by up to
+  200 m, so its top is not always at `amsl_ft`.
+- Positions can be off by tens of metres, so at start the game leaves out what could be a trap: rows
+  within 60 m of a runway or taxiway, those that reach above a 2° slope from a landing threshold in
+  the last 2 NM, and for an ILS with a glideslope also those that reach above a line 0.7° below it
+  (full scale deflection) in the last 10 NM, both within 150 m of the extended centerline. The log
+  says how many (`obstacles: N near runways left out`): 61 of the 3,857 rows above.
 
 ## 6. `magvar.bin`
 - Header: 8 bytes ASCII `MAGVAR01`, then little-endian `float32 epochYear`, `int16 latMinDeg(-90)`,
@@ -427,6 +480,8 @@ python3 flightsim/tools/terrain/build_terrain.py --bbox -124.7,43.0,-121.4,46.3 
 python3 flightsim/tools/nav/build_navdb.py --out data/nav [--faa-nasr auto|NASR.zip] [--cifp auto|CIFP.zip]
 # instrument procedures only, into an existing nav dir (or --airports KOTH,KPDX for a quick run)
 python3 flightsim/tools/nav/cifp.py --cifp auto --out data/nav [--airports KOTH,KPDX]
+# obstacles of a region, into an existing nav dir
+python3 flightsim/tools/nav/faa_obstacles.py --nav-dir data/nav --bbox=-124.7,43.0,-121.4,46.3
 ```
 Each tool caches downloads under its `cache/` dir, can run offline from the cache, prints a summary
 (tiles written, size, time), and validates its output.

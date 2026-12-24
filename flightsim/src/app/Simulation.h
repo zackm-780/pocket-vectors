@@ -27,6 +27,7 @@
 #include "traffic/Collision.h"      // A3
 #include "traffic/Conflict.h"       // A3
 #include "traffic/TrafficSystem.h"  // A1
+#include "world/LandmarkMesh.h"     // W9b
 #include "world/Weather.h"          // X1
 
 namespace fsim {
@@ -59,6 +60,13 @@ public:
     float altimeterSettingHpa() const { return altimeterSettingHpa_; }
     void setAltimeterSettingHpa(float hpa);
     void stepAltimeter(int steps, bool inHg);
+
+    // W9b: the obstacles the player can fly into: those of `kinds`, as they are drawn. db must
+    // outlive the simulation; set it again after it changes. nullptr: nothing is solid.
+    void setObstacles(const world::ObstacleDb* db,
+                      world::LandmarkKinds kinds = world::kAllLandmarks) {
+        solidLandmarks_.configure(db, kinds);
+    }
 
     // A1: traffic. The defaults (the TRAFFIC setting, a new seed) stand for what the scenario does
     // not say, from the next init() on. Without them there is none.
@@ -128,6 +136,7 @@ private:
     void fillTraffic();
     void fillFlow();  // A5: the airports in use, after traffic_.reset
     void tickTraffic();
+    bool hitObstacle();  // W9b: true when this step's flight ended on one
     traffic::FlowInputs flowInputs(const traffic::PlayerView& player);
     traffic::PlayerView playerView() const;
 
@@ -178,6 +187,7 @@ private:
     const Airport* flowDest_ = nullptr;
     unsigned trafficResets_ = 0;
     double trafficTickMaxUs_ = 0;
+    world::SolidLandmarks solidLandmarks_;  // W9b
 };
 
 }  // namespace fsim

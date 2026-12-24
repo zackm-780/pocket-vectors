@@ -1,0 +1,10 @@
+# Synthetic obstacles around XTST-like coordinates for tests; not FAA data.
+lat_deg,lon_deg,agl_ft,amsl_ft,kind,lighting,quantity
+45.5101,-122.6802,505,555,tower,red,1
+45.5202,-122.6703,470,520.5,building,white,1
+45.6103,-121.9004,300,2100,turbine,dual,12
+45.6204,-121.9105,210,460,pylon,none,2
+45.7305,-122.7506,250,270,stack,unknown,1
+45.7406,-122.7607,160,190,tank,red,1
+45.8507,-122.8008,190,200,bridge,white,1
+45.9608,-122.9009,155,1455,other,none,1

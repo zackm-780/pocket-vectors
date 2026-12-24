@@ -185,6 +185,56 @@ TEST_CASE("conditions: weather fills the clouds and the visibility") {
           1);
 }
 
+TEST_CASE("conditions: the rain of each weather choice (S3)") {
+    const world::Precip lightRain{world::PrecipStrength::Light, world::PrecipKind::Rain};
+    CHECK_FALSE(applied({}).weather.precip.has_value());  // AS REPORTED: the METAR's
+    CHECK_FALSE(applied(withTime(TimeChoice::Dusk)).weather.precip.has_value());
+    for (WeatherChoice w : {WeatherChoice::Clear, WeatherChoice::Few, WeatherChoice::Broken}) {
+        CAPTURE(weatherLabel(w));
+        const Scenario s = applied(withWeather(w));
+        REQUIRE(s.weather.precip.has_value());
+        CHECK_FALSE(s.weather.precip->any());
+    }
+    CHECK(applied(withWeather(WeatherChoice::LowIfr)).weather.precip == lightRain);  // drizzle
+
+    // CLEAR beats a METAR's rain.
+    world::Metar metar;
+    REQUIRE(world::parseMetar("KPDX 231753Z 28012KT 2SM +RA OVC008 08/07 A2992", metar));
+    const Scenario clear = applied(withWeather(WeatherChoice::Clear));
+    CHECK_FALSE(world::resolveWeather(clear.weather, {}, &metar, 0).precip.any());
+    CHECK(world::resolveWeather(applied({}).weather, {}, &metar, 0).precip.any());
+
+    // OVERCAST: light rain in 40 % of the flights, decided by when and where it is set up.
+    int rainy = 0, differ = 0;
+    for (int i = 0; i < 2000; ++i) {
+        const world::UtcTime now = utcPlusSeconds(kNow, i);
+        Scenario a, again;
+        applyConditions(withWeather(WeatherChoice::Overcast), {45, -122, 270}, now, a);
+        applyConditions(withWeather(WeatherChoice::Overcast), {45, -122, 270}, now, again);
+        REQUIRE(a.weather.precip.has_value());
+        CHECK(a.weather.precip == again.weather.precip);
+        if (a.weather.precip->any()) {
+            ++rainy;
+            CHECK(*a.weather.precip == lightRain);
+        }
+        Scenario elsewhere;
+        applyConditions(withWeather(WeatherChoice::Overcast), {47, 8, 270}, now, elsewhere);
+        if (elsewhere.weather.precip != a.weather.precip) ++differ;
+    }
+    CHECK(rainy >= 720);
+    CHECK(rainy <= 880);
+    CHECK(differ > 500);  // the place counts too
+
+    // The hints say so.
+    auto endsWith = [](const std::string& text, const std::string& end) {
+        return text.size() >= end.size() &&
+               text.compare(text.size() - end.size(), end.size(), end) == 0;
+    };
+    CHECK(endsWith(weatherHint(WeatherChoice::Overcast), ", MAYBE RAIN"));
+    CHECK(endsWith(weatherHint(WeatherChoice::LowIfr), ", DRIZZLE"));
+    CHECK(endsWith(weatherHint(WeatherChoice::Broken), "KM"));
+}
+
 TEST_CASE("conditions: a chosen weather beats the CLOUDS setting, except OFF") {
     using world::CloudMode;
     const Scenario chosen = applied(withWeather(WeatherChoice::Broken));
@@ -255,6 +305,7 @@ TEST_CASE("conditions: every combination round trips through the last flight fil
                         scenarioToIni(back) != ini || back.timeUtc != s.timeUtc ||
                         back.weather.visibilityM != s.weather.visibilityM ||
                         back.weather.gustKt != s.weather.gustKt ||
+                        back.weather.precip != s.weather.precip ||
                         back.clouds.layers.size() != s.clouds.layers.size())
                         ++bad;
                 }

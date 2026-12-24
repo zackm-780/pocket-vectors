@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdio>
 
+#include "core/Units.h"
+
 namespace fsim::audio {
 namespace {
 
@@ -41,6 +43,63 @@ inline float roarCoef(float whineHz) {
     return 0.08f + 0.35f * clampf(whineHz / 4400.0f, 0.0f, 1.0f);
 }
 
+// ---- S3: ground and weather voices. Filter coefficient c is a cutoff of c * 22050 / 2pi Hz.
+inline float lerpf(float a, float b, float t) {
+    return a + (b - a) * t;
+}
+
+// Two equal one-poles in series keep half the power of one, hence the extra sqrt(2).
+inline float noiseNorm2(float c) {
+    return 1.41421356f * noiseNorm(c);
+}
+
+// The loudest roll-out leaves the limiter little room. While a ground or weather voice sounds, the
+// rare tall peaks of the sustained mix are bent over: untouched up to the knee, never past the
+// ceiling (0.976 after the limiter).
+constexpr float kKnee = 0.75f, kCeiling = 0.87f;
+
+inline float softKnee(float x) {
+    const float over = std::fabs(x) - kKnee;
+    if (over <= 0.0f) return x;
+    return std::copysign(kKnee + over / (1.0f + over / (kCeiling - kKnee)), x);
+}
+
+// Rolling: gain at 100 kt on pavement, and what grass changes.
+constexpr float kRollGain = 0.14f, kRollSoftGain = 1.6f;
+constexpr float kRollMinKt = 0.5f;
+// Share of the first filter pole in the rumble. The handheld's speaker plays little below 300 Hz,
+// and pavement needs this to be heard over the wind on it. Grass is coarse enough without.
+constexpr float kRollMidHard = 0.5f, kRollMidSoft = 0.0f;
+constexpr float kRoughHard = 0.12f, kRoughSoft = 0.65f;  // depth of the unevenness
+constexpr float kRoughEveryM = 1.8f, kRoughCoef = 0.006f;
+constexpr float kJointEveryM = 7.6f;  // 25 ft concrete slabs
+constexpr float kJointDecayS = 0.035f, kJointAttackCoef = 0.04f;
+constexpr float kJointHz = 110.0f, kJointNoise = 0.8f, kJointLevel = 0.8f;
+
+constexpr float kSquealGain = 0.035f;
+constexpr float kDragGain = 0.25f, kDragCoef = 0.06f;
+// In reverse the engine's own high roar gives way to the deep one, which also keeps the loudest
+// roll-out clear of the limiter.
+constexpr float kReverseGain = 0.36f, kReverseCoef = 0.05f, kReverseRoarScale = 0.65f;
+
+// Rain: a hiss between two cutoffs (one-pole kRainHiCoef minus one-pole kRainLoCoef) with drops.
+constexpr float kRainGain = 0.11f;
+constexpr float kRainHiCoef = 0.45f, kRainLoCoef = 0.12f;
+constexpr float kDropDecayS = 0.003f;
+
+// Scales that difference of one-poles on uniform noise (variance 1/3) to RMS 0.35.
+inline float rainNorm() {
+    const float a = kRainHiCoef, b = kRainLoCoef;
+    const float var =
+        (a / (2.0f - a) + b / (2.0f - b) - 2.0f * a * b / (a + b - a * b)) * (1.0f / 3.0f);
+    return 0.35f / std::sqrt(var);
+}
+const float kRainNorm = rainNorm();
+const float kDragNorm = noiseNorm(kDragCoef);
+const float kReverseNorm = noiseNorm2(kReverseCoef);
+const float kJointDecay = std::exp(-kDt / kJointDecayS);
+const float kDropDecay = std::exp(-kDt / kDropDecayS);
+
 }  // namespace
 
 AudioSynth::AudioSynth() {
@@ -74,6 +133,7 @@ void AudioSynth::setParams(const AudioParams& p) {
 void AudioSynth::snapToParams() {
     snapRequested_ = true;
     updateChunk();
+    aimAmbient(0.0f);  // S3: the ramps start at their targets
 }
 
 bool AudioSynth::post(const AudioEvent& e) {
@@ -90,6 +150,13 @@ float AudioSynth::nextNoise() {
     rng_ ^= rng_ >> 17;
     rng_ ^= rng_ << 5;
     return static_cast<float>(static_cast<std::int32_t>(rng_)) * (1.0f / 2147483648.0f);
+}
+
+float AudioSynth::nextAmbientNoise() {
+    ambRng_ ^= ambRng_ << 13;
+    ambRng_ ^= ambRng_ >> 17;
+    ambRng_ ^= ambRng_ << 5;
+    return static_cast<float>(static_cast<std::int32_t>(ambRng_)) * (1.0f / 2147483648.0f);
 }
 
 void AudioSynth::startEvent(const AudioEvent& e) {
@@ -185,6 +252,7 @@ void AudioSynth::updateChunk() {
                 freq = (600.0f + 3800.0f * n1) * detune;
                 gain = share * 0.05f * n1 * n1;
                 roar = share * 0.38f * std::pow(n1, 1.5f);
+                if (p.engReverse[i]) roar *= kReverseRoarScale;  // S3
                 if (p.engineKind == EngineKind::Turboprop) {
                     const float rpm = clampf(finiteOr(p.engRpm[i], 0.0f), 0.0f, 3000.0f);
                     bladeHz = rpm / 60.0f * 3.0f;  // three blades
@@ -211,6 +279,163 @@ void AudioSynth::updateChunk() {
     gearGain_ = approach(gearGain_, p.gearMoving ? 1.0f : 0.0f, kFast);
     flapGain_ = approach(flapGain_, p.flapsMoving ? 1.0f : 0.0f, kFast);
     hornGain_ = approach(hornGain_, p.stallHorn ? 1.0f : 0.0f, kFast * 1.2f);
+
+    updateAmbient(p, kSlow, kFast);  // S3
+}
+
+// S3: the smoothed gains and the per-chunk settings of the ground and weather voices.
+void AudioSynth::updateAmbient(const AudioParams& p, float kSlow, float kFast) {
+    const float ias = clampf(finiteOr(p.iasKt, 0.0f), 0.0f, 600.0f);
+
+    // ---- rolling. The speed is kept while the sound fades out after lift-off.
+    const float gsKt = clampf(finiteOr(p.rollGsKt, 0.0f), 0.0f, 250.0f);
+    const bool rolling = gsKt >= kRollMinKt;
+    RollVoice& r = roll_;
+    const float softTgt = p.rollSoft ? 1.0f : 0.0f;
+    // A silent voice takes the surface at once; a running one cross-fades to it.
+    r.soft01 = r.gain <= 0.0f ? softTgt : approach(r.soft01, softTgt, kSlow);
+    float gain = 0;
+    if (rolling) {
+        const float x = std::min(gsKt / 100.0f, 1.4f);
+        const float xs = std::min(x, 1.0f);
+        gain = kRollGain * std::pow(x, 0.7f) * lerpf(1.0f, kRollSoftGain, r.soft01);
+        r.coef = lerpf(0.05f + 0.05f * xs, 0.09f + 0.07f * xs, r.soft01);
+        r.mid = lerpf(kRollMidHard, kRollMidSoft, r.soft01);
+        // The mix of the two poles has sqrt(1 + mid^2) times the RMS of the second one alone.
+        r.norm = noiseNorm2(r.coef) / std::sqrt(1.0f + r.mid * r.mid);
+        const float gsMps = static_cast<float>(ktToMps(gsKt));
+        r.roughStep = gsMps / kRoughEveryM * kDt;
+        r.jointStep = gsMps / kJointEveryM * kDt;
+    }
+    r.roughDepth = lerpf(kRoughHard, kRoughSoft, r.soft01);
+    r.gain = approach(r.gain, gain, kFast);
+
+    // ---- brake squeal: pitch and level wander a little. The walks always run, so the noise
+    // sequence of the other voices does not depend on the brakes.
+    SquealVoice& q = squeal_;
+    q.pitchState += 0.02f * (nextAmbientNoise() - q.pitchState);
+    q.levelState += 0.02f * (nextAmbientNoise() - q.levelState);
+    if (rolling) q.gsKt = gsKt;
+    q.freqHz = (1500.0f + 600.0f * std::min(q.gsKt, 30.0f) / 30.0f) *
+               (1.0f + 0.02f * clampf(4.0f * q.pitchState, -1.0f, 1.0f));
+    q.gain =
+        approach(q.gain, kSquealGain * clampf(finiteOr(p.brakeSqueal01, 0.0f), 0.0f, 1.0f), kSlow);
+
+    // ---- gear, flaps and speed brakes in the wind: with the speed squared
+    const float q2 = std::min((ias / 150.0f) * (ias / 150.0f), 3.2f);
+    drag_.gain = approach(
+        drag_.gain, kDragGain * clampf(finiteOr(p.dragNoise01, 0.0f), 0.0f, 1.5f) * q2, kSlow);
+
+    // ---- reverse thrust: turbines only
+    float reverse = 0;
+    const int n = std::clamp(p.engineCount, 0, kMaxEngineVoices);
+    if (p.engineKind == EngineKind::Jet || p.engineKind == EngineKind::Turboprop) {
+        const float share = n > 0 ? 1.0f / std::sqrt(static_cast<float>(n)) : 0.0f;
+        for (int i = 0; i < n; ++i) {
+            if (!p.engRunning[i] || !p.engReverse[i]) continue;
+            const float n1 = clampf(finiteOr(p.engN1Pct[i], 0.0f), 0.0f, 110.0f) / 100.0f;
+            reverse += kReverseGain * share * std::pow(n1, 1.3f);
+        }
+    }
+    reverse_.gain = approach(reverse_.gain, reverse, kSlow);
+
+    // ---- rain on the windshield
+    const float rain = clampf(finiteOr(p.rain01, 0.0f), 0.0f, 1.0f);
+    rain_.gain = approach(rain_.gain,
+                          kRainGain * rain * (0.3f + 0.7f * std::min(ias / 120.0f, 1.3f)), kSlow);
+    if (rain > 0.0f) rain_.dropChance = (25.0f + 200.0f * rain) * kDt;
+}
+
+// S3: point the ramps at this chunk's gains and flush decayed states before they get denormal.
+bool AudioSynth::aimAmbient(float invLen) {
+    RollVoice& r = roll_;
+    r.body.aim(r.gain, invLen);
+    r.joint.aim(r.gain * kJointLevel * (1.0f - r.soft01), invLen);
+    squeal_.amp.aim(squeal_.gain * (0.75f + 0.25f * clampf(4.0f * squeal_.levelState, -1.0f, 1.0f)),
+                    invLen);
+    drag_.amp.aim(drag_.gain * gust_, invLen);
+    reverse_.amp.aim(reverse_.gain, invLen);
+    rain_.amp.aim(rain_.gain, invLen);
+
+    if (!r.body.on()) {  // the next touchdown starts half a slab before a joint
+        r.env = r.envLp = 0;
+        r.jointPhase = 0.5f;
+    }
+    if (r.env < 1e-4f) r.env = 0;
+    if (r.env == 0 && r.envLp < 1e-4f) r.envLp = 0;
+    if (rain_.drop < 1e-4f) rain_.drop = 0;
+
+    return r.body.on() || squeal_.amp.on() || drag_.amp.on() || reverse_.amp.on() || rain_.amp.on();
+}
+
+inline float AudioSynth::rollSample() {
+    RollVoice& r = roll_;
+    r.lp1 += r.coef * (nextAmbientNoise() - r.lp1);
+    r.lp2 += r.coef * (r.lp1 - r.lp2);
+    const float body = r.norm * lerpf(r.lp2, r.lp1, r.mid);
+    // The unevenness of the ground: a new level every kRoughEveryM rolled.
+    r.roughPhase += r.roughStep;
+    if (r.roughPhase >= 1.0f) {
+        r.roughPhase -= 1.0f;
+        r.roughTgt = 1.0f + r.roughDepth * nextAmbientNoise();
+    }
+    r.rough += kRoughCoef * (r.roughTgt - r.rough);
+    float out = r.body.next() * r.rough * body;
+
+    if (r.joint.on()) {  // pavement: a light thump at every joint
+        r.jointPhase += r.jointStep;
+        if (r.jointPhase >= 1.0f) {
+            r.jointPhase -= 1.0f;
+            r.env = 0.9f + 0.1f * nextAmbientNoise();
+            r.tonePhase = 0;
+        }
+        r.env *= kJointDecay;
+        r.envLp += kJointAttackCoef * (r.env - r.envLp);
+        const float tone =
+            lut(sinTab_, r.tonePhase) + 0.5f * lut(sinTab_, fracf(2.0f * r.tonePhase));
+        r.tonePhase = fracf(r.tonePhase + kJointHz * kDt);
+        out += r.joint.next() * r.envLp * (tone + kJointNoise * body);
+    }
+    return out;
+}
+
+inline float AudioSynth::squealSample() {
+    SquealVoice& q = squeal_;
+    q.phase = fracf(q.phase + q.freqHz * kDt);
+    return q.amp.next() * (lut(sinTab_, q.phase) + 0.3f * lut(sinTab_, fracf(2.0f * q.phase)));
+}
+
+inline float AudioSynth::dragSample() {
+    drag_.lp1 += kDragCoef * (nextAmbientNoise() - drag_.lp1);
+    return drag_.amp.next() * kDragNorm * drag_.lp1;
+}
+
+inline float AudioSynth::reverseSample() {
+    reverse_.lp1 += kReverseCoef * (nextAmbientNoise() - reverse_.lp1);
+    reverse_.lp2 += kReverseCoef * (reverse_.lp1 - reverse_.lp2);
+    return reverse_.amp.next() * kReverseNorm * reverse_.lp2;
+}
+
+inline float AudioSynth::rainSample() {
+    RainVoice& r = rain_;
+    const float n = nextAmbientNoise();
+    r.hiLp += kRainHiCoef * (n - r.hiLp);
+    r.loLp += kRainLoCoef * (n - r.loLp);
+    // One draw decides whether a drop lands, and if it does, how big it is (1 .. 2.5).
+    const float u = 0.5f * nextAmbientNoise() + 0.5f;
+    if (u < r.dropChance) r.drop = 1.0f + 1.5f * u / r.dropChance;
+    r.drop *= kDropDecay;
+    return r.amp.next() * kRainNorm * (r.hiLp - r.loLp) * (1.0f + r.drop);
+}
+
+inline float AudioSynth::ambientSample() {
+    float out = 0;
+    if (roll_.body.on()) out += rollSample();
+    if (squeal_.amp.on()) out += squealSample();
+    if (drag_.amp.on()) out += dragSample();
+    if (reverse_.amp.on()) out += reverseSample();
+    if (rain_.amp.on()) out += rainSample();
+    return out;
 }
 
 void AudioSynth::render(float* out, int n) {
@@ -230,6 +455,7 @@ void AudioSynth::render(float* out, int n) {
             roarC[e] = roarCoef(engFreq_[e]);
             roarN[e] = noiseNorm(roarC[e]);
         }
+        const bool ambient = aimAmbient(1.0f / static_cast<float>(len));  // S3
 
         for (int s = 0; s < len; ++s) {
             const float noise = nextNoise();
@@ -286,6 +512,9 @@ void AudioSynth::render(float* out, int n) {
                        (lut(sinTab_, hornPhase_) + 0.45f * lut(sinTab_, fracf(3.0f * hornPhase_)) +
                         0.2f * lut(sinTab_, fracf(5.0f * hornPhase_)));
             }
+
+            // ---- S3: the ground and the weather
+            if (ambient) mix = softKnee(mix + ambientSample());
 
             mix *= simGain_;
 

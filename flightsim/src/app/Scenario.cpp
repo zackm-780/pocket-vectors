@@ -152,6 +152,17 @@ bool parseScenario(const std::string& iniText, Scenario& out, std::string& error
         opt("temp_c", w.tempC);
         opt("turbulence", w.turbulence);
         if (ini.has("weather", "metar")) w.metar = ini.getBool("weather", "metar", true);
+        if (ini.has("weather", "precip")) {  // S3
+            const std::string text = ini.getString("weather", "precip");
+            world::Precip precip;
+            if (!world::parsePrecip(text, precip)) {
+                error = "[weather] precip: expected none, or light, moderate or heavy with rain or "
+                        "snow (got '" +
+                        text + "')";
+                return false;
+            }
+            w.precip = precip;
+        }
         w.seed = static_cast<std::uint32_t>(ini.getInt("weather", "seed", 1));
         w.uniformWind = (w.windKt || w.windFromTrueDeg) && !ini.has("weather", "wind_kt") &&
                         !ini.has("weather", "wind_from_true_deg") && !ini.has("weather", "gust_kt");

@@ -205,7 +205,8 @@ public:
     Scenario quickFlightScenario() const;
     // U6: RANDOM LANDING: setup()'s aircraft on a 5 NM final to a runway long enough for it, within
     // 150 NM of setup()'s airport, in SURPRISE ME conditions. The same for the same seed (the clock
-    // aside, which only REAL TIME NOW uses). Nullopt: no runway in range.
+    // aside, which only REAL TIME NOW and, S3, the chance of rain under OVERCAST use). Nullopt: no
+    // runway in range.
     std::optional<Scenario> randomLandingScenario(std::uint32_t seed) const;
 
     // Last gamepad event, copied in by the app each frame for the Help button test.

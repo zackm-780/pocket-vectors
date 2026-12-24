@@ -1,4 +1,4 @@
-Status: ready
+Status: done
 # W9a: Obstacle data: towers, buildings and wind turbines in the pack
 
 Phase 1.7 · Effort: medium · Depends: none · Branch: `wp/W9a-obstacles`

@@ -140,9 +140,10 @@ X3's tuning and for the budgets in PLAN section 3.
 - **On screen**, with Settings → SHOW FPS ON: top left, the frames per second and the mean frame
   time over the last second, and `CPU` (the frame minus the swap).
 - **Once a second in the log**, with SHOW FPS ON:
-  `29.9 fps | frame 33.4 ms max 41.0 cpu 14.1 | update 2.1 terrain 6.3 airports 0.4 clouds 0.0
-  model 0.0 overlay 0.1 hud 1.2 swap 19.3 | cockpit | gpu 648/648 MHz`, followed by the terrain
-  line (nodes, triangles, draws). The `gpu` part (1.2.1) is the GPU's devfreq clock when the line is
+  `29.9 fps | frame 33.4 ms max 41.0 cpu 14.1 | update 2.1 terrain 6.3 airports 0.4 marks 0.2
+  clouds 0.0 model 0.0 overlay 0.1 hud 1.2 swap 19.3 | cockpit | gpu 648/648 MHz`, followed by the
+  terrain line (nodes, triangles, draws) and, from W9b, the landmarks line (cells, draws, triangles,
+  lights, the longest cell build). The `gpu` part (1.2.1) is the GPU's devfreq clock when the line is
   written, current / maximum.
 - **The GPU clock** (1.2.1, X3c): at start and under every session table,
   `gpu clock: <entry> <governor> cur 648 MHz (min 216 max 648; available 216 312 432 648)`, read from
@@ -155,19 +156,21 @@ X3's tuning and for the budgets in PLAN section 3.
   There is one row per view (cockpit, chase, map, menu, each also "clouds" when a cloud layer is drawn and
   "in cloud" inside one), with the frame count, fps, mean, 95th percentile and worst frame
   in ms, the CPU time, each pass's mean in ms, and mean terrain triangles and draw calls (from
-1.2.1 the draws include the airports' surfaces and light strips, about 40 at KPDX). The table
+1.2.1 the draws include the airports' surfaces and light strips, about 40 at KPDX; from W9b both
+  include the landmarks). The table
   is labelled with the quality preset: `perf session (MED): ...`. The first 10 frames after the window
   opens or a flight starts are left out (shader compiles, first tile uploads).
 
 **Passes.** `update` = input, menus, flight model, GPWS, audio and tile requests. `terrain` = clear,
-sky and terrain. Then `airports`, `clouds`, `model` (the chase aircraft and, from A2, the traffic's
-models, dots and lights), `overlay` (W6), `hud` (HUD, map page and menus), and `swap`. A pass's time
-is when the CPU issued its GL calls. With vsync, `swap` holds the GPU work still queued and the wait
-for the next refresh. So `cpu` above about 16 ms means the CPU limits the frame rate, and a low `cpu`
-at 30 fps means the GPU or vsync does. `perf_gpu_sync = true` in `conf/settings.ini` (file only, read
-at start) calls `glFinish` after each pass, so each pass also holds its GPU time. On the Mali this
-splits the frame into several render passes, so the total grows: compare the passes with each other,
-not with an unsynced run.
+sky and terrain. Then `airports`, `marks` (W9b: loading and drawing landmarks), `clouds`, `model`
+(the chase aircraft and, from A2, the traffic's models, dots and lights), `overlay` (W6), `hud`
+(HUD, map page and menus), and `swap`. A pass's time is when the CPU issued its GL calls. With
+vsync, `swap` holds the GPU work still queued and the wait for the next refresh. So `cpu` above
+about 16 ms means the CPU limits the frame rate, and a low `cpu` at 30 fps means the GPU or vsync
+does. `perf_gpu_sync = true` in `conf/settings.ini` (file only, read at start) calls `glFinish`
+after each pass, so each pass also holds its GPU time. On the Mali this splits the frame into
+several render passes, so the total grows: compare the passes with each other, not with an unsynced
+run.
 
 **Device results.** The first run (1.2, 2026-11-05) is the field note in section 3: MED holds
 30 fps in the cockpit (GPU-bound, HUD 8 ms of CPU), LOW 60, HIGH 30. The second (1.2.1,
@@ -213,6 +216,22 @@ section 4 need tuning before card A5b: they do if traffic costs more than 2 ms a
 5. Quit from the pause menu and send `flightsim_launch_log.txt`. Compare the frame times of each pair
    (with and without traffic). Note any `traffic: N models at most` line: the automatic step-down was
    at work.
+
+**The landmarks run (W9b).** About 20 minutes, with a data pack that has `obstacles.csv`. The result
+decides whether the limits in ARCHITECTURE section 6 need tuning: they do if landmarks cost more than
+2 ms a frame. T5 was skipped, so the numbers without landmarks come from the same run:
+1. Settings: SHOW FPS ON, GRAPHICS QUALITY MED, TRAFFIC OFF, CLOUDS OFF. New flight: C172, KPDX, IN
+   THE AIR at 2,000 ft, by day. Turn southwest and fly to downtown Portland, then toward the masts on
+   the west hills: 2 minutes. Pause for a moment (this writes the session table), then the same flight
+   at night.
+2. The same from KSUU (Travis), IN THE AIR at 2,000 ft, 3 minutes to the southeast: the wind farm,
+   the most landmarks in the region. By day, then at night.
+3. Quit from the pause menu. On the card, rename `flightsim/data/nav/obstacles.csv` to
+   `obstacles.off`, and fly steps 1 and 2 again. Then rename it back.
+4. Send `flightsim_launch_log.txt`. Compare the frame times of each pair and look at the `marks`
+   pass and the `build max` of the `landmarks:` lines.
+5. By eye: start 15 NM south of KPDX at 2,500 ft. Can you find the airport by the skyline? Do any
+   masts flicker, and can you see the red lights on the ridges at night?
 
 **Desktop reference (not device numbers).** Mesa llvmpipe (software GL, 4 threads on a 2.1 GHz
 Xeon) at 640 × 480 with MSAA 4, 2026-11-05. Terrain is a KPDX–Mt Hood pack (bbox

@@ -40,6 +40,17 @@ TEST_CASE("render quality: LOW is coarser and cheaper, HIGH finer") {
     CHECK(high.terrainUploadsPerFrame >= med.terrainUploadsPerFrame);
 }
 
+TEST_CASE("render quality: LOW draws only buildings and masts, within 10 km") {
+    const RenderQuality low = renderQualityFor(GraphicsQuality::Low);
+    CHECK(low.landmarkRangeM == 10000);
+    CHECK(low.landmarkKinds == world::kBasicLandmarks);
+    for (const GraphicsQuality q : {GraphicsQuality::Med, GraphicsQuality::High}) {
+        const RenderQuality rq = renderQualityFor(q);
+        CHECK(rq.landmarkRangeM == 25000);
+        CHECK(rq.landmarkKinds == world::kAllLandmarks);
+    }
+}
+
 TEST_CASE("render quality: applying keeps the other terrain fields") {
     world::TerrainRenderConfig tc;
     tc.seaDisc = false;

@@ -23,6 +23,13 @@ struct AudioParams {
     float iasKt = 0;
     bool gearMoving = false, flapsMoving = false;
     bool stallHorn = false;  // same condition as the HUD STALL warning
+    // S3: the ground and the weather
+    float rollGsKt = 0;       // ground speed with a wheel on the ground, else 0
+    bool rollSoft = false;    // grass or dirt, else pavement
+    float brakeSqueal01 = 0;  // hard braking at low speed
+    float dragNoise01 = 0;    // gear, flaps and speed brakes in the wind: 0 clean .. about 1.25
+    bool engReverse[kMaxEngineVoices] = {};
+    float rain01 = 0;  // rain on the windshield: 0 none, 1 heavy
 };
 
 // Voice (additive, S2): play a VoiceBank clip (audio/VoiceBank.h) on the single voice channel.

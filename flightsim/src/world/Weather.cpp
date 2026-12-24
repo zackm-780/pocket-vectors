@@ -6,6 +6,7 @@
 #include "core/Geo.h"
 #include "core/Paths.h"
 #include "core/Units.h"
+#include "world/CloudsLogic.h"
 
 namespace fsim::world {
 
@@ -115,6 +116,13 @@ WeatherConditions resolveWeather(const WeatherSetup& setup, const WeatherOptions
         c.tempC = m->tempC;
     }
 
+    if (setup.precip) {  // S3
+        fromScenario = true;
+        c.precip = *setup.precip;
+    } else if (m) {
+        c.precip = m->precip;
+    }
+
     c.turbulence = std::clamp(setup.turbulence.value_or(options.turbulence), 0.0f, 1.0f);
     if (setup.altimeterHpa || setup.turbulence || setup.aloftKt || setup.aloftFromTrueDeg)
         fromScenario = true;
@@ -131,6 +139,31 @@ WeatherConditions resolveWeather(const WeatherSetup& setup, const WeatherOptions
 
 float fogVisibilityM(const WeatherConditions& c) {
     return c.visibilityAtLeast ? std::max(c.visibilityM, 25000.0f) : c.visibilityM;
+}
+
+float precipTopFtMsl(const CloudDeck& deck, float fieldElevFt) {
+    if (!std::isfinite(fieldElevFt)) return 0.0f;
+    float rainTopFtMsl = 0, anyTopFtMsl = 0;
+    bool hasRainCloud = false, hasCloud = false;
+    for (int i = 0; i < std::min(deck.count, kMaxCloudLayers); ++i) {
+        const CloudLayer& l = deck.layers[i];
+        if (!std::isfinite(l.topFtMsl)) continue;
+        anyTopFtMsl = hasCloud ? std::max(anyTopFtMsl, l.topFtMsl) : l.topFtMsl;
+        hasCloud = true;
+        const bool thick = l.cover == CloudCover::Broken || l.cover == CloudCover::Overcast;
+        if (!thick || !(l.baseFtMsl - fieldElevFt < kPrecipCloudMaxBaseAglFt)) continue;
+        rainTopFtMsl = hasRainCloud ? std::max(rainTopFtMsl, l.topFtMsl) : l.topFtMsl;
+        hasRainCloud = true;
+    }
+    if (hasRainCloud) return rainTopFtMsl;
+    return hasCloud ? anyTopFtMsl : fieldElevFt + kPrecipNoCloudTopAglFt;
+}
+
+float precipAmount01(const Precip& p, float topFtMsl, float eyeFtMsl) {
+    static constexpr float kAmount01[4] = {0.0f, 0.35f, 0.65f, 1.0f};  // PrecipStrength order
+    if (!std::isfinite(topFtMsl) || !std::isfinite(eyeFtMsl)) return 0.0f;
+    const float fade01 = std::clamp((topFtMsl - eyeFtMsl) / kPrecipFadeFt, 0.0f, 1.0f);
+    return kAmount01[std::min(static_cast<int>(p.strength), 3)] * fade01;
 }
 
 float isaDeviationC(float tempC, float elevationFt) {
