@@ -3,6 +3,8 @@
 // runway in use, and room for the player. Its aircraft are TrafficSystem's driven ones: each traffic
 // tick call AirportFlow::tick() first, then TrafficSystem::tick(). Deterministic: the seed, sim time
 // and the inputs decide everything. Nothing is allocated after the constructor.
+// A6: on a runway end that the airport's taxiways serve, its aircraft start on a parking spot, taxi
+// (GroundFlow) and end on one again; on any other they wait and stop beside the runway.
 
 #include <array>
 #include <cstdint>
@@ -50,9 +52,12 @@ enum class FlowPhase : std::uint8_t {
     Stopped,  // off the runway, waiting to be unseen
     HoldShort,
     LiningUp,
-    Rolling,     // takeoff, touch and go, or a takeoff given up
-    Outbound,    // departing or breaking off
-    TaxiingBack  // beside the runway, back to the hold short point
+    Rolling,      // takeoff, touch and go, or a takeoff given up
+    Outbound,     // departing or breaking off
+    TaxiingBack,  // beside the runway, back to the hold short point
+    TaxiingOut,   // from its spot to a stop at the hold short point
+    TaxiingIn,    // off the runway, on its way to a spot
+    AtSpot        // standing there, still one of the pool
 };
 const char* flowPhaseName(FlowPhase phase);
 
@@ -80,6 +85,7 @@ struct FlowTotals {         // since reset()
     std::array<unsigned, kBookReasons> goArounds{};  // by BookReason
     std::array<unsigned, kBookReasons> brokenOff{};  // approaches given up early, not counted above
     unsigned rejected = 0;                           // takeoffs given up
+    unsigned noExit = 0;                             // landed and found no way to a spot
     unsigned goAroundCount() const;
     unsigned brokenOffCount() const;
 };
