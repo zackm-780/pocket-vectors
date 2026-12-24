@@ -223,7 +223,8 @@ public:
     // that stop is the hold short point or there is none.
     int nextCrossing(int slot) const;
     void release(int slot);
-    // Whether nobody who goes first, nor the player, nor an obstacle is in its way up to toM.
+    // Whether it can go on to toM now: no player or obstacle is in the way, and whoever goes first
+    // there can still stop short of its way, so that release() puts it ahead of them.
     bool clearTo(int slot, double toM, const GroundView& view) const;
     // Stops it where it is, also when it is released (braking hard), and lets it go on.
     void halt(int slot, bool on);

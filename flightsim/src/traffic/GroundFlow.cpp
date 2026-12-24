@@ -324,14 +324,29 @@ void GroundFlow::Impl::updateHold(Mover& m) const {
         m.pub.holdM = kFarM;
 }
 
-// What it has been let to do it is committed to as soon as nobody ahead of it is in the way.
-void GroundFlow::Impl::commit(const Field& f, int slot) {
+int GroundFlow::Impl::placeToGo(const Field& f, int slot, double toM) const {
+    const Way way = movers[static_cast<std::size_t>(slot)].way();
+    int at = 0;
+    for (; f.line[static_cast<std::size_t>(at)] != slot; ++at) {
+        const Mover& x = movers[static_cast<std::size_t>(f.line[static_cast<std::size_t>(at)])];
+        if (ground::touches(way, toM, x.way())) return standsAt(f, way, toM, at, slot) ? at : -1;
+    }
+    return at;
+}
+
+// What it has been let to do it is committed to as soon as it can be: then it goes first where
+// others can still stop short of its way, so that one that waited for its release is not passed
+// over for ever.
+void GroundFlow::Impl::commit(Field& f, int slot) {
     Mover& m = movers[static_cast<std::size_t>(slot)];
     if (m.pendingM <= m.pub.committedM) return;
     const double toM = std::max(m.pendingM + 1, m.mustM());
-    for (int i = 0; i < f.lineCount && f.line[static_cast<std::size_t>(i)] != slot; ++i) {
-        const Mover& x = movers[static_cast<std::size_t>(f.line[static_cast<std::size_t>(i)])];
-        if (ground::touches(m.way(), toM, x.way())) return;
+    const int at = placeToGo(f, slot, toM);
+    if (at < 0) return;
+    if (f.line[static_cast<std::size_t>(at)] != slot) {
+        remove(f, slot);
+        insert(f, slot, at);
+        ++f.changes;
     }
     m.pub.committedM = m.pendingM;
 }
@@ -704,12 +719,7 @@ bool GroundFlow::clearTo(int slot, double toM, const GroundView& view) const {
         if (discs.at(m.path.at(s).at, m.pub.radiusM)) return false;
         if (s >= endM) break;
     }
-    for (int i = 0; i < f.lineCount && f.line[static_cast<std::size_t>(i)] != slot; ++i) {
-        const Impl::Mover& x =
-            impl_->movers[static_cast<std::size_t>(f.line[static_cast<std::size_t>(i)])];
-        if (ground::touches(m.way(), endM, x.way())) return false;
-    }
-    return true;
+    return impl_->placeToGo(f, slot, endM) >= 0;
 }
 
 void GroundFlow::halt(int slot, bool on) {

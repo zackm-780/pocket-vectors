@@ -149,7 +149,11 @@ struct GroundFlow::Impl {
     void changePlaces(Field& f, double nowS);
     void drive(Field& f, int slot, const ground::Discs& discs);
     void updateHold(Mover& m) const;
-    void commit(const Field& f, int slot);
+    // Where in the line it stands when it goes on to toM: where it is when nobody ahead is in that
+    // part of its way, else before the first who is, -1 when that one, or one between them, can't
+    // stop short of the way it has to go.
+    int placeToGo(const Field& f, int slot, double toM) const;
+    void commit(Field& f, int slot);
 
     // ---- GroundPlans.cpp: the ways --------------------------------------------------------------
 
