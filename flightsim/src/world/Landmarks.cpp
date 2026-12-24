@@ -96,22 +96,28 @@ constexpr char kLightVertexBody[] =
     "  float t = fract(uState.x + aInfo.y / 255.0);\n"
     "  vec3 col = vec3(1.0, 0.10, 0.04);\n"
     "  float sizeM = 2.0;\n"
+    "  float leastPx = 3.0;\n"  // up to 2 km
     "  float on = 1.0;\n"
     "  if (aInfo.x > 1.5) {\n"  // white: a flash of 0.12 s
     "    col = vec3(1.0, 0.97, 0.92);\n"
     "    sizeM = 2.5;\n"
+    "    leastPx = 5.0;\n"
     "    on = step(t, 0.08);\n"
     "  } else if (aInfo.x > 0.5) {\n"  // red, half of the time
+    "    leastPx = 4.5;\n"
     "    on = smoothstep(0.0, 0.08, t) * (1.0 - smoothstep(0.5, 0.58, t));\n"
     "  }\n"
     "  float level = mix(0.7 * aInfo.z, aInfo.w, uState.y);\n"
     "  float edge = clamp((uState.z - dist) / (0.1 * uState.z), 0.0, 1.0);\n"
-    "  float dim = mix(1.0, 0.55, smoothstep(3000.0, 18000.0, dist));\n"
+    "  float dim = mix(1.0, 0.6, smoothstep(3000.0, 18000.0, dist));\n"
     "  float a = on * level * edge * dim * fsimFogFactor(dist * uSize.z);\n"
     "  vColor = vec4(col, a);\n"
-    "  float px = clamp(sizeM * uSize.x / dist, 2.0, uSize.y);\n"
+    // The least size goes down with the distance. By day a white flash needs less of it.
+    "  float least = mix(leastPx, 2.5, smoothstep(2000.0, 20000.0, dist));\n"
+    "  if (aInfo.x > 1.5) least = mix(min(least, 3.0), least, uState.y);\n"
+    "  float px = clamp(sizeM * uSize.x / dist, least, uSize.y);\n"
     // A small point is flat, so that a far light keeps its strength; a larger one glows.
-    "  vInner = px < 4.0 ? 0.75 : 0.4;\n"
+    "  vInner = mix(0.75, 0.4, clamp((px - 3.0) / 3.0, 0.0, 1.0));\n"
     "  gl_PointSize = px;\n"
     "  float pullM = min(12.0 + 0.6 * dist / uState.w, 0.5 * dist);\n"
     "  vec4 p = uMvp * vec4(aPos + normalize(uEye - aPos) * pullM, 1.0);\n"
