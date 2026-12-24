@@ -26,7 +26,7 @@ constexpr double kSpotShare = 0.8;   // of a spot's circle, kept off with ...
 constexpr double kSpotMarginM = 1;   // ... half the span and this
 constexpr double kSpotStepM = 4;
 constexpr double kClosedStepM = 4;
-constexpr int kGateTries = 4, kSpotTries = 3, kRerouteSpotTries = 8;
+constexpr int kGateTries = 3, kSpotTries = 2, kRerouteSpotTries = 8;
 
 double distM(const Pt2& a, const Pt2& b) {
     const double e = b.eM - a.eM, n = b.nM - a.nM;
@@ -117,7 +117,8 @@ bool keepsOffSpots(const Parking& parking, const GroundPath& path, double fromM,
         for (int i = 0; i < parking.spotCount(); ++i) {
             const ParkingSpot& spot = parking.spot(i);
             const double nearM = kSpotShare * spot.radiusM + halfSpanM + kSpotMarginM;
-            if (i != ownSpot && distM(p, spot.at) < nearM) return false;
+            const double e = p.eM - spot.at.eM, n = p.nM - spot.at.nM;
+            if (std::fabs(e) < nearM && e * e + n * n < nearM * nearM && i != ownSpot) return false;
         }
         if (s >= path.lengthM) return true;
     }
@@ -489,9 +490,10 @@ bool GroundFlow::Impl::arrival(Field& f, int runway, int typeIndex, double along
     Trail trail;
     TaxiRoute route;
     Spots spots;
+    bool found = false;  // a way that keeps off them, fitting or not
     for (const bool avoid : {true, false}) {
         const TaxiClosed* shut = avoid ? &closed : nullptr;
-        if (!shut && closed.count == 0) break;
+        if (!shut && (closed.count == 0 || found)) break;
         int tried = 0;
         for (int gate = 0; gate < f.graph.gateCount() && tried < kGateTries; ++gate) {
             const RunwayGate& g = f.graph.gate(gate);
@@ -520,7 +522,9 @@ bool GroundFlow::Impl::arrival(Field& f, int runway, int typeIndex, double along
                 trail.add(to.at, taxiM);
                 if (!finishWay(f, trail, want, out)) continue;
                 near = out.path.pieces[0].fromMps < mps - 0.01;
-                if (!near && flow.fits(out, view)) return true;
+                if (near) continue;
+                found = true;
+                if (flow.fits(out, view)) return true;
             }
             if (spots.count > 0 && !near) ++tried;
         }
