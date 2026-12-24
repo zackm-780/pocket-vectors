@@ -7,7 +7,8 @@
 #include "core/Log.h"
 #include "hud/StrokeFont.h"
 #include "nav/FlightPlan.h"
-#include "sim/FuelPlan.h"  // F6
+#include "sim/FuelPlan.h"        // F6
+#include "traffic/RadioQueue.h"  // A7
 #include "ui/MenuScreens.h"
 #include "ui/UiPainter.h"
 #include "world/WorldOverlayLogic.h"
@@ -136,6 +137,12 @@ const SettingDef kSettingDefs[] = {
          return kNames[static_cast<int>(s.traffic)];
      },
      [](Settings& s, int d) { s.traffic = cycleEnum(s.traffic, d, 3); }},
+    {"RADIO CHATTER", false,  // A7: radio calls as text
+     [](const Settings& s) -> std::string {
+         static const char* const kNames[] = {"FULL", "KEY", "OFF"};
+         return kNames[static_cast<int>(s.radioChatter)];
+     },
+     [](Settings& s, int d) { s.radioChatter = cycleEnum(s.radioChatter, d, 3); }},
     {"GPWS VOICE", false,  // S2
      [](const Settings& s) -> std::string { return s.gpwsVoice ? "ON" : "OFF"; },
      [](Settings& s, int) { s.gpwsVoice = !s.gpwsVoice; }},
@@ -227,11 +234,91 @@ private:
     bool changed_ = false;
 };
 
+// ---- radio log (A7) -------------------------------------------------------------------------------------------
+
+// Sim time as mm:ss, h:mm:ss from an hour.
+void formatCallTime(char* out, std::size_t n, double simTimeS) {
+    const int s = static_cast<int>(std::clamp(simTimeS, 0.0, 359999.0));
+    if (s >= 3600)
+        std::snprintf(out, n, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60);
+    else
+        std::snprintf(out, n, "%02d:%02d", s / 60, s % 60);
+}
+
+// The last radio calls, newest first, two lines each; all of them fit, so nothing scrolls.
+class RadioLogScreen : public Screen {
+public:
+    ScreenId id() const override { return ScreenId::RadioLog; }
+
+    void update(const MenuInput& in, MenuSystem& m) override {
+        if (in.back) {
+            m.pop();
+        } else if (in.start) {
+            MenuResult res;
+            res.action = MenuAction::ResumeFlight;
+            m.post(std::move(res));
+        }
+    }
+
+    void draw(Renderer2D& r, const UiTheme& t, const MenuSystem& m) const override {
+        const bool off = m.settings().radioChatter == traffic::RadioChatter::Off;
+        const traffic::Radio* radio = m.flight().radio;
+        const int count = radio ? radio->logCount() : 0;
+        drawScreenFrame(r, t, "RADIO LOG",
+                        off && count > 0 ? "RADIO CHATTER IS OFF" : "THE LAST CALLS, NEWEST FIRST",
+                        "B BACK   START RESUME");
+        const float x = r.centered(kContentX);
+        if (count == 0) {
+            r.text(x + 10, kListTop + 30, off ? "RADIO CHATTER IS OFF" : "NO CALLS YET",
+                   TextSize::S, t.dim);
+            return;
+        }
+        constexpr float kEntryStep = 36.0f, kLineStep = 14.0f, kTextX = 70.0f;
+        static_assert(kListTop + 12 + (traffic::kRadioLog - 1) * kEntryStep + kLineStep <
+                          kFooterRuleY,
+                      "the whole log is on one page");
+        float y = kListTop + 12;
+        for (int i = 0; i < count; ++i, y += kEntryStep) {
+            const traffic::RadioExchange& e = radio->log(i);
+            char when[32];
+            formatCallTime(when, sizeof when, e.startS);
+            r.text(x, y, when, TextSize::S, t.dim);
+            float lineY = y;
+            for (const traffic::RadioText::Row& row : e.text.rows) {
+                drawRow(r, t, x + kTextX, lineY, row);
+                lineY += kLineStep;
+            }
+        }
+    }
+
+private:
+    // The station in the accent color, the rest in the text color.
+    static void drawRow(Renderer2D& r, const UiTheme& t, float x, float y,
+                        const traffic::RadioText::Row& row) {
+        const std::string line = row.text;
+        const int len = static_cast<int>(line.size());
+        const int a = std::clamp(row.stationAt, 0, len);
+        const int b = std::clamp(row.stationAt + row.stationLen, a, len);
+        const float adv = StrokeFont::advancePx(TextSize::S);
+        const auto piece = [&](int from, int to, Color c) {
+            if (to > from)
+                r.text(
+                    x + static_cast<float>(from) * adv, y,
+                    line.substr(static_cast<std::size_t>(from), static_cast<std::size_t>(to - from))
+                        .c_str(),
+                    TextSize::S, c);
+        };
+        piece(0, a, t.text);
+        piece(a, b, t.accent);
+        piece(b, len, t.text);
+    }
+};
+
 // ---- pause menu ---------------------------------------------------------------------------------------------------
 
 class PauseScreen : public Screen {
 public:
-    explicit PauseScreen(const MenuSystem& m) : nav_(10, 10) {
+    explicit PauseScreen(const MenuSystem& m) : nav_(kPauseRows, kPauseRows) {
         const AircraftState* a = m.flight().aircraft;
         if (m.hasFlight() && a && a->crashed) nav_.select(2);  // U1: RESTART FLIGHT
     }
@@ -286,13 +373,14 @@ public:
                 LOG_WARN("settings: cannot write %s", m.env().settingsPath.c_str());
             break;
         }
+        case 10: m.push(makeRadioLogScreen()); break;  // A7
         }
     }
 
     void draw(Renderer2D& r, const UiTheme& t, const MenuSystem& m) const override {
         float px = 0, py = 0;
         drawPanelFrame(r, t, 340, 440, "PAUSED", px, py);
-        std::vector<ListRow> rows(10);
+        std::vector<ListRow> rows(kPauseRows);
         rows[0].label = "RESUME";
         rows[1].label = "FLIGHT PLAN";
         rows[2].label = "RESTART FLIGHT";
@@ -306,12 +394,16 @@ public:
         rows[9].label = "OVERLAYS";
         rows[9].value =
             world::overlayPresetName(world::overlayMatchingPreset(m.settings().overlayToggles()));
-        drawList(r, t, px + 16, py + 44, 308, 34, nav_, rows);
-        r.text(r.centerX(), py + 44 + 10 * 34 + 12, "A SELECT   START RESUME", TextSize::S, t.dim,
-               HAlign::Center);
+        rows[10].label = "RADIO LOG";  // A7: last, so that the other rows keep their places
+        drawList(r, t, px + 16, py + 44, 308, kPauseRowH, nav_, rows);
+        r.text(r.centerX(), py + 44 + kPauseRows * kPauseRowH + 12, "A SELECT   START RESUME",
+               TextSize::S, t.dim, HAlign::Center);
     }
 
 private:
+    static constexpr int kPauseRows = 11;
+    static constexpr float kPauseRowH = 31.0f;  // A7: 11 rows and the hint in the 440 px panel
+
     static void resume(MenuSystem& m) {
         MenuResult res;
         res.action = MenuAction::ResumeFlight;
@@ -584,6 +676,9 @@ std::unique_ptr<Screen> makePauseScreen(const MenuSystem& menu) {
 }
 std::unique_ptr<Screen> makeFlightPlanScreen(const MenuSystem& menu) {
     return std::make_unique<FlightPlanScreen>(menu);
+}
+std::unique_ptr<Screen> makeRadioLogScreen() {
+    return std::make_unique<RadioLogScreen>();
 }
 
 }  // namespace fsim

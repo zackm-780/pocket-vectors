@@ -355,6 +355,49 @@ TEST_CASE("ui: pause menu resumes, restarts and leaves") {
     CHECK(saved.overlayRoute == world::OverlayMode::On);
 }
 
+TEST_CASE("ui: RADIO CHATTER is the settings row after TRAFFIC (A7)") {
+    MenuFixture mf("radio_setting");
+    MenuSystem& m = *mf.menu;
+    std::string err;
+    REQUIRE(m.openCanned("settings", err));
+    tap(m, &MenuInput::down, 23);  // TRAFFIC
+    tap(m, &MenuInput::right);
+    CHECK(mf.settings.traffic == traffic::TrafficDensity::Normal);
+    tap(m, &MenuInput::down);  // RADIO CHATTER
+    CHECK(mf.settings.radioChatter == traffic::RadioChatter::Key);
+    tap(m, &MenuInput::right);
+    CHECK(mf.settings.radioChatter == traffic::RadioChatter::Off);
+    tap(m, &MenuInput::accept);  // A cycles on: round to FULL
+    CHECK(mf.settings.radioChatter == traffic::RadioChatter::Full);
+    tap(m, &MenuInput::left);
+    CHECK(mf.settings.radioChatter == traffic::RadioChatter::Off);
+    CHECK(tap(m, &MenuInput::back).settingsChanged);
+    Settings saved;
+    saved.load("", mf.env.settingsPath);
+    CHECK(saved.radioChatter == traffic::RadioChatter::Off);
+}
+
+TEST_CASE("ui: RADIO LOG is the pause menu's last row; B goes back, Start resumes (A7)") {
+    MenuFixture mf("radio_log");
+    MenuSystem& m = *mf.menu;
+    mf.startFlying();
+    m.openPause();
+    tap(m, &MenuInput::down, 10);
+    CHECK(tap(m, &MenuInput::accept).action == MenuAction::None);
+    CHECK(m.top() == ScreenId::RadioLog);
+    CHECK(std::string(screenName(m.top())) == "radiolog");
+    tap(m, &MenuInput::back);
+    CHECK(m.top() == ScreenId::Pause);
+    tap(m, &MenuInput::accept);  // the row is still selected
+    REQUIRE(m.top() == ScreenId::RadioLog);
+    CHECK(tap(m, &MenuInput::start).action == MenuAction::ResumeFlight);
+    // Eleven rows: up from the first one wraps to it.
+    m.openPause();
+    tap(m, &MenuInput::up);
+    tap(m, &MenuInput::accept);
+    CHECK(m.top() == ScreenId::RadioLog);
+}
+
 TEST_CASE("ui: in-flight plan screen: direct-to a leg, re-enter the approach, direct-to an ident") {
     MenuFixture mf("flightplan");
     MenuSystem& m = *mf.menu;
@@ -800,6 +843,7 @@ TEST_CASE("ui: canned screens open and draw inside the canvas; bad specs are rej
                              "settings",
                              "flightlog",
                              "pause",
+                             "radiolog",
                              "flightplan",
                              "confirm",
                              "help",
