@@ -24,6 +24,7 @@ constexpr double kHoldLookM = 160;   // back along the way for the hold short po
 constexpr double kOffPavementM = 5;  // between a circle that stops and the pavement
 constexpr double kSpotShare = 0.8;   // of a spot's circle, kept off with ...
 constexpr double kSpotMarginM = 1;   // ... half the span and this
+constexpr double kOwnTurnM = 25;     // ... but for this far where it turns round on its own spot
 constexpr double kSpotStepM = 4;
 constexpr double kClosedStepM = 4;
 constexpr int kGateTries = 3, kSpotTries = 2, kRerouteSpotTries = 8;
@@ -110,13 +111,15 @@ double clearAtM(const GroundPath& path, const FieldRunways& runways, std::uint16
     }
 }
 
-bool keepsOffSpots(const Parking& parking, const GroundPath& path, double fromM, double halfSpanM,
-                   int ownSpot) {
+// turnedM: up to here it is turning round on its spot, where the margin would keep it there for good.
+bool keepsOffSpots(const Parking& parking, const GroundPath& path, double fromM, double turnedM,
+                   double halfSpanM, int ownSpot) {
     for (double s = fromM;; s = std::min(path.lengthM, s + kSpotStepM)) {
         const Pt2 p = path.at(s).at;
         for (int i = 0; i < parking.spotCount(); ++i) {
             const ParkingSpot& spot = parking.spot(i);
-            const double nearM = kSpotShare * spot.radiusM + halfSpanM + kSpotMarginM;
+            const double nearM =
+                kSpotShare * spot.radiusM + halfSpanM + (s < turnedM ? 0.0 : kSpotMarginM);
             const double e = p.eM - spot.at.eM, n = p.nM - spot.at.nM;
             if (std::fabs(e) < nearM && e * e + n * n < nearM * nearM && i != ownSpot) return false;
         }
@@ -179,8 +182,9 @@ struct Want {  // what a way is for
     const double* headingRad = nullptr;  // as GroundPath::append
     bool offRunway = false;              // an arrival from the runway
     int gate = -1;
-    Pt2 meet;          // where the gate's line meets the centerline
-    double fromM = 0;  // where on the way it is
+    Pt2 meet;            // where the gate's line meets the centerline
+    double fromM = 0;    // where on the way it is
+    double turnedM = 0;  // turning round on its own spot up to here
 };
 
 // Where each stretch of the trail lies along the path, from fromM on.
@@ -222,7 +226,8 @@ bool finishWay(const ground::Field& f, const Trail& trail, const Want& want, Gro
             radii[static_cast<std::size_t>(i)] = share * trail.radiusM[static_cast<std::size_t>(i)];
         if (!out.path.append(trail.at.data(), radii.data(), trail.count, want.headingRad)) continue;
         out.path.finish(want.offRunway, want.kind == GroundKind::Departure ? kLineUpMps : 0.0);
-        made = keepsOffSpots(f.parking, out.path, want.fromM, want.halfSpanM, want.ownSpot);
+        made = keepsOffSpots(f.parking, out.path, want.fromM, want.turnedM, want.halfSpanM,
+                             want.ownSpot);
         if (made) break;
     }
     if (!made) return false;
@@ -445,7 +450,10 @@ bool GroundFlow::Impl::departure(Field& f, int spot, int gate, int typeIndex,
     bool& noseIn = f.noseIn[static_cast<std::size_t>(spot)];
     noseIn = noseIn && f.parking.parkedType(spot) < 0;
     const double inRad = from.headingTrueRad + kPi;
-    if (noseIn) want.headingRad = &inRad;
+    if (noseIn) {
+        want.headingRad = &inRad;
+        want.turnedM = kOwnTurnM;
+    }
 
     ground::Discs discs;
     discs.make(f.frame, view);
