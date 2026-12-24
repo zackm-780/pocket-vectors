@@ -90,7 +90,8 @@ TEST_CASE("settings: round trip of every key") {
     s.landingDebrief = false;                  // U1
     s.overlayRoute = world::OverlayMode::Off;  // H10
     s.overlayVpath = world::OverlayMode::On;
-    s.traffic = traffic::TrafficDensity::Normal;  // A1
+    s.traffic = traffic::TrafficDensity::Normal;   // A1
+    s.radioChatter = traffic::RadioChatter::Full;  // A7
     REQUIRE(s.save(t.file("settings.ini")));
 
     Settings r;
@@ -108,6 +109,7 @@ TEST_CASE("settings: round trip of every key") {
     CHECK(r.overlayRoute == world::OverlayMode::Off);
     CHECK(r.overlayVpath == world::OverlayMode::On);
     CHECK(r.traffic == traffic::TrafficDensity::Normal);
+    CHECK(r.radioChatter == traffic::RadioChatter::Full);
 }
 
 TEST_CASE(
@@ -438,6 +440,22 @@ TEST_CASE("settings: traffic is light by default, reads off and normal, rejects 
     log::setStderrEnabled(true);
     CHECK(s.traffic == traffic::TrafficDensity::Normal);
     CHECK(s.toKeyValueText().find("traffic = normal") != std::string::npos);
+}
+
+TEST_CASE("settings: radio_chatter is key by default, reads full and off, rejects others (A7)") {
+    Settings s;
+    CHECK(s.radioChatter == traffic::RadioChatter::Key);
+    CHECK(s.applyText("[settings]\nradio_chatter = full\n") == 0);
+    CHECK(s.radioChatter == traffic::RadioChatter::Full);
+    CHECK(s.applyText("[settings]\nradio_chatter = OFF\n") == 0);
+    CHECK(s.radioChatter == traffic::RadioChatter::Off);
+    log::setStderrEnabled(false);
+    CHECK(s.applyText("[settings]\nradio_chatter = loud\n") == 1);  // rejected, kept
+    log::setStderrEnabled(true);
+    CHECK(s.radioChatter == traffic::RadioChatter::Off);
+    CHECK(s.toKeyValueText().find("radio_chatter = off") != std::string::npos);
+    CHECK(s.applyText("[settings]\nradio_chatter = key\n") == 0);
+    CHECK(s.radioChatter == traffic::RadioChatter::Key);
 }
 
 TEST_CASE("settings: the view of a quick flight is shown and never saved (U1)") {
