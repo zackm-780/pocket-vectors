@@ -218,7 +218,8 @@ struct Watch {
     int crossings = 0;
     std::array<double, 5> longestStandS{};  // by GroundWait
     double longestAtCrossingS = 0;
-    int stoodInFront = 0;  // episodes of the 40 s rule
+    int heldForArrival = 0;  // held at a crossing with one close on final, and across later
+    int stoodInFront = 0;    // episodes of the 40 s rule
     std::string firstInFront;
 
     struct Seen {
@@ -226,6 +227,7 @@ struct Watch {
         std::uint16_t on = 0;  // pavements it is on
         double inFrontSinceS = -1;
         bool counted = false;
+        bool held = false;  // at a crossing while one was close on final
     };
     std::array<Seen, kMaxTraffic> was{};
     std::set<std::pair<long, long>> parked;
@@ -459,12 +461,25 @@ struct Watch {
             if (taxiing && m.wait == GroundWait::Released)
                 longestAtCrossingS = std::max(longestAtCrossingS, m.standsS);
         }
+        if (taxiing && m.wait == GroundWait::Released && arrivalClose()) s.held = true;
         if (taxiing) crossing(s, a, type, t);
         inFront(s, a, type, t);
     }
 
     // Nose, tail, wingtips and middle on a pavement: nobody may then be about to land on it, or
     // roll toward where it is.
+    // Whether somebody is within 2 NM of landing.
+    bool arrivalClose() const {
+        for (int i = 0; i < kMaxTraffic; ++i) {
+            const TrafficAircraft& a = h->system().aircraft()[static_cast<std::size_t>(i)];
+            const FlowAircraft& f = h->flow().aircraft(i);
+            if (!a.active() || a.cur.onGround || f.id != a.id || f.phase != FlowPhase::Approach)
+                continue;
+            const RunwayPos at = rw.rw.position(f.runway, a.cur.latDeg, a.cur.lonDeg);
+            if (at.alongM < 0 && at.alongM > -nmToM(2) && std::fabs(at.rightM) < 100) return true;
+        }
+        return false;
+    }
     void crossing(Seen& s, const TrafficAircraft& a, const TrafficType& type, double t) {
         const double hdg = a.cur.headingTrueRad;
         const std::array<std::pair<double, double>, 5> points{
@@ -482,7 +497,11 @@ struct Watch {
                 if (onPavement(rw.rw[r], rw.rw.position(r, latDeg, lonDeg)))
                     on |= static_cast<std::uint16_t>(1u << r);
         }
-        if (on != 0 && s.on == 0) ++crossings;
+        if (on != 0 && s.on == 0) {
+            ++crossings;
+            heldForArrival += s.held;
+            s.held = false;
+        }
         s.on = on;
         for (int r = 0; r < rw.rw.count(); ++r)
             if ((on >> r & 1u) != 0) inUse(r, a, t);
@@ -697,4 +716,79 @@ TEST_CASE("ground acceptance: a player parked on a junction") {
                 << up << " takeoffs, " << stood << " stood in front for over 40 s");
         CHECK(up > 0);
     }
+}
+
+// The runway in use changes under one that taxis out: it goes to the new one.
+TEST_CASE("ground acceptance: a runway change with one taxiing out") {
+    Watch w(fsim::testing::kpdxSizedAirport(), 8);
+    // Asked for 10L; the wind is for the other direction, which it gets after ten minutes.
+    const FlowRequest request{"XKPX", "10L", 0};
+    w.start(standing(w.airport(), 0.7), 3, 270, 8, &request);
+    const AirportFlow& flow = w.h->flow();
+    const int asked = flow.field(0).runway;
+    std::set<std::uint32_t> taxiing;
+    while (flow.field(0).runway == asked && w.h->simTimeS() < 1200) {
+        w.tick();
+        taxiing.clear();
+        for (int i = 0; i < kMaxTraffic; ++i)
+            if (flow.aircraft(i).phase == FlowPhase::TaxiingOut && flow.aircraft(i).runway == asked)
+                taxiing.insert(flow.aircraft(i).id);
+    }
+    REQUIRE(flow.field(0).runway != asked);
+    REQUIRE(!taxiing.empty());
+    std::set<std::uint32_t> went;
+    for (int k = 0; k < 3000; ++k) {
+        w.tick();
+        for (int i = 0; i < kMaxTraffic; ++i) {
+            const FlowAircraft& f = flow.aircraft(i);
+            if (taxiing.count(f.id) != 0 && f.runway != asked) went.insert(f.id);
+        }
+    }
+    CHECK(went == taxiing);
+    CHECK_MESSAGE(w.findings().empty(), w.findings());
+}
+
+// The player stands in front of one that taxis out, with no way round: it turns back.
+TEST_CASE("ground acceptance: one turns back in front of a standing player") {
+    Watch w(oneWayInField(), 30);
+    w.start(standing(w.airport(), 0.7), 2, 90);
+    const AirportFlow& flow = w.h->flow();
+    // Until one is on its way out and still north of the one connector.
+    int slot = -1;
+    while (slot < 0 && w.h->simTimeS() < 3600) {
+        w.tick();
+        for (int i = 0; i < kMaxTraffic; ++i) {
+            const TrafficAircraft& a = w.h->system().aircraft()[static_cast<std::size_t>(i)];
+            if (a.active() && flow.aircraft(i).phase == FlowPhase::TaxiingOut &&
+                w.frame.toLocal({a.cur.latDeg, a.cur.lonDeg}).nM > 265)
+                slot = i;
+        }
+    }
+    REQUIRE(slot >= 0);
+    const std::uint32_t id = flow.aircraft(slot).id;
+    w.player = onGround(w.airport(), {1000, 175}, 0);
+    bool back = false, atSpot = false;
+    for (int k = 0; k < 6000 && !atSpot; ++k) {
+        w.tick();
+        if (flow.aircraft(slot).id != id) break;
+        back = back || flow.aircraft(slot).phase == FlowPhase::TaxiingIn;
+        atSpot = flow.aircraft(slot).phase == FlowPhase::AtSpot;
+    }
+    CHECK(back);
+    CHECK(atSpot);
+    CHECK_MESSAGE(w.findings().empty(), w.findings());
+}
+
+// Arrivals in a row on the far runway of two: who crosses the near one waits for them, and gets
+// across all the same. (A ring is made by hand in "ground flow: a ring made by hand ...".)
+TEST_CASE("ground acceptance: a crossing waits for the arrival, and is not starved") {
+    Watch w(crossingField(), 30);
+    const FlowRequest request{"XCRS", "09R", 4};
+    w.start(standing(w.airport(), 0.7), 1, 90, 8, &request);
+    w.run(3600);
+    CHECK_MESSAGE(w.findings().empty(), w.findings());
+    CAPTURE(w.summary());
+    CHECK(w.crossings >= 10);
+    CHECK(w.heldForArrival > 0);
+    CHECK(w.longestAtCrossingS < 600);
 }
