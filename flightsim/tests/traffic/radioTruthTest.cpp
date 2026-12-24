@@ -470,7 +470,7 @@ private:
         double aroundSaidS = -1e9;  // when GO AROUND was last said about it
         bool approached = false;    // on final or told to go around, and on no downwind since
         double bookNm = -1;         // what was left of its way a tick ago
-        double closeS = -1e9;       // when it was last on base or final within 5 NM
+        double closeS = -1e9;       // when it last had 5 NM or less to fly, on base or final
         double decidedS = -1e9;     // when the flow last sent it another way
         bool decided = false;       // ... and that still counts for this approach
         bool cleared = false;       // told it may land, this approach
@@ -720,8 +720,10 @@ private:
         const bool straightIn = o.linedUp(20) && c.bookNm >= 0 && c.bookNm <= o.dNm() + 1;
         if (downwind || !o.air) p.cleared = p.decided = false;
         if (p.decided && t - p.decidedS > 10 && straightIn) p.decided = false;
-        if (c.phase == FlowPhase::Approach && o.baseOrFinal() && std::hypot(o.x, o.y) <= 5 * kNm)
-            p.closeS = t;
+        // The radio's 5 NM is the way still to fly: along the line on final, on base that and the
+        // way across to it.
+        const double toFlyM = std::fabs(o.x) + (o.final() ? 0 : std::fabs(o.y));
+        if (c.phase == FlowPhase::Approach && o.baseOrFinal() && toFlyM <= 5 * kNm) p.closeS = t;
         if (!sent || p.decided) return;
         p.decided = true;
         p.decidedS = t;
