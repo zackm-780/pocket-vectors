@@ -41,6 +41,40 @@ double segM(const Pt2& p, const Pt2& a, const Pt2& b) {
     return distM(p, {a.eM + t * ab.eM, a.nM + t * ab.nM});
 }
 
+// Whether there is a way wide enough from a spot's joint to a gate and back from it.
+bool taxis(const TaxiGraph& graph, const TaxiPlace& joint, const RunwayGate& gate, double halfSpanM,
+           TaxiSearch& search) {
+    auto route = std::make_unique<TaxiRoute>();
+    search.from(graph, joint, 0, halfSpanM);
+    if (!search.route(gate.place, gate.toward, *route)) return false;
+    search.from(graph, gate.place, -gate.toward, halfSpanM);
+    return search.route(joint, 0, *route);
+}
+
+// Of the runway ends with a gate that turns 80 to 100 degrees, how many some reachable spot of a
+// size taxis to and from by such a gate. ends: how many have one.
+int endsServed(const TaxiGraph& graph, const Parking& parking, SpotSize size, double halfSpanM,
+               int& ends) {
+    auto search = std::make_unique<TaxiSearch>();
+    std::vector<int> all, served;
+    const auto has = [](const std::vector<int>& v, int x) {
+        return std::find(v.begin(), v.end(), x) != v.end();
+    };
+    for (int g = 0; g < graph.gateCount(); ++g) {
+        const RunwayGate& gate = graph.gate(g);
+        const double turnDeg = gate.turnRad / kRadPerDeg;
+        if (turnDeg < 80 || turnDeg > 100) continue;
+        if (!has(all, gate.runway)) all.push_back(gate.runway);
+        for (int i = 0; i < parking.spotCount() && !has(served, gate.runway); ++i) {
+            const ParkingSpot& s = parking.spot(i);
+            if (s.size == size && s.reachable && taxis(graph, s.joint, gate, halfSpanM, *search))
+                served.push_back(gate.runway);
+        }
+    }
+    ends = static_cast<int>(all.size());
+    return static_cast<int>(served.size());
+}
+
 struct ParkedField : TaxiField {
     std::unique_ptr<Parking> parking = std::make_unique<Parking>();
 
@@ -167,11 +201,18 @@ std::string wrong(const Airport& airport, const TaxiGraph& graph, const Parking&
         for (int l = 0; l < graph.linkCount(); ++l) {
             if (s.stand && l == s.joint.link) continue;
             const double offM = lineM(s.at, l) - s.radiusM;
-            if (offM < 7.5) return fail("on a taxiway", i, offM);
+            // The others roll past a heavy one; it stands as far off as beside its own way.
+            if (offM < (s.size == SpotSize::Heavy ? 35.99 : 7.5))
+                return fail("on a taxiway", i, offM);
         }
         if (distM(graph.at(s.joint), s.jointAt) > 0.01) return fail("joint", i, 0);
         const double toJointM = distM(s.at, s.jointAt);
-        if (toJointM > kSpotReachM + 0.01) return fail("joint too far", i, toJointM);
+        // Beside a lane that keeps much free it may be further.
+        const bool jets = s.size != SpotSize::Light;
+        const float jointRoomM = graph.link(s.joint.link).roomM;
+        const double widthM = jointRoomM >= 35.5 ? 36 : 21;
+        if (toJointM > std::max(kSpotReachM, 2 * s.radiusM + widthM) + 0.01)
+            return fail("joint too far", i, toJointM);
         const double headingE = std::sin(s.headingTrueRad), headingN = std::cos(s.headingTrueRad);
         if (s.stand) {
             // Back to the dead end, nose toward the junction, on its own lane.
@@ -194,9 +235,8 @@ std::string wrong(const Airport& airport, const TaxiGraph& graph, const Parking&
                     fromEndM(graph, o.joint, o.joint) + s.radiusM + o.radiusM - 0.5)
                 return fail("way past a stand", i, fromEndM(graph, o.joint, s.joint));
         }
-        const bool jets = s.size != SpotSize::Light;
-        if (s.reachable && graph.link(s.joint.link).roomM < (jets ? 20.5 : 8.5))
-            return fail("reachable along a lane without room", i, graph.link(s.joint.link).roomM);
+        if (s.reachable && jointRoomM < (jets ? 20.5 : 8.5))
+            return fail("reachable along a lane without room", i, jointRoomM);
         const int network = graph.node(graph.link(s.joint.link).a).network;
         if (s.reachable && std::find(gated.begin(), gated.end(), network) == gated.end())
             return fail("reachable without a gate", i, network);
@@ -228,16 +268,18 @@ bool same(const Parking& a, const Parking& b) {
 }
 
 // A large airport with room for more airliners than it gets: long aprons beside its taxiway.
-Airport largeField() {
+// southM: the near edge of the one north of it. lane: a stand's taxilane south of it.
+Airport largeField(double southM = 340, bool lane = false) {
     AirportBuilder b("XLRG", 45.0, -122.0, 100.0f, AirportType::Large);
     b.runway("09", "27", {0, 0}, {3200, 0}, 30, 30);
     b.taxiway({{0, 300}, {1550, 300}}, 23);
     b.taxiway({{1550, 300}, {3200, 300}}, 23);
     for (const double e : {0.0, 1550.0, 3200.0}) b.taxiway({{e, 300}, {e, 12}}, 23);
-    b.apron({{200, 321}, {1500, 321}, {1500, 420}, {200, 420}});
+    b.apron({{200, southM}, {1500, southM}, {1500, 470}, {200, 470}});
     b.apron({{1600, 325}, {2900, 325}, {2900, 400}, {1600, 400}});
     b.apron({{200, 200}, {1500, 200}, {1500, 275}, {200, 275}});
     b.apron({{1600, 240}, {2900, 240}, {2900, 275}, {1600, 275}});  // too narrow for airliners
+    if (lane) b.taxiway({{1000, 300}, {1000, 240}}, 8, TaxiwayKind::Taxilane);
     return b.airport;
 }
 
@@ -262,10 +304,10 @@ std::vector<Airport> fixtures() {
     farApron.apron({{100, 260}, {500, 260}, {500, 400}, {100, 400}});
     AirportBuilder noTaxiways = taxiBuilder();
     noTaxiways.apron({{100, 150}, {500, 150}, {500, 400}, {100, 400}});
-    return {smallTaxiField(),     kothLikeField(), fsim::testing::kpdxSizedAirport(),
-            largeField(),         jetlessField(),  standsField(),
-            crossedStandsField(), concaveField(),  farApron.airport,
-            noTaxiways.airport};
+    return {smallTaxiField(), kothLikeField(),  fsim::testing::kpdxSizedAirport(),
+            largeField(),     largeField(325),  largeField(340, true),
+            jetlessField(),   standsField(),    crossedStandsField(),
+            concaveField(),   farApron.airport, noTaxiways.airport};
 }
 
 }  // namespace
@@ -331,6 +373,28 @@ TEST_CASE("parking: where there are spots, and of what size") {
     CHECK(kpdx.count(SpotSize::Airliner) > 6);
     CHECK(kpdx.count(SpotSize::Light) == 40);
     CHECK(kpdx.reachable(SpotSize::Light) >= 10);
+}
+
+TEST_CASE("parking: a heavy one can taxi to a runway and back, with all the spots there") {
+    // Airliners line the same taxiway, and a stand would fit 45 m from it.
+    const ParkedField f(largeField(340, true));
+    REQUIRE(f.reachable(SpotSize::Heavy) >= 2);
+    REQUIRE(f.count(SpotSize::Airliner) == 44);
+    CHECK(f.stands() == 0);
+    auto search = std::make_unique<TaxiSearch>();
+    for (int i = 0; i < f.parking->spotCount(); ++i) {
+        const ParkingSpot& s = f.parking->spot(i);
+        if (s.size != SpotSize::Heavy || !s.reachable) continue;
+        CAPTURE(i);
+        bool way = false;
+        for (int g = 0; g < f.graph->gateCount() && !way; ++g)
+            way = taxis(*f.graph, s.joint, f.graph->gate(g), 32.5, *search);
+        CHECK(way);
+    }
+    int ends = 0;
+    CHECK(endsServed(*f.graph, *f.parking, SpotSize::Heavy, 32.5, ends) == 2);
+    CHECK(endsServed(*f.graph, *f.parking, SpotSize::Airliner, 18, ends) == 2);
+    CHECK(ends == 2);
 }
 
 TEST_CASE("parking: a stand at the end of each taxilane, 48 m apart") {
@@ -420,6 +484,8 @@ TEST_CASE("parking: a large airport has its airliners at the largest apron") {
     f.fill();
     const int jets = f.parkedOf(SpotSize::Airliner) + f.parkedOf(SpotSize::Heavy);
     CHECK(jets == static_cast<int>(0.6 * kMaxParked));
+    // One of the heavy ones for all that they are far from the middle, and no more than two.
+    CHECK(f.parkedOf(SpotSize::Heavy) >= 1);
     CHECK(f.parkedOf(SpotSize::Heavy) <= 2);
     CHECK(f.parkedOf(SpotSize::Light) > 0);
     // The triangles run out before the 24th.
@@ -589,10 +655,17 @@ TEST_CASE("parking: the real pack" * doctest::skip()) {
                       by(f.parkedOf(L), f.parkedOf(A), f.parkedOf(H)).c_str(),
                       f.parking->parkedTriangles(), roomM, buildMs);
         MESSAGE(line);
+        int ends = 0;
+        const int heavyEnds = endsServed(*f.graph, *f.parking, H, 32.5, ends);
+        const int airlinerEnds = endsServed(*f.graph, *f.parking, A, 18, ends);
+        std::snprintf(line, sizeof line, "%s: runway ends taxied to: heavy %d, airliner %d of %d",
+                      ident, heavyEnds, airlinerEnds, ends);
+        MESSAGE(line);
         const std::string id = ident;
         if (id == "KOTH") CHECK(f.reachable(L) >= 8);
         if (id == "KOTH") CHECK(f.reachable(A) >= 2);
         if (id == "KEUG") CHECK(f.count(A) >= 3);
-        if (id == "KPDX") CHECK(f.count(A) >= 20);
+        if (id == "KPDX") CHECK(f.count(A) >= 30);
+        if (id == "KPDX" || id == "KSEA" || id == "KSFO") CHECK(heavyEnds >= 1);
     }
 }
