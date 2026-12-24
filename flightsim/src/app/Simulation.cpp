@@ -332,6 +332,7 @@ void Simulation::fillFlow() {
     flowDestIdent_.clear();
     flowDest_ = nullptr;
     flow_.reset(traffic_, flowInputs(lastPlayer_), trafficSeed_);
+    radio_.reset({c.surface, c.startUtc, &nav_, profile_.id});  // A7
 }
 
 traffic::FlowInputs Simulation::flowInputs(const traffic::PlayerView& player) {
@@ -398,6 +399,9 @@ void Simulation::tickTraffic() {
     // runways nearby, so it is only asked where it can quiet the alert.
     const bool onFinal = player.altAglFt < traffic::kQuietAglFt && traffic_.playerOnFinal(player);
     trafficAlert_.update(traffic_.aircraft(), player, onFinal, model_.state().simTimeS);
+    radio_.tick(traffic_, flow_,  // A7
+                {player, model_.state().simTimeS, timeScale_, radioQuiet_,
+                 onFinal && player.altAglFt < traffic::kRadioQuietAglFt});
     const std::chrono::duration<double, std::micro> took = std::chrono::steady_clock::now() - start;
     trafficTickMaxUs_ = std::max(trafficTickMaxUs_, took.count());
 }
