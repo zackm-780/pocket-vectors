@@ -1,0 +1,246 @@
+# Words and phrases of the radio voices (A8), read by make_radio_clips.py.
+#
+# One key per line: KEY, or "KEY = what Flite is given" where it would say the key wrongly.
+# [..] is one word in Flite's phones (vowels with stress 1 or 0). "@name" picks another carrier
+# sentence than the voice's own ("alone": the word by itself). "+hiss" copies the sibilants down
+# into the radio's band. A line that starts "@voice" replaces a word for that voice only; those are
+# at the end.
+# A section says who says its words: [both], [tower] or [pilot]; "groups" marks airline names,
+# after which a flight number is said in groups.
+
+# ---- digits, one by one -------------------------------------------------------------------------
+[both]
+ZERO
+ONE
+TWO
+THREE
+FOUR
+FIVE
+SIX
+SEVEN
+EIGHT
+NINER
+
+# ---- numbers in groups (flight numbers) ---------------------------------------------------------
+[both]
+NINE
+TEN
+ELEVEN
+TWELVE
+THIRTEEN
+FOURTEEN
+FIFTEEN
+SIXTEEN
+SEVENTEEN
+EIGHTEEN
+NINETEEN
+TWENTY
+THIRTY
+FORTY
+FIFTY
+SIXTY
+SEVENTY
+EIGHTY
+NINETY
+HUNDRED
+THOUSAND
+
+# ---- letters (DELTA is under airlines) ----------------------------------------------------------
+[both]
+ALFA
+BRAVO
+CHARLIE
+ECHO
+FOXTROT = [f aa1 k s t r aa0 t]
+GOLF
+HOTEL
+INDIA
+JULIETT = [jh uw1 l iy0 eh1 t]
+KILO = [k iy1 l ow0]
+LIMA = [l iy1 m ax0]
+MIKE
+NOVEMBER
+OSCAR = [aa1 s k er0]
+PAPA = [p aa1 p ax0]
+QUEBEC = [k ax0 b eh1 k]
+ROMEO
+SIERRA
+TANGO
+UNIFORM
+VICTOR
+WHISKEY
+X-RAY
+YANKEE
+ZULU
+
+# ---- airlines, as in assets/traffic/callsigns.ini -----------------------------------------------
+[both groups]
+ALASKA
+SOUTHWEST
+UNITED
+DELTA
+AMERICAN
+JETBLUE = jet blue
+FRONTIER FLIGHT
+ALLEGIANT = [ax0 l iy1 jh ax0 n t]
+SUN COUNTRY
+JAPANAIR = japan air
+SPEEDBIRD
+FEDEX
+UPS = [y uw1 p iy1 eh1 s]
+GIANT
+CATHAY = [k ax0 th ey1]
+DRIFTWOOD
+SEASTACK
+
+# ---- aircraft types -----------------------------------------------------------------------------
+[both]
+SKYHAWK
+CHEROKEE
+SKYLANE
+TWIN CESSNA
+GLOBAL
+BOEING 737 = boeing seven three seven
+BOEING 787 = boeing seven eight seven
+BOEING 747 = boeing seven four seven
+AIRBUS
+MD-11 = m d eleven
+
+# ---- runway and pattern words both sides say ----------------------------------------------------
+[both]
+RUNWAY
+LEFT
+RIGHT
+CENTER
+CLEARED TO LAND
+CLEARED FOR THE OPTION
+CLEARED FOR TAKEOFF
+LINE UP AND WAIT
+ON FINAL
+ON THE RUNWAY
+
+# ---- the tower ----------------------------------------------------------------------------------
+[tower]
+NUMBER
+GO AROUND
+EXIT
+WHEN ABLE
+WIND
+WIND CALM
+AT
+
+# ---- the pilots ---------------------------------------------------------------------------------
+[pilot]
+TOWER
+TRAFFIC
+ILS = [ay1 eh1 l eh1 s]
+MILE FINAL
+FINAL
+GOING AROUND
+EXITING
+ENTERING
+LEFT DOWNWIND
+RIGHT DOWNWIND
+LEFT BASE
+RIGHT BASE
+CLEAR OF
+TAKING
+
+# ---- towered fields, as the game shows them -----------------------------------------------------
+[pilot]
+AURORA = [ax0 r ao1 r ax0]
+BEALE
+BOEING
+CAPITOL
+CHICO
+CONCORD
+EUGENE
+EXEC = [ih0 g z eh1 k]
+GRAY
+HAYWARD
+HILLSBORO
+KINGSLEY
+LIVERMORE
+MATHER
+MCCHORD = [m ax0 k ao1 r d]
+MEDFORD
+MODESTO
+MOFFETT
+NAPA
+NORTH BEND
+OAKLAND
+OLYMPIA
+PAINE
+PALO ALTO
+PORTLAND
+REDDING
+REDMOND
+REID HILLVIEW
+RENTON
+SALEM
+SAN CARLOS
+SAN FRANCISCO
+SAN JOSE
+SANTA ROSA
+SEATTLE
+STOCKTON
+TACOMA
+TRAVIS
+TROUTDALE
+
+# ---- other fields (ident: name). Dropped from the end if the size limit needs it ----------------
+[pilot]
+BEND
+CORVALLIS
+MCMINNVILLE
+NEWPORT
+ASTORIA = [ax0 s t ao1 r iy0 ax0]
+INDUSTRIAL
+ROSEBURG
+GRANTS PASS
+ASHLAND
+BROOKINGS
+HUMBOLDT COUNTY
+JACK MC NAMARA = jack [m ae1 k n ax0 m eh1 r ax0]
+UKIAH = [y uw0 k ay1 ax0]
+PETALUMA
+HALF MOON BAY
+MARIN COUNTY = [m ax0 r ih1 n] county
+NATIONAL
+ARLINGTON
+AUBURN
+WASHINGTON
+CENTRALIA
+BOWERMAN = [b aw1 er0 m ax0 n]
+FLORENCE
+BANDON
+PEARSON
+TILLAMOOK = [t ih1 l ax0 m uh0 k]
+MADRAS = [m ae1 d r ax0 s]
+SUNRIVER = sun river
+GOLD BEACH
+SANDERSON
+COUNTY THUN
+HARVEY
+OROVILLE
+NUT TREE
+LINCOLN
+WOODLAND WINTERS
+
+# ---- fixes for one voice ------------------------------------------------------------------------
+# Words a speech recogniser kept mistaking: mostly an "s" lost above the radio's band.
+@tower SIX = [s s ih1 k s] +hiss
+@tower SIXTY = [s s ih1 k s t iy0] +hiss
+@tower SIXTEEN = [s s ih1 k s t iy1 n] +hiss
+@tower ZULU = [z uw1 uw1 l uw0] +hiss
+@tower ZERO @alone
+@pilot1 SIX @alone
+@pilot1 SIERRA = see era @alone
+@pilot2 SIX = [s ih1 k s s]
+@pilot2 SIXTY = [s s ih1 k s t iy0]
+@pilot2 SIERRA = see era @alone
+@pilot2 ALFA @alone
+@pilot2 NINE @alone
+@pilot3 SIX @my
+@pilot3 FIFTY = fif tee @my
+@pilot3 FIFTEEN = fif teen @my
