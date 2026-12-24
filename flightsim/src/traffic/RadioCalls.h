@@ -175,15 +175,22 @@ private:
         const Airport* airport = nullptr;
         FlowPhase phase = FlowPhase::Approach;
         int goArounds = 0;
-        std::uint16_t seen = 0;  // moments of this approach or departure that have come
-        std::uint16_t told = 0;  // ... and were said
-        double aroundS = -1;     // when it last went around, -1: not in this approach
-        double heldSinceS = -1;  // stopped while lining up
+        std::uint16_t seen = 0;       // moments of this approach or departure that have come
+        std::uint16_t told = 0;       // ... and were said
+        double aroundS = -1;          // when it last went around, -1: not in this approach
+        double heldS = 0;             // how long it has stood while lining up
+        bool landYes = false;         // the book's last answer to "may it land?" ...
+        std::uint32_t askedTick = 0;  // ... and when it was given
     };
 
-    bool holds(Moment m, int slot, const RadioScene& scene) const;
+    // shown: whether the words still fit, which for some is longer than it takes to notice.
+    bool holds(Moment m, int slot, const RadioScene& scene, bool shown) const;
     static std::optional<RadioCallKind> kindOf(Moment m, bool towerOpen);
-    static Moment momentOf(const RadioCall& call, const Track& track);
+    static Moment momentOf(RadioCallKind kind);  // Final: FinalFar
+    static bool mayLand(int slot, const RadioScene& scene);
+    // mayLand() for update(): asked once a second for each slot, or at once.
+    bool askLand(int slot, const RadioScene& scene, bool atOnce);
+    void follow(int slot, const RadioScene& scene, bool fresh);
     void lookAtFields(const RadioScene& scene);
 
     std::array<RadioField, kMaxFlowFields> fields_{};
@@ -193,7 +200,8 @@ private:
     const NavDatabase* nav_ = nullptr;
     char playerType_[kRadioTypeLen] = {0};
     std::uint32_t lastSerial_ = 0;
-    double towerS_ = -1e9;  // when the towers were last looked at
+    std::uint32_t ticks_ = 0;  // of update()
+    double towerS_ = -1e9;     // when the towers were last looked at
 };
 
 }  // namespace fsim::traffic
