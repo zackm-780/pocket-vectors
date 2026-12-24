@@ -54,16 +54,17 @@ struct SkySpec {
     bool hasLayer;
     world::CloudCover cover;
     float baseAglFt, visibilityM;
+    float rainChance01;  // S3: the share of flights with light rain (1 = drizzle, always)
 };
 // 25 km is the atmosphere's clear air, what a METAR's "10 km or more" shows as well.
 constexpr float kClearVisibilityM = world::Atmosphere::kDefaultVisibilityM;
 constexpr SkySpec kSkies[kWeatherChoiceCount] = {
-    {"", false, world::CloudCover::Few, 0, 0},  // AsReported: not used
-    {"NO CLOUDS", false, world::CloudCover::Few, 0, kClearVisibilityM},
-    {"FEW CLOUDS", true, world::CloudCover::Few, 4500, kClearVisibilityM},
-    {"BROKEN CLOUDS", true, world::CloudCover::Broken, 3000, 16000},
-    {"OVERCAST", true, world::CloudCover::Overcast, 1800, 8000},
-    {"OVERCAST", true, world::CloudCover::Overcast, 400, 2400}};
+    {"", false, world::CloudCover::Few, 0, 0, 0},  // AsReported: not used
+    {"NO CLOUDS", false, world::CloudCover::Few, 0, kClearVisibilityM, 0},
+    {"FEW CLOUDS", true, world::CloudCover::Few, 4500, kClearVisibilityM, 0},
+    {"BROKEN CLOUDS", true, world::CloudCover::Broken, 3000, 16000, 0},
+    {"OVERCAST", true, world::CloudCover::Overcast, 1800, 8000, 0.4f},
+    {"OVERCAST", true, world::CloudCover::Overcast, 400, 2400, 1.0f}};
 
 constexpr WindSpeeds kWindSpeeds[kWindChoiceCount] = {
     {0, 0, 0}, {0, 0, 0}, {6, 0, 0}, {14, 0, 0.3f}, {22, 32, 0.6f}};
@@ -80,6 +81,28 @@ E choiceFromWord(const ChoiceText (&table)[N], const std::string& word) {
 // The word of a choice, empty for the default (the first of each table), which is not written.
 template <typename E, int N> std::string wordToWrite(const ChoiceText (&table)[N], E value) {
     return static_cast<int>(value) == 0 ? "" : textOf(table, value).word;
+}
+
+// ---- S3: rain ----------------------------------------------------------------------------------
+
+std::uint64_t mix64(std::uint64_t x) {  // the splitmix64 finalizer
+    x += 0x9E3779B97F4A7C15ull;
+    x ^= x >> 30;
+    x *= 0xBF58476D1CE4E5B9ull;
+    x ^= x >> 27;
+    x *= 0x94D049BB133111EBull;
+    return x ^ (x >> 31);
+}
+
+// [0, 1) from the date, the second and the place the flight is set up: no random generator, so the
+// same inputs give the same weather.
+double flightDraw01(const UtcTime& t, const ConditionsSite& site) {
+    std::uint64_t h = 0;
+    for (const long long v : {t.year * 10000LL + t.month * 100 + t.day,
+                              t.hour * 3600LL + t.minute * 60 + static_cast<long long>(t.second),
+                              std::llround(site.latDeg * 1e4), std::llround(site.lonDeg * 1e4)})
+        h = mix64(h ^ static_cast<std::uint64_t>(v));
+    return static_cast<double>(h >> 40) / 16777216.0;
 }
 
 // ---- the sun -----------------------------------------------------------------------------------------
@@ -121,7 +144,12 @@ std::string cloudText(const SkySpec& k) {
     else
         std::snprintf(b, sizeof b, "%s, VISIBILITY %g KM", k.text,
                       static_cast<double>(k.visibilityM) / 1000);
-    return b;
+    std::string out = b;
+    if (k.rainChance01 >= 1)  // S3
+        out += ", DRIZZLE";
+    else if (k.rainChance01 > 0)
+        out += ", MAYBE RAIN";
+    return out;
 }
 
 }  // namespace
@@ -179,6 +207,12 @@ void applyConditions(const FlightConditions& c, const ConditionsSite& site, cons
     if (c.weather != WeatherChoice::AsReported) {
         const SkySpec& sky = kSkies[static_cast<int>(c.weather)];
         s.weather.visibilityM = sky.visibilityM;
+        // S3: always written, so a METAR's rain does not come back. Decided here, once: the
+        // scenario keeps it for RESTART and RESUME.
+        world::Precip precip;
+        if (flightDraw01(nowUtc, site) < sky.rainChance01)
+            precip.strength = world::PrecipStrength::Light;
+        s.weather.precip = precip;
         s.clouds = world::CloudSetup{};
         s.clouds.set = true;  // also without a layer: the METAR's clouds must not come back
         if (sky.hasLayer) {
