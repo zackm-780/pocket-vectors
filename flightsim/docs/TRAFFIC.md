@@ -372,21 +372,31 @@ until the player has left it or been still for 60 s.
 
 ## 10. The radio
 
-- **One frequency, chosen for the player:** the nearest active airport's. Nothing to tune. Tower
-  open: the tower and the pilots talk. Tower closed, or no tower: pilots announce themselves ("North
-  Bend traffic"). No active airport: silence.
+- **One frequency, chosen for the player.** Nothing to tune. Of the active airports it is first the
+  one the player lands at, leaves, or stands on or beside a runway of; then the one whose pattern the
+  player is in; then the nearest. On the ILS to KPDX 28L the nearest is KTTD, which would be the wrong
+  one. Tower open: the tower and the pilots talk. Tower closed, or no tower: pilots announce
+  themselves ("North Bend traffic"). No active airport: silence.
 - **Calls** (A7) are made when an aircraft changes state: entering the pattern or 8 NM on final,
   base, final, cleared to land, cleared for takeoff, going around, clear of the runway. Tower calls
   are one exchange: the instruction and a short read back.
 - **Before a call is spoken** it is checked again: does the aircraft still exist, is it still in
   that state, is the runway still the one in the call, and does the call agree with the runway book?
   If not, it is dropped, not delayed. A call older than 10 s is dropped.
+- **Turned away, but it does not look like it yet.** High up, the flow gives an arrival a new way and
+  leaves it in Approach, so for some seconds it still flies down the final. The book has the distance
+  still to fly: more than 1 NM over what is left of the final means turned away. Such an aircraft is
+  not cleared to land, and one behind it only when it has left the final. If it had 5 NM or less still
+  to fly, it is told to go around, and its next circuit is called again.
 - **Not annoying:** one voice at a time; a queue of 3; at least 4 s between exchanges, and at most 5
   exchanges a minute *(start)*; the same aircraft at most once every 20 s; nothing during a GPWS
   alert, below 200 ft on the player's landing, or at more than 1x. RADIO CHATTER is FULL, KEY (only
-  the player's runway and aircraft within 5 NM) or OFF.
+  the player's runway and aircraft within 5 NM) or OFF. What KEY leaves out is said when the aircraft
+  has come near, if it is still so.
 - **Text:** two rows of small type at the bottom left (x 16–356, y 403–430 of 640 × 480), 50
-  characters each, shown for as long as the call lasts plus 3 s. Off with the HUD at MIN.
+  characters each, shown for as long as the call lasts plus 3 s. Off with the HUD at MIN. When a
+  tower's row is too long it does without the airport's name, then the word TOWER, then the runway
+  (the read back has it), then the wind. The pause menu's RADIO LOG has the last 10 calls.
 - **Voice** (A8): short recorded words put together ("ALASKA" "FOUR" "FIVE" "TWO"), 8 kHz µ-law,
   with a radio filter, on their own audio channel, always below the GPWS voice. A call with a word
   that has no clip is shown as text and not spoken at all: never half a sentence.
@@ -474,4 +484,17 @@ each at six airports of a real pack:
 cd build
 FSIM_LONG_TESTS=1 ./flightsim_tests -tc="ground acceptance:*"
 FSIM_PACK=<data dir> ./flightsim_tests -tc="ground acceptance: the real pack" -ns
+```
+
+So has the radio (A7), `tests/traffic/radioTruthTest.cpp`. A checker that shares no code with the radio
+reads the rows as a player would and compares them with the aircraft of that tick; then it watches
+whether what was said comes true. A player flies patterns, lands, passes low and parks beside the
+runways. CI runs 5 seeds, six hours of sim time in about 3 s. All 45 seeds, one seed with every
+exchange printed, and a real pack:
+
+```bash
+cd build
+FSIM_LONG_TESTS=1 ./flightsim_tests -tc="radio truth: soak"
+FSIM_RADIO_SEED=7 FSIM_RADIO_TRACE=1 ./flightsim_tests -tc="radio truth: soak"
+FSIM_PACK=<data dir> ./flightsim_tests -tc="radio truth: the real pack" -ns
 ```

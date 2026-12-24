@@ -6,7 +6,8 @@
 //   Startup (no --scenario):  Main -> New flight (hub) -> Aircraft / Airport / Runway / Start type /
 //                             Flight plan -> Approach -> START FLIGHT -> MenuAction::StartFlight
 //   In flight (Pause button): Pause menu -> Resume / Flight plan / Restart / New flight / Settings /
-//                             Quit to menu / Quit / Help / Mini nav / Overlays
+//                             Quit to menu / Quit / Help / Mini nav / Overlays /
+//                             Radio log (A7)
 //   After a landing / crash:  Debrief -> Fly it again / Continue / New flight / Quit to menu (U1)
 //   Challenges (U6):          Main -> Challenges -> a challenge or RANDOM LANDING; its debrief ->
 //                             Fly it again / Next challenge / Challenges / Quit to menu
@@ -38,6 +39,10 @@
 
 namespace fsim {
 
+namespace traffic {
+class Radio;  // A7
+}
+
 enum class ScreenId {
     None,
     Main,
@@ -58,7 +63,8 @@ enum class ScreenId {
     FlightLog,   // U2: past flights (main menu)
     Conditions,  // U3: time, weather and wind of a new flight
     Debrief,     // U1: after a landing or a crash
-    Challenges   // U6: the list of challenges (main menu)
+    Challenges,  // U6: the list of challenges (main menu)
+    RadioLog     // A7: the last radio calls (pause menu)
 };
 const char* screenName(ScreenId id);
 
@@ -117,6 +123,7 @@ struct FlightContext {
     const AircraftState* aircraft = nullptr;
     const AircraftProfile* profile = nullptr;
     const Scenario* scenario = nullptr;
+    const traffic::Radio* radio = nullptr;  // A7: for the RADIO LOG
 };
 
 // U1: what the debrief shows.
@@ -156,7 +163,7 @@ public:
     void openDebrief(const LandingDebrief& debrief);
     // Canned screens for screenshots and tests (documented in src/ui/README.md):
     //   main | setup | aircraft | airport[:TEXT] | runway[:ICAO] | start | conditions |
-    //   plan[:FILE] | approach[:FILE] | settings | pause | flightplan | confirm |
+    //   plan[:FILE] | approach[:FILE] | settings | pause | radiolog | flightplan | confirm |
     //   challenges[:ID]
     // Returns false (with `error`) for an unknown spec.
     bool openCanned(const std::string& spec, std::string& error);

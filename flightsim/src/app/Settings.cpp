@@ -48,6 +48,10 @@ constexpr EnumName<traffic::TrafficDensity> kTraffic[] = {  // A1
     {"off", traffic::TrafficDensity::Off},
     {"light", traffic::TrafficDensity::Light},
     {"normal", traffic::TrafficDensity::Normal}};
+constexpr EnumName<traffic::RadioChatter> kRadioChatter[] = {  // A7
+    {"full", traffic::RadioChatter::Full},
+    {"key", traffic::RadioChatter::Key},
+    {"off", traffic::RadioChatter::Off}};
 
 template <typename E, size_t N>
 bool parseEnum(const EnumName<E> (&table)[N], const std::string& text, E& out) {
@@ -214,11 +218,12 @@ int Settings::applyText(const std::string& text) {
     flag("external_view", externalView);  // V1
     choice("clouds", kClouds, clouds);    // W7
     num("cloud_base_ft", cloudBaseFt);
-    choice("traffic", kTraffic, traffic);                 // A1
-    flag("gpws_voice", gpwsVoice);                        // S2
-    integer("audio_buffer_samples", audioBufferSamples);  // S2 part A
-    flag("perf_gpu_sync", perfGpuSync);                   // X3
-    flag("landing_debrief", landingDebrief);              // U1
+    choice("traffic", kTraffic, traffic);                  // A1
+    choice("radio_chatter", kRadioChatter, radioChatter);  // A7
+    flag("gpws_voice", gpwsVoice);                         // S2
+    integer("audio_buffer_samples", audioBufferSamples);   // S2 part A
+    flag("perf_gpu_sync", perfGpuSync);                    // X3
+    flag("landing_debrief", landingDebrief);               // U1
     str("last_aircraft", lastAircraft);
 
     if (ini.has(kSection, "sim_hz") && simHz != 60 && simHz != 120)
@@ -323,6 +328,7 @@ std::vector<std::pair<std::string, std::string>> settingsPairs(const Settings& s
         {"clouds", enumText(kClouds, s.clouds)},  // W7
         {"cloud_base_ft", fmtFloat(s.cloudBaseFt)},
         {"traffic", enumText(kTraffic, s.traffic)},                      // A1
+        {"radio_chatter", enumText(kRadioChatter, s.radioChatter)},      // A7
         {"gpws_voice", b(s.gpwsVoice)},                                  // S2
         {"audio_buffer_samples", std::to_string(s.audioBufferSamples)},  // S2 part A
         {"perf_gpu_sync", b(s.perfGpuSync)},                             // X3
