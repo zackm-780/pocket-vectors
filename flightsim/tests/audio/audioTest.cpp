@@ -92,6 +92,12 @@ AudioParams everything() {
     }
     p.iasKt = 350;
     p.gearMoving = p.flapsMoving = p.stallHorn = true;
+    p.rollGsKt = 120;  // S3: the ground and weather voices too
+    p.rollSoft = true;
+    p.brakeSqueal01 = 1;
+    p.dragNoise01 = 1.25f;
+    for (bool& r : p.engReverse) r = true;
+    p.rain01 = 1;
     return p;
 }
 
