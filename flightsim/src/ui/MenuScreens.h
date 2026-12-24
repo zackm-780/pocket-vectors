@@ -49,6 +49,7 @@ std::unique_ptr<Screen> makeFlightLogScreen(const MenuSystem& menu, int detailIn
 // U1: the pause menu opens on RESTART FLIGHT when the flight has crashed.
 std::unique_ptr<Screen> makePauseScreen(const MenuSystem& menu);
 std::unique_ptr<Screen> makeFlightPlanScreen(const MenuSystem& menu);
+std::unique_ptr<Screen> makeRadioLogScreen();  // A7
 // `onYes` empty = information box with a single OK button.
 std::unique_ptr<Screen> makeConfirmScreen(const std::string& message,
                                           std::function<void(MenuSystem&)> onYes);

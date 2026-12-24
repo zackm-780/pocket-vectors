@@ -12,6 +12,7 @@
 #include "app/Scenario.h"
 #include "core/Paths.h"
 #include "input/PilotControls.h"
+#include "traffic/RadioCalls.h"       // A7
 #include "world/WorldOverlayLogic.h"  // H10
 
 namespace fsim {
@@ -58,6 +59,7 @@ struct Settings {
     world::CloudMode clouds = world::CloudMode::Auto;
     float cloudBaseFt = 2500.0f;
     traffic::TrafficDensity traffic = traffic::TrafficDensity::Light;  // A1: other aircraft
+    traffic::RadioChatter radioChatter = traffic::RadioChatter::Key;   // A7: radio calls
     // S2: spoken GPWS callouts (off: the X2 tones).
     bool gpwsVoice = true;
     // S2 part A: audio buffer in samples, read at start. 0 = automatic (1024 under PortMaster,

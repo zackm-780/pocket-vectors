@@ -22,6 +22,11 @@ altitudes, flaps, gear, trim, throttle and engines, brakes, nav, autopilot) must
 - **Landing line (U1):** at touchdown the score, the sink rate and the offset from the centerline,
   e.g. `B 84  -180 FPM  4 M LEFT` (or `BOUNCED`, `OFF RUNWAY`), in the message area for 8 s. A
   second contact of the same landing replaces it; a new flight and a crash remove it.
+- **Radio (A7, TRAFFIC.md section 10):** what is said on the radio, two rows of S at the bottom
+  left, the station in the accent color, the rest dim white and a read back dimmer. It stays while
+  the call lasts plus 3 s. Hidden in MIN declutter and over the map page; the same place in the
+  chase view. RADIO CHATTER is FULL, KEY (default: the player's runway and aircraft within 5 NM) or
+  OFF; the pause menu's RADIO LOG lists the last 10 calls.
 
 ## 2. Rendering basics (H1)
 - Virtual canvas 640×480, origin top-left. Scale = drawable height / 480. Wider screens extend the
@@ -52,7 +57,7 @@ altitudes, flaps, gear, trim, throttle and engines, brakes, nav, autopilot) must
    │ ↑ trend                     [ warnings y≈300 ]                    RA  450    │
    │                                                     ┌ nav box (x 440–636) ┐  │
    │                                                     │ ILS 28R 111.70 CRS 297│ │ (y 368–428)
-   │                                                     │ DME 8.4  DA 213       │ │
+   │ radio: two rows of S (x 16–356, y 403–430)          │ DME 8.4  DA 213       │ │
 430├──────────────────────────────────────────────────────────────────────────────┤
    │ THR 72% │ N1 84.2 84.0      │ FLAP 15 ▮▮▯▯ │ GEAR ●●● DN │ TRIM ↑ +0.12        │ status row 1 (y 434–450)
    │ SPDBRK 50% │ REV │ BRK │ PARK │ FUEL 9 840 LB │ WIND 270/15 │ T+00:42:10      │ status row 2 (y 456–472)
@@ -75,6 +80,7 @@ altitudes, flaps, gear, trim, throttle and engines, brakes, nav, autopilot) must
 | LOC scale | horizontal, centered (320, 392), ±2 dots | Diamond = deviation. Shown when NavState.locValid, or GPS/CDI in approach phase. |
 | GS scale | vertical, (500, 240), ±2 dots | Diamond = glidepath. Shown when gsValid. Hollow when only advisory VNAV. |
 | Nav box | 440, 368, 196, 60 | GPS: `GPS → CEPIN 12.4NM` / `DTK 281 XTK 0.2R ETE 6:12` / `NEXT ARCHI 3000A`. ILS: `ILS 28R 111.70 CRS 297` / `DME 8.4 DA 213`. VOR: radial and DME. |
+| Radio (A7) | 16, 403, 340, 27 | Two rows of S, 50 characters each, left anchored, baselines 414 and 427, under the LOC scale and left of the nav box (`hudzones::kRadioPanel`, §1). Nothing without a call. |
 | Status row 1 | 0, 434, 640, 18 | Throttle and engines, flaps, gear, trim (see §4) |
 | Status row 2 | 0, 456, 640, 18 | Speedbrake, reversers, brakes and parking brake, fuel, wind, flight time |
 | Time scale (U4) | `rightX() − 105`, 457, 18 × 12 | `2X`, `4X` or `8X` in amber, left of the flight time, while time acceleration is on; nothing at 1x. The same place in every declutter level (alone in STD and MIN), in the chase view and over the map page (`timeScaleRect`). |
@@ -159,7 +165,7 @@ changes):
 | Altimeter setting | (`rightX() − 96`, 420) | `STD`, `29.92` (inHg) or `1013` (hPa), the pressure-units setting |
 | FMA row | 0, 0, 640, 22 | only while the AP or the FD is on; hidden in MIN |
 
-The status rows, warnings, messages and the SHOW FPS readout keep their places; the readout
+The status rows, warnings, messages, the radio panel and the SHOW FPS readout keep their places; the readout
 stays clear of all of them at 640 × 480 and 16:9 (`tests/hud/hudChaseTest.cpp`). The readout adds
 about 4k vertices to the HUD batch and the FMA row about 3.5k; with 1.2.1's faster 2D renderer the
 chase HUD still costs less CPU than 1.2.0's did without them. The time scale (U4) shows here as in the

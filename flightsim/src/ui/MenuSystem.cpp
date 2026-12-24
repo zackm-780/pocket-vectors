@@ -70,6 +70,7 @@ const char* screenName(ScreenId id) {
     case ScreenId::Procedure: return "procedure";
     case ScreenId::Debrief: return "debrief";        // U1
     case ScreenId::Challenges: return "challenges";  // U6
+    case ScreenId::RadioLog: return "radiolog";      // A7
     }
     return "?";
 }
@@ -439,7 +440,8 @@ bool MenuSystem::openCanned(const std::string& spec, std::string& error) {
     } else if (name == "flightlog") {  // U2: flightlog:N opens flight N's details (1 = newest)
         stack_.push_back(makeMainScreen(*this));
         stack_.push_back(makeFlightLogScreen(*this, arg.empty() ? -1 : std::atoi(arg.c_str()) - 1));
-    } else if (name == "pause" || name == "flightplan" || name == "directto" || name == "newdest") {
+    } else if (name == "pause" || name == "radiolog" || name == "flightplan" ||
+               name == "directto" || name == "newdest") {
         if (!hasFlight_) {
             error = "'" + name + "' needs a running flight";
             return false;
@@ -451,13 +453,15 @@ bool MenuSystem::openCanned(const std::string& spec, std::string& error) {
             ident = arg.substr(c2 + 1);
         }
         for (char& c : ident) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-        if ((name != "pause" && name != "flightplan" && ident.empty()) ||
+        if ((name != "pause" && name != "radiolog" && name != "flightplan" && ident.empty()) ||
             (name == "flightplan" && !arg.empty() && (sub != "newdest" || ident.empty()))) {
             error = "'" + spec + "': use directto:IDENT, newdest:ICAO or flightplan:newdest:ICAO";
             return false;
         }
         openPause();
-        if (name == "flightplan" && ident.empty()) {
+        if (name == "radiolog") {  // A7
+            stack_.push_back(makeRadioLogScreen());
+        } else if (name == "flightplan" && ident.empty()) {
             stack_.push_back(makeFlightPlanScreen(*this));
         } else if (name == "flightplan") {  // after NEW DESTINATION ICAO, CLEAR ROUTE: UNDO row
             stack_.push_back(std::make_unique<RunOnceScreen>([ident](MenuSystem& m) {
@@ -498,12 +502,13 @@ bool MenuSystem::openCanned(const std::string& spec, std::string& error) {
         stack_.push_back(makeMainScreen(*this));
         stack_.push_back(makeChallengeScreen(*this, arg));
     } else {
-        error = "unknown menu screen '" + name +
-                "' (main, setup, aircraft, airport[:TEXT], runway[:ICAO], start, conditions, "
-                "plan[:FILE], "
-                "approach[:FILE], settings, flightlog[:N], pause, flightplan[:newdest:ICAO], "
-                "directto:IDENT, newdest:ICAO, confirm, help[:PAGE], challenges[:ID]; "
-                "plan:none = no plan)";
+        error =
+            "unknown menu screen '" + name +
+            "' (main, setup, aircraft, airport[:TEXT], runway[:ICAO], start, conditions, "
+            "plan[:FILE], "
+            "approach[:FILE], settings, flightlog[:N], pause, radiolog, flightplan[:newdest:ICAO], "
+            "directto:IDENT, newdest:ICAO, confirm, help[:PAGE], challenges[:ID]; "
+            "plan:none = no plan)";
         return false;
     }
     return true;

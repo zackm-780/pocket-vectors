@@ -14,7 +14,7 @@ the logic: `ListNav`, `OnScreenKeyboard`, `FlightSetup` and the screens are unit
 | `FlightSetup.*` | selections to `Scenario`; discovery of aircraft profiles (`assets/aircraft/*.ini`) and `.fms` files (`data/plans`, `assets/plans`); airport search ordering; runway and approach lists |
 | `FlightConditions.*` | the CONDITIONS choices (time of day, weather, wind) to `Scenario` fields and back (`[conditions]`), SURPRISE ME, and the clock that moves the sun (U3) |
 | `MenuSystem.*` | screen stack, deferred navigation, canned screens (`--menu`), start / restart / quit results |
-| `SetupScreens.cpp`, `PlanScreens.cpp`, `FlightScreens.cpp` | main menu, new flight hub, aircraft, airport search, runway, start type, plan, plan files, approach; settings, pause menu, in-flight flight plan |
+| `SetupScreens.cpp`, `PlanScreens.cpp`, `FlightScreens.cpp` | main menu, new flight hub, aircraft, airport search, runway, start type, plan, plan files, approach; settings, pause menu, in-flight flight plan, radio log |
 | `DebriefScreen.cpp` | the debrief after a landing or a crash (U1), with a challenge's medal (U6) |
 | `ChallengeScreen.cpp` | the challenges and RANDOM LANDING (U6) |
 | `UiPainter.*` | theme (accent follows the HUD color setting), lists, keyboard, dialogs |
@@ -46,19 +46,20 @@ the logic: `ListNav`, `OnScreenKeyboard`, `FlightSetup` and the screens are unit
 * Pause button: Resume, Flight plan (direct-to a leg or an ident, change or remove the approach,
   re-enter the approach), Restart flight, New flight, Settings, Quit to menu, Quit, Help, Mini nav
   (toggles the HUD inset and writes `hud_mini_nav` in `conf/settings.ini`), Overlays (cycles the
-  world-overlay preset and writes the four `overlay_*` flags). Restart and quits ask
+  world-overlay preset and writes the four `overlay_*` flags), Radio log (A7: the last 10 radio
+  calls with their sim time, newest first; B goes back, Start resumes). Restart and quits ask
   for confirmation. Select+Start still quits from anywhere (P2).
 * Help (main menu and pause menu): live control list from the loaded bindings (one page per layer,
   plus the map and the menus), a button test that can swap A/B or X/Y in `conf/controls.ini`,
   how-to pages from `assets/help/`, and About (credits, build version, data attribution).
 * Settings: HUD color, declutter default, pressure units, show FPS, FOV, graphics quality (X3),
-  volume, throttle mode, assists, stick sensitivity and expo. Saved with P3's safe write when the screen is left.
+  volume, throttle mode, assists, stick sensitivity and expo, traffic and radio chatter. Saved with P3's safe write when the screen is left.
 
 ## `--menu <screen[:arg]>` (screenshots and tests)
 Opens a screen at startup (works with `--frames` / `--screenshot`, and with `--scenario` for the
 screens that sit over a flight): `main`, `setup`, `aircraft`, `airport[:TEXT]` (types TEXT),
 `runway[:ICAO]`, `start`, `conditions`, `plan[:FILE]` (loads the plan file, default `KPDX-KOTH`),
-`approach[:FILE]`, `settings`, `pause`, `flightplan`, `confirm`,
+`approach[:FILE]`, `settings`, `pause`, `radiolog`, `flightplan`, `confirm`,
 N11b's plan edits over a flight: `directto:IDENT` (the search screen's Direct-To, then the flight
 resumes with its HUD message), `newdest:ICAO` (the KEEP ROUTE / CLEAR ROUTE prompt) and
 `flightplan:newdest:ICAO` (the FLIGHT PLAN screen after a CLEAR ROUTE, with its UNDO row),
