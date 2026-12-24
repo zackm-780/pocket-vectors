@@ -180,6 +180,7 @@ private:
         std::uint16_t seen = 0;       // moments of this approach or departure that have come
         std::uint16_t told = 0;       // ... and were said
         double aroundS = -1;          // when it last went around, -1: not in this approach
+        double closeS = -1;           // when it was last on base or final near in, -1: not
         double heldS = 0;             // how long it has stood while lining up
         bool landYes = false;         // the book's last answer to "may it land?" ...
         std::uint32_t askedTick = 0;  // ... and when it was given, 0: never asked

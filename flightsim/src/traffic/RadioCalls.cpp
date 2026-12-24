@@ -26,11 +26,19 @@ constexpr double kFarTowerNm = 1, kFarSelfNm = 2;  // ... and may still be said 
 constexpr double kClearanceNm = 5;                 // also: broken off on short final
 constexpr double kClimbingFpm = 200;               // faster up: not on its way in
 constexpr double kAroundS = 10, kHeldS = 2;
+constexpr double kWasCloseS = 20;  // a break-off this long after it was near in
 constexpr float kMovingKt = 1, kEnteringKt = 30, kExitKt = 70;
 constexpr double kEdgeM = 10;  // around the pavement
 constexpr double kTowerLookS = 1;
 constexpr std::uint32_t kAskTicks = 10;  // mayLand, for each slot
 constexpr double kTurnedNm = 1;          // the way to fly over the distance left: another way
+
+// In the approach with far more way booked than the leftNm of this one: the flow sent it another.
+bool sentElsewhere(const AirportFlow& flow, const FlowAircraft& f, double leftNm) {
+    if (f.phase != FlowPhase::Approach) return false;
+    const BookEntry* e = flow.book(f.field).find(f.bookId);
+    return !e || e->distNm > leftNm + kTurnedNm;
+}
 
 // The player, as others see it.
 constexpr double kPlayerFinalNm = 8, kPlayerSlope = 0.18, kPlayerWideM = 100;
@@ -67,9 +75,13 @@ Where locate(const FieldRunways& runways, int runway, const TrafficPose& p) {
             at.rightM < 0 ? -1 : 1};
 }
 
+// Where a final is flown, whatever the track.
+bool overFinal(const Where& w) {
+    return w.alongM < 0 && std::fabs(w.rightM) < kFinalSlope * -w.alongM + kFinalWideM;
+}
+
 bool finalLeg(const Where& w) {
-    return w.alongM < 0 && std::fabs(w.offRad) < kFinalRad &&
-           std::fabs(w.rightM) < kFinalSlope * -w.alongM + kFinalWideM;
+    return overFinal(w) && std::fabs(w.offRad) < kFinalRad;
 }
 bool baseLeg(const Where& w) {
     return w.alongM < 0 && std::fabs(w.rightM) > kBaseOutM &&
@@ -542,9 +554,7 @@ bool RadioWatch::turnedAway(int slot, const RadioScene& scene) const {
     if (f.id == 0 || f.phase != FlowPhase::Approach) return false;
     const Where w = locate(fields_[static_cast<std::size_t>(f.field)].runways, f.runway,
                            scene.traffic.aircraft()[static_cast<std::size_t>(slot)].cur);
-    if (!finalLeg(w) && !baseLeg(w)) return false;
-    const BookEntry* e = scene.flow.book(f.field).find(f.bookId);
-    return !e || e->distNm > toGoNm(w) + kTurnedNm;
+    return (finalLeg(w) || baseLeg(w)) && sentElsewhere(scene.flow, f, toGoNm(w));
 }
 
 bool RadioWatch::finalNotLeft(int slot, const RadioScene& scene) const {
@@ -560,8 +570,9 @@ bool RadioWatch::finalNotLeft(int slot, const RadioScene& scene) const {
         if (i == slot || o.id == 0 || o.field != f.field || !runways.conflict(f.runway, o.runway))
             continue;
         const Where w = where(i);
-        if (finalLeg(w) && toGoNm(w) < nm &&
-            (o.phase == FlowPhase::Outbound || turnedAway(i, scene)))
+        // Until it is off the line: it turns well before that.
+        if (overFinal(w) && toGoNm(w) < nm &&
+            (o.phase == FlowPhase::Outbound || sentElsewhere(scene.flow, o, toGoNm(w))))
             return true;
     }
     return false;
@@ -584,10 +595,17 @@ void RadioWatch::follow(int slot, const RadioScene& scene, bool fresh) {
     const bool newWay = !heard && (left || (turned && !t.turned));
     const Where w = locate(fields_[static_cast<std::size_t>(f.field)].runways, f.runway, p);
     const bool nearIn = finalLeg(w) || baseLeg(w);
-    const bool brokeOff = newWay && nearIn && toGoNm(w) <= kClearanceNm;
+    const bool close = nearIn && toGoNm(w) <= kClearanceNm;
+    // Not by where it points now: giving way may have turned it off both legs before the flow
+    // sends it away.
+    const bool wasIn = (t.told & bit(Moment::Clearance)) != 0 || close ||
+                       (t.closeS >= 0 && scene.simTimeS - t.closeS <= kWasCloseS);
+    const bool brokeOff = newWay && wasIn;
     if (wentAround || again || newWay) {
         t.seen = t.told = 0;
-        t.aroundS = -1;
+        t.aroundS = t.closeS = -1;
+    } else if (f.phase == FlowPhase::Approach && close && !turned && !heard) {
+        t.closeS = scene.simTimeS;
     }
     if (wentAround || brokeOff) t.aroundS = scene.simTimeS;
     // Kept until base or final again: a side-step that runs beside the old line is not another.

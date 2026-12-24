@@ -783,6 +783,45 @@ TEST_CASE("radio: an arrival turned away high up is told to go around, and no mo
     }
 }
 
+// Low down it first gives way to the player, turns off the final, and only then is sent away.
+TEST_CASE("radio: a cleared aircraft that gave way off the final is told to go around") {
+    for (const bool told : {false, true}) {
+        CAPTURE(told);
+        Air air(oneAirport(true));
+        air.start(RadioChatter::Off, 1, 1);
+        RadioWatch watch;
+        watch.configure(air.radioConditions());
+        RadioWatch::Calls calls;
+        std::uint32_t id = 0;
+        bool arrived = false, outbound = false;
+        int goArounds = 0;
+        for (int i = 0; i < 1500; ++i) {
+            air.flowTick();
+            const int n = watch.update({air.system, air.flow, air.me, air.t}, calls);
+            for (int k = 0; k < n; ++k) {
+                const RadioCall& c = calls[static_cast<std::size_t>(k)];
+                if (c.kind == RadioCallKind::ClearedToLand && !id) {
+                    id = c.aircraftId;
+                    if (told) watch.said(c);
+                }
+                goArounds += c.aircraftId == id && c.kind == RadioCallKind::GoAround;
+            }
+            if (!id || outbound) continue;
+            const TrafficPose& p = air.aircraft(id)->cur;
+            if (!arrived && air.runways.position(0, p.latDeg, p.lonDeg).alongM > -nmToM(1.6)) {
+                arrived = true;  // the player, low in front of it
+                air.me = flying(air.runways.at(0, -nmToM(0.8), 0), 300, 0, 90).view;
+            }
+            outbound = air.flow.find(id)->phase == FlowPhase::Outbound;
+            if (outbound)  // by now it points well off the runway
+                REQUIRE(std::fabs(wrapPi(p.trackTrueRad - air.runways[0].courseTrueRad)) >
+                        degToRad(18));
+        }
+        REQUIRE(outbound);
+        CHECK(goArounds == 1);
+    }
+}
+
 // Turned away, one may step aside and fly along beside the final: still the same break-off.
 TEST_CASE("radio: a side-step after a break-off is not another") {
     Air air(oneAirport(false));
@@ -830,12 +869,15 @@ TEST_CASE("radio: no clearance while one turned away is still on the final ahead
                 booked[a.id] = nm;
             }
             if (!turned.empty()) air.me = away;
-            double aheadM = -1e9;  // the turned one on final nearest to the threshold
-            for (const std::uint32_t id : turned)
-                if (air.aircraft(id) && onFinalOf9(air, air.aircraft(id)->cur)) {
-                    const TrafficPose& p = air.aircraft(id)->cur;
-                    aheadM = std::max(aheadM, air.runways.position(0, p.latDeg, p.lonDeg).alongM);
-                }
+            // The turned one over the final nearest to the threshold, turning off it or not.
+            double aheadM = -1e9;
+            for (const std::uint32_t id : turned) {
+                if (!air.aircraft(id)) continue;
+                const TrafficPose& p = air.aircraft(id)->cur;
+                const RunwayPos at = air.runways.position(0, p.latDeg, p.lonDeg);
+                if (at.alongM < 0 && std::fabs(at.rightM) < 60 - 0.1 * at.alongM)
+                    aheadM = std::max(aheadM, at.alongM);
+            }
             watching = watching || aheadM > -nmToM(5);
             if (!watching) continue;  // one that was cleared before does not show the wait
             const int n = watch.update({air.system, air.flow, air.me, air.t}, calls);
