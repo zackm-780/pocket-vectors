@@ -20,6 +20,8 @@
 
 namespace fsim::traffic {
 
+struct GroundMover;  // GroundFlow.h
+
 constexpr int kMaxFlowFields = 4;  // airports remembered; at most 2 of them are active
 constexpr int kBookReasons = static_cast<int>(BookReason::PlayerNear) + 1;
 // A book entry's id is the aircraft's, with or without this bit: a pattern aircraft has one entry
@@ -119,6 +121,8 @@ public:
     const char* check(const TrafficSystem& traffic) const;
     // Whether the airport's taxiways serve a runway end of a field: its traffic taxis there.
     bool served(int field, int runway) const;
+    // Slot i's way on the ground as GroundFlow has it; id 0: it isn't driven by taxiway.
+    const GroundMover& mover(int slot) const;
 
 private:
     struct Impl;

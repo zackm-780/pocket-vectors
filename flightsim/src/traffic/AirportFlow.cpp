@@ -73,7 +73,9 @@ constexpr double kBlockedS = 8, kRerouteS = 10;           // in somebody's way, 
 constexpr double kTurnRoundS = 20;                        // the player has stood: back is a way too
 constexpr double kGivenUpS = 60;                          // blocked and unseen: gone
 constexpr double kCrossSoonS = 5;                         // before a runway in the way, it asks
-constexpr double kTaxiStepM = 8;                          // along the way of one lining up
+// At a runway: waiting this long for nothing but the book, it goes first. asked: still waiting.
+constexpr double kPatienceS = 120, kAsksS = 5;
+constexpr double kTaxiStepM = 8;  // along the way of one lining up
 
 constexpr int kPhases = static_cast<int>(FlowPhase::AtSpot) + 1;
 constexpr int kMaxTaken = kMaxTraffic + 1 + kMaxParked;  // places a stop keeps off
@@ -150,9 +152,12 @@ struct Plane : FlowAircraft {
     bool taxi = false;          // its way on the ground is GroundFlow's
     std::uint32_t crossId = 0;  // its entry while it crosses a runway
     double crossM = 0;          // along its way: off that one again
-    double clearM = 0;          // arriving: off the runway it landed on
-    double againS = 0;          // when another way may be asked for
-    int spot = -1;              // AtSpot
+    // Waiting for a runway and nothing else: since when, when it last asked, and for which.
+    double waitsS = 0, askedS = -kAsksS;
+    std::uint16_t wantsRunways = 0;
+    double clearM = 0;  // arriving: off the runway it landed on
+    double againS = 0;  // when another way may be asked for
+    int spot = -1;      // AtSpot
 };
 
 struct Field : FlowField {
@@ -1123,10 +1128,14 @@ struct AirportFlow::Impl {
         BookEntry e = entry(p.runway, p.typeIndex, key, RunwayRole::OnRunway);
         const double rollS = onS + takeoffS(p, roll);
         e.clearS = now + rollS;
-        if (key == 0 || !f.book.mayTakeOff(e, now, rollS + kPlanSlackS).yes) return;
-        if (p.taxi &&
-            !ground.flow().clearTo(slotOf(p), ground.flow().path(slotOf(p)).lengthM, view(f)))
+        if (key == 0 || !turn(p, static_cast<std::uint16_t>(1u << p.runway)) ||
+            !f.book.mayTakeOff(e, now, rollS + kPlanSlackS).yes)
             return;
+        if (p.taxi &&
+            !ground.flow().clearTo(slotOf(p), ground.flow().path(slotOf(p)).lengthM, view(f))) {
+            p.askedS = -kAsksS;  // the way is taken: not the runway's turn it waits for
+            return;
+        }
         planned = true;
         const double liftM = roll.alongM(roll.durationS);
         const double liftS = now + onS + roll.durationS;
@@ -1513,6 +1522,30 @@ struct AirportFlow::Impl {
         }
     }
 
+    // Whether it may ask the book for these runways: somebody who has waited long for one of them
+    // goes first, or the short gaps between arrivals would go to whoever asks in one. Between two
+    // departures the queue on the ground does that: one of the two is crossing.
+    bool turn(Plane& p, std::uint16_t runways) {
+        if (now - p.askedS > kAsksS) p.waitsS = now;
+        p.askedS = now;
+        p.wantsRunways = runways;
+        const Field& f = fieldOf(p);
+        const auto crosses = [](const Plane& q) {
+            return q.phase == FlowPhase::TaxiingOut || q.phase == FlowPhase::TaxiingIn;
+        };
+        for (const Plane& q : planes) {
+            if (q.id == 0 || &q == &p || q.field != p.field || now - q.askedS > kAsksS ||
+                now - q.waitsS < kPatienceS || q.waitsS >= p.waitsS || (!crosses(p) && !crosses(q)))
+                continue;
+            for (int i = 0; i < f.runways.count(); ++i)
+                for (int k = 0; k < f.runways.count(); ++k)
+                    if ((q.wantsRunways >> i & 1u) != 0 && (runways >> k & 1u) != 0 &&
+                        conflicts(f.runways, i, k))
+                        return false;
+        }
+        return true;
+    }
+
     // A runway across its way, shortly before it gets there: the book has to say yes to all of the
     // pavements, and nobody may be in the way to the far side.
     void cross(Plane& p) {
@@ -1527,16 +1560,23 @@ struct AirportFlow::Impl {
         const std::uint32_t key = freeKey(p);
         BookEntry e = entry(p.runway, p.typeIndex, key, RunwayRole::OnRunway);
         e.clearS = now + crossS;
+        for (int i = 0; i < f.runways.count(); ++i)
+            if ((c.runways >> i & 1u) != 0 &&
+                (playerOnPavement(f, i) || playerOnPavement(f, i, kPlayerEntersS)))
+                return;
+        if (!turn(p, c.runways)) return;
         e.runway = -1;
         for (int i = 0; i < f.runways.count(); ++i) {
             if ((c.runways >> i & 1u) == 0) continue;
             e.runway = i;
-            if (playerOnPavement(f, i) || playerOnPavement(f, i, kPlayerEntersS) ||
-                !f.book.mayTakeOff(e, now, crossS + kPlanSlackS).yes)
-                return;
+            if (!f.book.mayTakeOff(e, now, crossS + kPlanSlackS).yes) return;
         }
-        if (key == 0 || e.runway < 0 || !flow.clearTo(slot, c.clearM, view(f)) || !f.book.add(e))
+        if (key == 0 || e.runway < 0 || !f.book.add(e)) return;
+        if (!flow.clearTo(slot, c.clearM, view(f))) {
+            f.book.remove(key);
+            p.askedS = -kAsksS;
             return;
+        }
         flow.release(slot);  // in the tick of clearTo
         p.crossId = key;
         p.crossM = c.clearM;
@@ -2196,6 +2236,9 @@ const FlowTotals& AirportFlow::totals() const {
 
 bool AirportFlow::served(int field, int runway) const {
     return impl_->ground.served(field, runway);
+}
+const GroundMover& AirportFlow::mover(int slot) const {
+    return impl_->ground.flow().mover(slot);
 }
 
 const char* AirportFlow::check(const TrafficSystem& traffic) const {
