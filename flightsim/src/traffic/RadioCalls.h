@@ -133,7 +133,7 @@ public:
     void forget();  // everything seen so far, but not the serials
     // Once a traffic tick. What has changed since the last one goes into out, at most one call for
     // each aircraft; returns how many. What is already so when an aircraft or its airport is first
-    // seen is no change.
+    // seen is no change, except that it may be cleared to land: that is still to come.
     int update(const RadioScene& scene, Calls& out);
 
     // Whether the words of the call would be true now: the aircraft is there, still does that, on
@@ -143,6 +143,8 @@ public:
     void facts(const RadioCall& call, const RadioScene& scene, RadioFacts& out) const;
     // It is being said.
     void said(const RadioCall& call);
+    // It is not wanted yet: it is made again, for as long as what it says is so.
+    void later(const RadioCall& call);
 
     const RadioField& field(int i) const { return fields_[static_cast<std::size_t>(i)]; }
     // The runway the player is on, lands on, leaves or holds short of; in the pattern the one in
@@ -180,7 +182,8 @@ private:
         double aroundS = -1;          // when it last went around, -1: not in this approach
         double heldS = 0;             // how long it has stood while lining up
         bool landYes = false;         // the book's last answer to "may it land?" ...
-        std::uint32_t askedTick = 0;  // ... and when it was given
+        std::uint32_t askedTick = 0;  // ... and when it was given, 0: never asked
+        bool turned = false;          // turnedAway() when it was last on base or final
     };
 
     // shown: whether the words still fit, which for some is longer than it takes to notice.
@@ -188,8 +191,12 @@ private:
     static std::optional<RadioCallKind> kindOf(Moment m, bool towerOpen);
     static Moment momentOf(RadioCallKind kind);  // Final: FinalFar
     static bool mayLand(int slot, const RadioScene& scene);
-    // mayLand() for update(): asked once a second for each slot, or at once.
-    bool askLand(int slot, const RadioScene& scene, bool atOnce);
+    // mayLand() for update(): asked at once the first time, then once a second for each slot.
+    bool askLand(int slot, const RadioScene& scene);
+    // The flow has sent it another way, though it still looks to be on base or final.
+    bool turnedAway(int slot, const RadioScene& scene) const;
+    // One that was turned away has not left the final ahead of this one yet.
+    bool finalNotLeft(int slot, const RadioScene& scene) const;
     void follow(int slot, const RadioScene& scene, bool fresh);
     void lookAtFields(const RadioScene& scene);
 

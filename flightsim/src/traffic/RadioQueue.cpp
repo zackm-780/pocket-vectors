@@ -14,6 +14,14 @@ constexpr double kSwitchNm = 2;  // another field must be this much nearer
 constexpr float kRolledOutKt = 30;
 constexpr float kClimbsAwayFpm = 300;
 
+// How much the player has to do with a field. 2: on or beside one of its runways, or flying to or
+// from one. 1: in its pattern, which is no more than near and low. 0: passing, or on the ground
+// elsewhere.
+int claimOf(const PlayerSeen& s) {
+    if (s.doing == PlayerDoing::InPattern) return 1;
+    return s.doing == PlayerDoing::Passing || s.runway < 0 ? 0 : 2;
+}
+
 std::size_t index(RadioDrop d) {
     return static_cast<std::size_t>(d);
 }
@@ -101,6 +109,7 @@ void RadioQueue::take(int i) {
 }
 
 void RadioQueue::begin(const RadioCall& call, double nowS, double talkS) {
+    ++counts_.said;
     said_[begun_++ % kRadioPerMinute] = {call.aircraftId, nowS};
     freeS_ = nowS + talkS + kRadioGapS;
 }
@@ -130,12 +139,18 @@ void Radio::reset(const RadioConditions& conditions) {
     logged_ = 0;
 }
 
+// The field on the frequency: the nearest of the active ones with a runway in use that the player
+// has most to do with, and the last one stays until another is kSwitchNm nearer. Distance alone
+// would give a long final to a small field that it passes.
 int Radio::nearestField(const AirportFlow& flow, const PlayerView& player) const {
-    int best = -1, kept = -1;
+    int best = -1, kept = -1, most = 0;
     double bestNm = 0, keptNm = 0;
     for (int i = 0; i < kMaxFlowFields; ++i) {
         const FlowField& f = flow.field(i);
         if (!f.airport || !f.active || f.runway < 0) continue;
+        const int claim = claimOf(watch_.field(i).player.seen());
+        if (claim < most) continue;
+        if (claim > most) most = claim, best = kept = -1;
         const double nm = mToNm(
             greatCircleDistM(player.latDeg, player.lonDeg, f.airport->latDeg, f.airport->lonDeg));
         if (f.airport == stationAirport_) kept = i, keptNm = nm;
@@ -173,18 +188,25 @@ void Radio::tick(TrafficSystem& traffic, const AirportFlow& flow, const RadioInp
     const RadioScene scene{traffic, flow, in.player, in.simTimeS};
     if (showing_ && in.simTimeS >= log(0).endS()) showing_ = false;
 
+    RadioWatch::Calls calls;
+    const int n = watch_.update(scene, calls);
+
+    // After the watch: what it has seen of the player is then of the flow's airports.
     station_ = nearestField(flow, in.player);
     const Airport* airport = station_ < 0 ? nullptr : flow.field(station_).airport;
     if (airport != stationAirport_) queue_.dropAll(RadioDrop::OtherField);
     stationAirport_ = airport;
 
-    RadioWatch::Calls calls;
-    const int n = watch_.update(scene, calls);
     for (int i = 0; i < n; ++i) {
         const RadioCall& c = calls[static_cast<std::size_t>(i)];
         if (c.field != station_) continue;
         const int rank = priority(c, scene);
-        if (chatter_ == RadioChatter::Full || rank <= 1) queue_.add(c, rank, in.simTimeS);
+        // KEY leaves the others for later, not for good: a clearance comes 5 NM from the
+        // threshold, which is farther than that from a player on the apron.
+        if (chatter_ == RadioChatter::Full || rank <= 1)
+            queue_.add(c, rank, in.simTimeS);
+        else
+            watch_.later(c);
     }
 
     RadioCall call;

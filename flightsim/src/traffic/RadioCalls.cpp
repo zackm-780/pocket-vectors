@@ -30,6 +30,7 @@ constexpr float kMovingKt = 1, kEnteringKt = 30, kExitKt = 70;
 constexpr double kEdgeM = 10;  // around the pavement
 constexpr double kTowerLookS = 1;
 constexpr std::uint32_t kAskTicks = 10;  // mayLand, for each slot
+constexpr double kTurnedNm = 1;          // the way to fly over the distance left: another way
 
 // The player, as others see it.
 constexpr double kPlayerFinalNm = 8, kPlayerSlope = 0.18, kPlayerWideM = 100;
@@ -476,13 +477,14 @@ bool RadioWatch::holds(Moment m, int slot, const RadioScene& scene, bool shown) 
     const Where w = locate(field.runways, f.runway, p);
     const bool flying = f.phase == FlowPhase::Approach && !p.onGround;
     const bool around = t.aroundS >= 0 && scene.simTimeS - t.aroundS <= kAroundS;
-    const bool inbound = flying && !around && p.vsFpm <= kClimbingFpm;
+    const bool onCourse = flying && !around && !turnedAway(slot, scene);
+    const bool inbound = onCourse && p.vsFpm <= kClimbingFpm;
     const bool straight = a.state == TrafficState::Arrival;
     const double nm = toGoNm(w), centreM = std::fabs(w.rightM);
     switch (m) {
     case Moment::Entering: return flying && entryLeg(w) && !(t.seen & bit(Moment::Downwind));
     case Moment::Downwind: return flying && downwindLeg(w);
-    case Moment::Base: return flying && baseLeg(w);
+    case Moment::Base: return onCourse && baseLeg(w);
     case Moment::FinalFar: {
         const double fromNm = field.towerOpen ? kFarTowerNm : kFarSelfNm;
         return inbound && straight && finalLeg(w) && nm <= kFarFinalNm &&
@@ -492,7 +494,8 @@ bool RadioWatch::holds(Moment m, int slot, const RadioScene& scene, bool shown) 
         return inbound && finalLeg(w) && nm >= kShortFinalNm && (!straight || nm <= kNearFinalNm);
     case Moment::Clearance:  // the book is asked apart
         return inbound && (finalLeg(w) || baseLeg(w)) && nm >= kShortFinalNm &&
-               nm <= kClearanceNm && !playerOnPavement(field.runways, f.runway, scene.player);
+               nm <= kClearanceNm && !playerOnPavement(field.runways, f.runway, scene.player) &&
+               !scene.traffic.givingWay(slot) && !finalNotLeft(slot, scene);
     case Moment::LineUp: {
         // Not a touch and go (its state is not Departure), nor a takeoff given up (it slows).
         const bool starting = f.phase == FlowPhase::Rolling && a.state == TrafficState::Departure &&
@@ -523,13 +526,45 @@ bool RadioWatch::mayLand(int slot, const RadioScene& scene) {
     return f.bookId != 0 && scene.flow.book(f.field).mayLand(f.bookId, scene.simTimeS).yes;
 }
 
-bool RadioWatch::askLand(int slot, const RadioScene& scene, bool atOnce) {
+bool RadioWatch::askLand(int slot, const RadioScene& scene) {
     Track& t = tracks_[static_cast<std::size_t>(slot)];
-    if (atOnce || (ticks_ + static_cast<std::uint32_t>(slot)) % kAskTicks == 0) {
+    if (t.askedTick == 0 || (ticks_ + static_cast<std::uint32_t>(slot)) % kAskTicks == 0) {
         t.landYes = mayLand(slot, scene);
         t.askedTick = ticks_;
     }
     return t.landYes && ticks_ - t.askedTick < kAskTicks;
+}
+
+// A new way round keeps the phase until it is flown to its end, and for some seconds the old
+// line. The book has the way still to fly, which is then far more than is left of this approach.
+bool RadioWatch::turnedAway(int slot, const RadioScene& scene) const {
+    const FlowAircraft& f = scene.flow.aircraft(slot);
+    if (f.id == 0 || f.phase != FlowPhase::Approach) return false;
+    const Where w = locate(fields_[static_cast<std::size_t>(f.field)].runways, f.runway,
+                           scene.traffic.aircraft()[static_cast<std::size_t>(slot)].cur);
+    if (!finalLeg(w) && !baseLeg(w)) return false;
+    const BookEntry* e = scene.flow.book(f.field).find(f.bookId);
+    return !e || e->distNm > toGoNm(w) + kTurnedNm;
+}
+
+bool RadioWatch::finalNotLeft(int slot, const RadioScene& scene) const {
+    const FlowAircraft& f = scene.flow.aircraft(slot);
+    const FieldRunways& runways = fields_[static_cast<std::size_t>(f.field)].runways;
+    const auto where = [&](int i) {
+        return locate(runways, scene.flow.aircraft(i).runway,
+                      scene.traffic.aircraft()[static_cast<std::size_t>(i)].cur);
+    };
+    const double nm = toGoNm(where(slot));
+    for (int i = 0; i < kMaxTraffic; ++i) {
+        const FlowAircraft& o = scene.flow.aircraft(i);
+        if (i == slot || o.id == 0 || o.field != f.field || !runways.conflict(f.runway, o.runway))
+            continue;
+        const Where w = where(i);
+        if (finalLeg(w) && toGoNm(w) < nm &&
+            (o.phase == FlowPhase::Outbound || turnedAway(i, scene)))
+            return true;
+    }
+    return false;
 }
 
 // What has happened to the aircraft since the last tick.
@@ -541,26 +576,22 @@ void RadioWatch::follow(int slot, const RadioScene& scene, bool fresh) {
     const bool wentAround = f.goArounds > t.goArounds;
     const bool again =
         f.phase != t.phase && (f.phase == FlowPhase::Approach || f.phase == FlowPhase::LiningUp);
-    // Round again with nothing to show for it: broken off high up, it stays in Approach and is not
-    // counted, but is back on the downwind or the entry. This cannot flicker: the headings of base
-    // and downwind are 35 degrees apart, and the entry is beyond the threshold, base before it.
-    const int late =
-        bit(Moment::Base) | bit(Moment::FinalFar) | bit(Moment::FinalNear) | bit(Moment::Clearance);
-    bool round = false;
-    if (f.phase == FlowPhase::Approach && (t.seen & late)) {
-        const Where w = locate(fields_[static_cast<std::size_t>(f.field)].runways, f.runway, p);
-        round = downwindLeg(w) || entryLeg(w);
-    }
-    if (wentAround || again || round) {
+    // Sent another way high up, it is not counted as going around: it stays in Approach and is
+    // turned away, or climbs out. Near in that is a break-off; either way what it does next is new.
+    const bool turned = turnedAway(slot, scene);
+    const bool left = t.phase == FlowPhase::Approach && f.phase == FlowPhase::Outbound;
+    const bool heard = t.aroundS >= 0 && scene.simTimeS - t.aroundS <= kAroundS;  // of it already
+    const bool newWay = !heard && (left || (turned && !t.turned));
+    const Where w = locate(fields_[static_cast<std::size_t>(f.field)].runways, f.runway, p);
+    const bool nearIn = finalLeg(w) || baseLeg(w);
+    const bool brokeOff = newWay && nearIn && toGoNm(w) <= kClearanceNm;
+    if (wentAround || again || newWay) {
         t.seen = t.told = 0;
         t.aroundS = -1;
     }
-    bool brokeOff = false;
-    if (t.phase == FlowPhase::Approach && f.phase == FlowPhase::Outbound) {
-        const Where w = locate(fields_[static_cast<std::size_t>(f.field)].runways, f.runway, p);
-        brokeOff = finalLeg(w) && toGoNm(w) <= kClearanceNm;
-    }
     if (wentAround || brokeOff) t.aroundS = scene.simTimeS;
+    // Kept until base or final again: a side-step that runs beside the old line is not another.
+    if (nearIn) t.turned = turned;
     t.phase = f.phase;
     t.goArounds = f.goArounds;
 
@@ -601,7 +632,8 @@ int RadioWatch::update(const RadioScene& scene, Calls& out) {
         for (int k = 0; k < kMoments; ++k) {
             const Moment m = static_cast<Moment>(k);
             if ((t.seen & bit(m)) || !holds(m, slot, scene, false)) continue;
-            if (m == Moment::Clearance && !(field.towerOpen && askLand(slot, scene, fresh)))
+            // A clearance is the tower's own act: one found on final has not had it yet.
+            if (m == Moment::Clearance && (fresh || !(field.towerOpen && askLand(slot, scene))))
                 continue;
             t.seen = static_cast<std::uint16_t>(t.seen | bit(m));
             latest = k;
@@ -673,6 +705,15 @@ void RadioWatch::said(const RadioCall& call) {
     for (Track& t : tracks_)
         if (t.id == call.aircraftId)
             t.told = static_cast<std::uint16_t>(t.told | bit(momentOf(call.kind)));
+}
+
+void RadioWatch::later(const RadioCall& call) {
+    // "Final" is made of either of two moments.
+    const int moments = call.kind == RadioCallKind::Final
+                            ? bit(Moment::FinalFar) | bit(Moment::FinalNear)
+                            : bit(momentOf(call.kind));
+    for (Track& t : tracks_)
+        if (t.id == call.aircraftId) t.seen = static_cast<std::uint16_t>(t.seen & ~moments);
 }
 
 int RadioWatch::playerRunway(int field, const AirportFlow& flow) const {

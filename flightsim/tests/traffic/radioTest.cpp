@@ -10,6 +10,7 @@
 #include <set>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "SimFixture.h"
@@ -190,6 +191,38 @@ struct Approaches {
         goArounds = f.goArounds;
     }
 };
+
+// What was said kept to the limits.
+void checkLimits(const std::vector<RadioExchange>& said) {
+    for (std::size_t i = 0; i < said.size(); ++i) {
+        const RadioExchange& e = said[i];
+        CHECK(e.startS - e.call.eventS <= kRadioMaxAgeS + 0.01);
+        if (i > 0) CHECK(e.startS - said[i - 1].startS >= said[i - 1].talkS + 3.99);
+        if (i >= kRadioPerMinute) CHECK(e.startS - said[i - kRadioPerMinute].startS >= 59.99);
+        for (std::size_t j = 0; j < i; ++j)
+            if (said[j].call.aircraftId == e.call.aircraftId)
+                CHECK(e.startS - said[j].startS >= kRadioAircraftGapS - 0.01);
+    }
+}
+
+// The way the book has for an aircraft still to fly to the threshold.
+double bookedNm(const Air& air, std::uint32_t id) {
+    const FlowAircraft* f = air.flow.find(id);
+    const BookEntry* e = f ? air.flow.book(f->field).find(f->bookId) : nullptr;
+    return e ? e->distNm : 0;
+}
+
+// On the centerline before the threshold of runway 9 and flying along it.
+bool onFinalOf9(const Air& air, const TrafficPose& p) {
+    const RunwayPos at = air.runways.position(0, p.latDeg, p.lonDeg);
+    return at.alongM < 0 && std::fabs(at.rightM) < 200 &&
+           std::fabs(wrapPi(p.trackTrueRad - air.runways[0].courseTrueRad)) < degToRad(10);
+}
+
+bool saysFinal(RadioCallKind k) {
+    return k == RadioCallKind::OnFinal || k == RadioCallKind::Final ||
+           k == RadioCallKind::ClearedToLand;
+}
 
 // ---- the queue ----------------------------------------------------------------------------------
 
@@ -630,22 +663,203 @@ TEST_CASE("radio: never more often than the limits, and never one event twice") 
             }
 
             REQUIRE(air.said.size() > 20);
-            for (std::size_t i = 0; i < air.said.size(); ++i) {
-                const RadioExchange& e = air.said[i];
-                CHECK(e.startS - e.call.eventS <= kRadioMaxAgeS + 0.01);
-                if (i > 0) CHECK(e.startS - air.said[i - 1].startS >= air.said[i - 1].talkS + 3.99);
-                if (i >= kRadioPerMinute)
-                    CHECK(e.startS - air.said[i - kRadioPerMinute].startS >= 59.99);
-                for (std::size_t j = 0; j < i; ++j)
-                    if (air.said[j].call.aircraftId == e.call.aircraftId)
-                        CHECK(e.startS - air.said[j].startS >= kRadioAircraftGapS - 0.01);
-            }
+            CHECK(air.radio.counts().said == air.said.size());
+            checkLimits(air.said);
         }
     }
 }
 
 // An arrival that breaks off high up goes round in the same phase and is not counted. Seen from
 // outside: a straight-in that was on final is on the downwind, without ever having left Approach.
+TEST_CASE("radio: an arrival found already on final is cleared, and only once") {
+    Air air(oneAirport(true));
+    air.start(RadioChatter::Full);  // the first of the arrivals is 4 NM out
+    RadioWatch watch;
+    watch.configure(air.radioConditions());
+    RadioWatch::Calls calls;
+    std::vector<std::pair<std::uint32_t, RadioCall>> made;
+    for (int i = 0; i < 3000; ++i) {
+        air.tick();
+        const int n = watch.update({air.system, air.flow, air.me, air.t}, calls);
+        for (int k = 0; k < n; ++k) {
+            const RadioCall& c = calls[static_cast<std::size_t>(k)];
+            made.push_back({c.aircraftId, c});
+        }
+    }
+    REQUIRE_FALSE(made.empty());
+    const RadioCall first = made.front().second;
+    CHECK(first.kind == RadioCallKind::ClearedToLand);
+    CHECK(first.eventS < 1.5);
+    CHECK(std::count_if(made.begin(), made.end(), [&](const auto& m) {
+              return m.first == first.aircraftId && m.second.kind == RadioCallKind::ClearedToLand;
+          }) == 1);
+    CHECK(std::count_if(air.said.begin(), air.said.end(), [&](const RadioExchange& e) {
+              return e.call.aircraftId == first.aircraftId &&
+                     e.call.kind == RadioCallKind::ClearedToLand;
+          }) == 1);
+}
+
+// A clearance comes 5 NM from the threshold, more than that from a player beside the field.
+TEST_CASE("radio: key says the clearance once the aircraft is near") {
+    Air air(oneAirport(true));
+    air.standAt(0, 0.3);
+    air.start(RadioChatter::Key);
+    std::map<std::uint32_t, int> cleared;
+    double farthestNm = 0;
+    for (int i = 0; i < 4000; ++i) {
+        const std::size_t was = air.said.size();
+        air.tick();
+        if (air.said.size() == was || air.said.back().call.kind != RadioCallKind::ClearedToLand)
+            continue;
+        const std::uint32_t id = air.said.back().call.aircraftId;
+        ++cleared[id];
+        farthestNm = std::max(farthestNm, air.nmFromMe(air.aircraft(id)->cur));
+    }
+    CHECK(cleared.size() == 3);
+    for (const auto& [id, times] : cleared) CHECK(times == 1);
+    CHECK(farthestNm <= kRadioNearNm);
+    CHECK(farthestNm > kRadioNearNm - 0.5);  // as soon as it was near
+    checkLimits(air.said);
+}
+
+// The player arrives under an arrival that is cleared, and leaves again. Sent another way high up, that one
+// keeps its phase and its count of go-arounds, and for a while its line.
+TEST_CASE("radio: an arrival turned away high up is told to go around, and no more of that final") {
+    for (std::uint32_t seed = 1; seed <= 2; ++seed) {
+        CAPTURE(seed);
+        Air air(oneAirport(true));
+        air.start(RadioChatter::Off, seed, 3);
+        RadioWatch watch, late;  // late: one that first looks when it has just been turned away
+        watch.configure(air.radioConditions());
+        late.configure(air.radioConditions());
+        RadioWatch::Calls calls;
+        const PlayerView away = air.me;
+        RadioCall cleared;
+        double wasNm = 0, turnedS = -1;
+        std::vector<RadioCallKind> after;
+        int clearedAgain = 0;
+        bool leftIt = false;  // the final it was turned away from
+        for (int i = 0; i < 6000; ++i) {
+            if (i == 200) air.me = flying(air.runways.at(0, -nmToM(3.5), 0), 900, 0, 90).view;
+            if (i == 260) air.me = away;
+            air.flowTick();
+            const RadioScene scene{air.system, air.flow, air.me, air.t};
+            int n = watch.update(scene, calls);
+            for (int k = 0; k < n; ++k) {
+                const RadioCall& c = calls[static_cast<std::size_t>(k)];
+                if (c.kind == RadioCallKind::ClearedToLand && !cleared.aircraftId) cleared = c;
+            }
+            if (!cleared.aircraftId) continue;
+            const std::uint32_t id = cleared.aircraftId;
+            const bool jumped = turnedS < 0 && i > 200 && bookedNm(air, id) > wasNm + 2;
+            wasNm = bookedNm(air, id);
+            if (jumped) {
+                turnedS = air.t;
+                REQUIRE(onFinalOf9(air, air.aircraft(id)->cur));  // nothing to see yet
+                CHECK(air.flow.find(id)->phase == FlowPhase::Approach);
+                CHECK(air.flow.find(id)->goArounds == 0);
+                CHECK_FALSE(watch.stillTrue(cleared, scene));
+            }
+            if (turnedS < 0 || !air.aircraft(id)) continue;
+            leftIt = leftIt || !onFinalOf9(air, air.aircraft(id)->cur);
+            if (leftIt) {
+                for (int k = 0; k < n; ++k)
+                    clearedAgain +=
+                        calls[static_cast<std::size_t>(k)].aircraftId == id &&
+                        calls[static_cast<std::size_t>(k)].kind == RadioCallKind::ClearedToLand;
+                continue;
+            }
+            for (int k = 0; k < n; ++k)
+                if (calls[static_cast<std::size_t>(k)].aircraftId == id)
+                    after.push_back(calls[static_cast<std::size_t>(k)].kind);
+            n = late.update(scene, calls);
+            for (int k = 0; k < n; ++k)
+                if (calls[static_cast<std::size_t>(k)].aircraftId == id)
+                    CHECK_FALSE(saysFinal(calls[static_cast<std::size_t>(k)].kind));
+        }
+        REQUIRE(turnedS > 0);
+        CHECK(after == std::vector<RadioCallKind>{RadioCallKind::GoAround});
+        CHECK(clearedAgain == 1);  // on the next circuit
+    }
+}
+
+// Turned away, one may step aside and fly along beside the final: still the same break-off.
+TEST_CASE("radio: a side-step after a break-off is not another") {
+    Air air(oneAirport(false));
+    air.start(RadioChatter::Off, 1, 3);
+    air.me = flying(air.runways.at(0, -nmToM(1), 0), 900, 0, 90).view;
+    RadioWatch watch;
+    watch.configure(air.radioConditions());
+    RadioWatch::Calls calls;
+    std::map<std::uint32_t, int> goingAround;
+    for (int i = 0; i < 2700; ++i) {
+        air.flowTick();
+        const int n = watch.update({air.system, air.flow, air.me, air.t}, calls);
+        for (int k = 0; k < n; ++k)
+            if (calls[static_cast<std::size_t>(k)].kind == RadioCallKind::GoingAround)
+                ++goingAround[calls[static_cast<std::size_t>(k)].aircraftId];
+    }
+    REQUIRE(goingAround.size() >= 2);
+    for (const auto& [id, times] : goingAround) {
+        CAPTURE(id);
+        CHECK(times == 1);
+    }
+}
+
+TEST_CASE("radio: no clearance while one turned away is still on the final ahead") {
+    for (std::uint32_t seed = 1; seed <= 2; ++seed) {
+        CAPTURE(seed);
+        Air air(oneAirport(true));
+        air.start(RadioChatter::Off, seed, 3);
+        const PlayerView away = air.me;
+        air.me = flying(air.runways.at(0, -nmToM(3.5), 0), 900, 0, 90).view;
+        RadioWatch watch;
+        watch.configure(air.radioConditions());
+        RadioWatch::Calls calls;
+        std::map<std::uint32_t, double> booked;
+        std::set<std::uint32_t> turned;
+        int waited = 0, clearedAfter = 0;
+        bool watching = false;  // from when one turned away is near in on final
+        for (int i = 0; i < 3000; ++i) {
+            air.flowTick();
+            // The player leaves once the first has been turned away.
+            for (const TrafficAircraft& a : air.system.aircraft()) {
+                if (!a.id) continue;
+                const double nm = bookedNm(air, a.id);
+                if (booked.count(a.id) && nm > booked[a.id] + 2) turned.insert(a.id);
+                booked[a.id] = nm;
+            }
+            if (!turned.empty()) air.me = away;
+            double aheadM = -1e9;  // the turned one on final nearest to the threshold
+            for (const std::uint32_t id : turned)
+                if (air.aircraft(id) && onFinalOf9(air, air.aircraft(id)->cur)) {
+                    const TrafficPose& p = air.aircraft(id)->cur;
+                    aheadM = std::max(aheadM, air.runways.position(0, p.latDeg, p.lonDeg).alongM);
+                }
+            watching = watching || aheadM > -nmToM(5);
+            if (!watching) continue;  // one that was cleared before does not show the wait
+            const int n = watch.update({air.system, air.flow, air.me, air.t}, calls);
+            for (const TrafficAircraft& a : air.system.aircraft()) {
+                const FlowAircraft* f = a.id ? air.flow.find(a.id) : nullptr;
+                if (!f || turned.count(a.id) || f->phase != FlowPhase::Approach) continue;
+                const double alongM = air.runways.position(0, a.cur.latDeg, a.cur.lonDeg).alongM;
+                if (alongM < aheadM && alongM > -nmToM(5) && onFinalOf9(air, a.cur) &&
+                    air.flow.book(f->field).mayLand(f->bookId, air.t).yes)
+                    ++waited;
+            }
+            for (int k = 0; k < n; ++k) {
+                const RadioCall& c = calls[static_cast<std::size_t>(k)];
+                if (c.kind != RadioCallKind::ClearedToLand) continue;
+                const TrafficPose& p = air.aircraft(c.aircraftId)->cur;
+                CHECK(air.runways.position(0, p.latDeg, p.lonDeg).alongM > aheadM);
+                if (!turned.count(c.aircraftId)) ++clearedAfter;
+            }
+        }
+        CHECK(waited > 100);  // ticks the book would have let one behind land
+        CHECK(clearedAfter > 0);
+    }
+}
+
 TEST_CASE("radio: the circuit after a high break-off is called like any other") {
     for (std::uint32_t seed = 1; seed <= 3; ++seed) {
         CAPTURE(seed);
@@ -970,6 +1184,43 @@ TEST_CASE("radio: the frequency is the nearest field's, and a change drops what 
     CHECK(station() == "BRAVO");
     CHECK(air.radio.count() > 0);
     CHECK(std::string(air.radio.log(0).facts.station) == "BRAVO");
+}
+
+// A small field beside the final of a larger one: the player passes it in its pattern's reach.
+TEST_CASE("radio: the frequency is of the field the player flies to, not of one it passes") {
+    VectorNavDb db = oneAirport(true);
+    db.add("KBBB", at(-6.8, -2), AirportType::Medium);
+    addRunway(db.airports.back(), 0, 3500, true);
+    db.airports.back().ops = {"BRAVO", "24", "", 0, 0, 0, 0, 0, {}};
+    Air air(std::move(db));
+    air.destination = &air.db.airports[1];
+    Player in = flying(air.runways.at(0, -nmToM(6), 0), 1940, 90, 90);
+    air.me = in.view;
+    air.start(RadioChatter::Full);
+    const auto station = [&] {
+        const int i = air.radio.station();
+        return i < 0 ? std::string() : std::string(air.radio.watch().field(i).name);
+    };
+    air.tick();
+    bool passed = false;  // seen in the pattern of the nearer one
+    for (int i = 0; i < kMaxFlowFields; ++i) {
+        const RadioField& f = air.radio.watch().field(i);
+        if (f.airport && f.airport->ident == "KBBB")
+            passed = f.player.seen().doing == PlayerDoing::InPattern;
+    }
+    REQUIRE(passed);
+    REQUIRE(nmBetween(air.me.latDeg, air.me.lonDeg, at(-6.8, -2).latDeg, at(-6.8, -2).lonDeg) <
+            nmBetween(air.me.latDeg, air.me.lonDeg, at(0, 0).latDeg, at(0, 0).lonDeg) - 2);
+    for (int i = 0; i < 900; ++i) {
+        in.step();
+        air.me = in.view;
+        air.tick();
+        REQUIRE(station() == "ALPHA");
+    }
+    // Standing at the same place it has to do with neither, and the nearer one is heard.
+    air.standAt(-6.8, 0);
+    air.run(10);
+    CHECK(station() == "BRAVO");
 }
 
 TEST_CASE("radio: a tick allocates nothing once the airports are known") {
