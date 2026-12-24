@@ -75,7 +75,8 @@ constexpr double kGivenUpS = 60;                          // blocked and unseen:
 constexpr double kCrossSoonS = 5;                         // before a runway in the way, it asks
 // At a runway: waiting this long for nothing but the book, it goes first. asked: still waiting.
 constexpr double kPatienceS = 120, kAsksS = 5;
-constexpr double kTaxiStepM = 8;  // along the way of one lining up
+constexpr double kLongGapS = 180;  // ... and new arrivals leave more than a departure's gap
+constexpr double kTaxiStepM = 8;   // along the way of one lining up
 
 constexpr int kPhases = static_cast<int>(FlowPhase::AtSpot) + 1;
 constexpr int kMaxTaken = kMaxTraffic + 1 + kMaxParked;  // places a stop keeps off
@@ -574,8 +575,11 @@ struct AirportFlow::Impl {
             const bool departs = p.phase == FlowPhase::HoldShort ||
                                  p.phase == FlowPhase::TaxiingBack ||
                                  (p.phase == FlowPhase::LiningUp && p.heldS > kStaleS);
-            if ((departs && f.runways.conflict(p.runway, runway)) || waitsToCross(p, runway))
+            if (waitsToCross(p, runway)) {
+                if (now - p.askedS <= kAsksS && now - p.waitsS > kPatienceS) return kLongGapS;
                 return kDepartureGapS;
+            }
+            if (departs && f.runways.conflict(p.runway, runway)) return kDepartureGapS;
         }
         return kPlanSlackS;
     }
