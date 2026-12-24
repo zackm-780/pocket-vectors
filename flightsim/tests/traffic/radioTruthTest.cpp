@@ -317,7 +317,8 @@ struct Totals {
     std::map<std::string, unsigned> gone;           // called and gone within 60 s, by phase
     unsigned exchanges = 0, fromGround = 0, unresolved = 0, kept = 0;
     unsigned takeoffs = 0, landings = 0, lowPasses = 0;  // the player's
-    std::map<std::string, unsigned> cleared;             // what became of those cleared to land
+    // What became of those cleared to land, and of the others owed a GO AROUND.
+    std::map<std::string, unsigned> cleared, uncleared;
     std::vector<std::string> objections;
 };
 
@@ -336,6 +337,7 @@ public:
 
     std::vector<std::string> found;  // objections, at once and later
     Totals totals;                   // fromGround, unresolved and kept (promises)
+    bool key = false;                // RADIO CHATTER is KEY
 
     // Every tick, before say().
     void observe(const State& s) {
@@ -344,13 +346,15 @@ public:
             Past& p = past_[c.id];
             if (p.seen && (p.pose.onGround != c.pose.onGround || p.goArounds != c.goArounds))
                 ++p.events;
+            const bool sent = sentAway(p, c);
+            p.bookNm = c.bookNm;
             p.seen = true;
             p.pose = c.pose;
             p.goArounds = c.goArounds;
             p.phase = c.phase;
             if (c.place < 0) continue;
             const accept::Field& f = fields_[static_cast<size_t>(c.place)];
-            if (c.runway >= 0) follow(p, c);
+            if (c.runway >= 0) follow(p, c, sent, s);
             for (int r = 0; r < f.rw.count(); ++r) {
                 const size_t i = static_cast<size_t>(r);
                 const bool on = c.pose.onGround && onRunway(c.place, r, c.pose, 5);
@@ -405,6 +409,7 @@ public:
             return found.size() - before;
         }
         subject_ = craft->id;
+        exchanges_.back().id = craft->id;
         if (craft->place < 0) {
             no("the aircraft is not one of any airport's flow");
             return found.size() - before;
@@ -422,6 +427,11 @@ public:
         promises_.push_back({Promise::Pool, craft->id, craft->place, r, 0, s.simTimeS,
                              craft->goArounds, false, said_});
         for (const Claim& c : w.claims) claim(c, *craft, r, s, no);
+        for (const Claim& c : w.claims)
+            if (c.phrase == Phrase::Land || c.phrase == Phrase::Option) {
+                past_[craft->id].cleared = true;
+                past_[craft->id].decided = false;
+            }
         for (const Claim& c : w.claims)
             if (c.phrase == Phrase::GoAround || c.phrase == Phrase::GoingAround) {
                 past_[craft->id].aroundSaidS = s.simTimeS;
@@ -441,8 +451,10 @@ public:
 
     void finish() {
         totals.unresolved += static_cast<unsigned>(promises_.size());
-        for (const Promise& p : promises_)
+        for (const Promise& p : promises_) {
             if (p.kind == Promise::Outcome) ++totals.cleared["cut by a reset"];
+            if (p.kind == Promise::Owed) ++fate(p)["cut by a reset"];
+        }
         promises_.clear();
     }
 
@@ -457,22 +469,31 @@ private:
         std::array<double, kMaxRunwayEnds> stoodFromS;
         double aroundSaidS = -1e9;  // when GO AROUND was last said about it
         bool approached = false;    // on final or told to go around, and on no downwind since
+        double bookNm = -1;         // what was left of its way a tick ago
+        double closeS = -1e9;       // when it last had 5 NM or less to fly, on base or final
+        double decidedS = -1e9;     // when the flow last sent it another way
+        bool decided = false;       // ... and that still counts for this approach
+        bool cleared = false;       // told it may land, this approach
         Past() {
             lastOnS.fill(-1e9);
             stoodFromS.fill(-1);
         }
     };
     struct Promise {
-        enum Kind { Pool, Downwind, NoTouchAndGo, Airborne, Around, Outcome, StaysDown } kind;
+        enum Kind { Pool, Downwind, NoTouchAndGo, Airborne, Around, Outcome, Owed, StaysDown } kind;
         std::uint32_t id;
         int place, runway, side;
         double sinceS;
         int goArounds;
-        bool flag;  // NoTouchAndGo: has touched down; Around: has left the final
+        bool flag;  // NoTouchAndGo: has touched down; Around: has left the final; Owed: cleared
         std::string rows;
         double offDeg = 0, alongM = 0;  // Around: track and place when it was said
         double leftS = -1;              // Outcome: when it left the final
         double lowFt = 1e9;             // Outcome: the lowest on the final
+    };
+    struct Said {
+        double startS, endS;
+        std::uint32_t id;
     };
     struct Told {
         unsigned events = 0, times = 0;
@@ -576,6 +597,7 @@ private:
         if (begins_.size() > 5) no("more than 5 in 60 s");
         if (t < lastEndS_ + 4 - 0.05) no("less than 4 s after the last one");
         lastEndS_ = t + std::max(2.5, static_cast<double>(rows[0].size() + rows[1].size()) / 14.0);
+        exchanges_.push_back({t, lastEndS_, 0});
     }
 
     // {on or beside a runway there; landing there, leaving it or in its pattern}
@@ -641,15 +663,108 @@ private:
             return true;
         return o.linedUp(20) && c.bookNm > o.dNm() + 2;
     }
-    // A downwind after that is another approach: what was said of the last one may be said again.
-    void follow(Past& p, const Craft& c) {
+    // The flow sends an approach another way, as far as it shows: what its runway book has it
+    // still to fly jumps up or goes, a go-around is counted, or it turns outbound.
+    static bool sentAway(const Past& was, const Craft& c) {
+        if (!was.seen || c.place < 0) return false;
+        const bool approach = was.phase == FlowPhase::Approach;
+        if ((approach || was.phase == FlowPhase::Landing) && c.goArounds > was.goArounds)
+            return true;
+        if (!approach) return false;
+        if (c.phase == FlowPhase::Outbound) return true;
+        return c.phase == FlowPhase::Approach && was.bookNm >= 0 &&
+               (c.bookNm < 0 || c.bookNm > was.bookNm + 1);
+    }
+    // Whether that airport is the one the player hears: 1 yes, 0 no, -1 can't be told.
+    int onFrequency(int place, const State& s) const {
+        if (std::find(s.active.begin(), s.active.end(), place) == s.active.end()) return 0;
+        const auto mine = playerAtField(place, s);
+        if (mine.first || s.active.size() == 1) return 1;
+        bool otherSure = false, otherMaybe = false;
+        double otherNm = 1e9;
+        for (const int i : s.active) {
+            if (i == place) continue;
+            const auto [sure, could] = playerAtField(i, s);
+            otherSure = otherSure || sure;
+            otherMaybe = otherMaybe || could;
+            otherNm = std::min(otherNm, toAirportNm(*places_[static_cast<size_t>(i)].airport,
+                                                    s.player.latDeg, s.player.lonDeg));
+        }
+        if (otherSure) return 0;
+        if (mine.second != otherMaybe) return mine.second ? 1 : 0;
+        if (mine.second) return -1;
+        const double nm = toAirportNm(*places_[static_cast<size_t>(place)].airport, s.player.latDeg,
+                                      s.player.lonDeg);
+        return nm < otherNm - 2.2 ? 1 : nm > otherNm + 2.2 ? 0 : -1;
+    }
+    // With KEY: within 5 NM of the player, or for the runway the player is on, lands on or leaves.
+    bool keyWorthy(const Craft& c, const State& s) const {
+        const Rel o = rel(c.place, c.runway, poseOf(s.player));
+        const bool uses = (!o.air && onRunway(c.place, c.runway, poseOf(s.player), 100)) ||
+                          (o.linedUp(30) && o.dNm() <= 10) ||
+                          (o.air && o.x >= 0 && std::fabs(o.offDeg) < 30 && std::fabs(o.y) < 600);
+        return uses ||
+               accept::distNm(s.player.latDeg, s.player.lonDeg, c.pose.latDeg, c.pose.lonDeg) <= 5;
+    }
+    void follow(Past& p, const Craft& c, bool sent, const State& s) {
+        const double t = s.simTimeS;
         const Rel o = rel(c.place, c.runway, c.pose);
         if (o.final() && o.dNm() < 6) p.approached = true;
-        if (p.approached && o.air && std::fabs(wrap180(o.offDeg - 180)) < 45) {
+        // A downwind after that is another approach: what was said of the last may be said again.
+        const bool downwind = o.air && std::fabs(wrap180(o.offDeg - 180)) < 45;
+        if (p.approached && downwind) {
             p.approached = false;
             p.aroundSaidS = -1e9;
             ++p.events;
         }
+        const bool straightIn = o.linedUp(20) && c.bookNm >= 0 && c.bookNm <= o.dNm() + 1;
+        if (downwind || !o.air) p.cleared = p.decided = false;
+        if (p.decided && t - p.decidedS > 10 && straightIn) p.decided = false;
+        // The radio's 5 NM is the way still to fly: along the line on final, on base that and the
+        // way across to it.
+        const double toFlyM = std::fabs(o.x) + (o.final() ? 0 : std::fabs(o.y));
+        if (c.phase == FlowPhase::Approach && o.baseOrFinal() && toFlyM <= 5 * kNm) p.closeS = t;
+        if (!sent || p.decided) return;
+        p.decided = true;
+        p.decidedS = t;
+        if (p.approached && p.aroundSaidS > -1e9) return;  // told already
+        int heard = 1;
+        if (!p.cleared) {
+            if (t - p.closeS > 20 || (key && !keyWorthy(c, s))) return;
+            heard = onFrequency(c.place, s);
+            if (heard == 0) return;
+        }
+        char who[120];
+        std::snprintf(who, sizeof who, "%s, %s, sent another way at t=%.1f", c.callSign.c_str(),
+                      p.cleared ? "cleared" : "not cleared", t);
+        promises_.push_back(
+            {Promise::Owed, c.id, c.place, c.runway, heard, t, c.goArounds, p.cleared, who});
+    }
+    std::map<std::string, unsigned>& fate(const Promise& owed) {
+        return owed.flag ? totals.cleared : totals.uncleared;
+    }
+    // Why the card lets nothing be said of it from t to t + 10 s; empty: it doesn't.
+    std::string excuse(std::uint32_t id, double t) const {
+        bool silent = true, anyQuiet = false, capped = true;
+        for (int k = 0; k <= 100; ++k) {
+            const double u = t + k * kTrafficTickS;
+            const auto q = quiet_.lower_bound(u - 0.05);
+            const bool quiet = q != quiet_.end() && *q < u + 0.05;
+            bool busy = false;  // another one running, or its gap
+            int inMinute = 0;
+            for (const Said& e : exchanges_) {
+                busy = busy || (e.startS <= u && u < e.endS + 4 - 0.05);
+                if (e.startS <= u && u - e.startS <= 59.95) ++inMinute;
+            }
+            anyQuiet = anyQuiet || quiet;
+            silent = silent && (quiet || busy);
+            capped = capped && inMinute >= 5;
+        }
+        if (silent && anyQuiet) return "silence";
+        for (const Said& e : exchanges_)
+            if (e.id == id && e.startS <= t + 0.05 && t + 10 - e.startS < 20 - 0.05)
+                return "spoken of within 20 s";
+        return capped ? "5 a minute" : "";
     }
 
     // How far it still has to fly, at least and at most.
@@ -920,6 +1035,7 @@ private:
             }
             if (p.kind == Promise::Airborne) return broken("gone before it took off");
             if (p.kind == Promise::Outcome) ++totals.cleared[down ? "landed" : "gone from the air"];
+            if (p.kind == Promise::Owed) ++fate(p)["gone"];
             return true;
         }
         const bool wentAround = c->goArounds != p.goArounds || c->phase == FlowPhase::Outbound;
@@ -956,27 +1072,36 @@ private:
             return (p.flag && std::fabs(wrap180(o.offDeg - 180)) < 45) || age > 600;
         }
         case Promise::Outcome: {
+            // Once the flow sends it another way, the word it is owed is counted as Owed.
+            if (past_[p.id].decidedS >= p.sinceS) return true;
             if (past_[p.id].aroundSaidS > p.sinceS) return ++totals.cleared["GO AROUND"], true;
-            if (p.leftS >= 0) {
-                if (s.simTimeS - p.leftS < 30) return false;
-                // 10 s is the card's own limit, and silence is silence.
-                if (p.leftS - p.sinceS <= 10)
-                    return ++totals.cleared["no word, left within 10 s"], true;
-                const auto q = quiet_.lower_bound(p.leftS - 10);
-                if (q != quiet_.end() && *q <= p.leftS + 10)
-                    return ++totals.cleared["no word, silence then"], true;
-                ++totals.cleared["no word, left later"];
-                return broken("cleared, turned away and no GO AROUND");
-            }
             if (ground) return ++totals.cleared["landed"], true;
+            if (p.leftS >= 0) {
+                // The word is owed from the moment the flow shows what it does with it (Owed).
+                // One that never shows it and hears nothing is an objection too.
+                if (s.simTimeS - p.leftS <= 60) return false;
+                ++totals.cleared["no word"];
+                return broken("cleared, left the final, no change in the book, no GO AROUND");
+            }
             const Rel o = rel(p.place, p.runway, c->pose);
             p.flag = p.flag || onTheFinal(o);
             if (p.flag) p.lowFt = std::min(p.lowFt, o.upFt);
-            if (wentAround || (p.flag && (std::fabs(o.y) > 300 || o.upFt > p.lowFt + 500)))
+            if (p.flag && (std::fabs(o.y) > 300 || o.upFt > p.lowFt + 500))
                 p.leftS = s.simTimeS;
             else if (age > 600)
                 return ++totals.cleared["still in the air after 600 s"], true;
             return false;
+        }
+        case Promise::Owed: {
+            if (past_[p.id].aroundSaidS >= p.sinceS - 0.05) return ++fate(p)["GO AROUND"], true;
+            if (ground) return ++fate(p)["landed"], true;
+            if (age <= 10.05) return false;
+            const std::string why = excuse(p.id, p.sinceS);
+            if (!why.empty()) return ++fate(p)["no word, " + why], true;
+            // Two fields and no telling which the player hears: counted, not an objection.
+            if (p.side < 0) return ++fate(p)["no word, frequency unknown"], true;
+            ++fate(p)["no word"];
+            return broken("no GO AROUND within 10 s, and nothing excuses it");
         }
         case Promise::StaysDown:
             if (!ground) return broken("in the air within 90 s of being told to exit");
@@ -1019,6 +1144,7 @@ private:
     std::deque<double> begins_;
     double lastEndS_ = -1e9;
     std::set<double> quiet_;  // when nothing may begin
+    std::vector<Said> exchanges_;
     std::uint32_t subject_ = 0;
     bool landing_ = false, wasLow_ = false;
 };
@@ -1463,6 +1589,7 @@ void add(Totals& to, const Totals& from) {
     sum(to.kinds, from.kinds);
     for (const auto& [phase, n] : from.gone) to.gone[phase] += n;
     for (const auto& [how, n] : from.cleared) to.cleared[how] += n;
+    for (const auto& [how, n] : from.uncleared) to.uncleared[how] += n;
     to.exchanges += from.exchanges;
     to.fromGround += from.fromGround;
     to.unresolved += from.unresolved;
@@ -1507,6 +1634,7 @@ void fly(const Flight& flight, Totals& totals) {
     radio->reset(radioConditions);
 
     TruthChecker checker(flight.places, "SKYHAWK", flight.wind, flight.magVarDeg, kNoon);
+    checker.key = flight.chatter == RadioChatter::Key;
     TrafficRng rng(31ull * flight.seed + 7);
     const bool trace = envInt("FSIM_RADIO_TRACE", 0) != 0;
     long gpwsTicks = 0, fastTicks = 0;
@@ -1608,6 +1736,8 @@ std::string figures(const Totals& t, double hours) {
     for (const auto& [phase, n] : t.gone) out += " " + phase + " " + std::to_string(n) + ",";
     out += " cleared:";
     for (const auto& [how, n] : t.cleared) out += " " + how + " " + std::to_string(n) + ";";
+    out += " not cleared, owed a GO AROUND:";
+    for (const auto& [how, n] : t.uncleared) out += " " + how + " " + std::to_string(n) + ";";
     return out;
 }
 
@@ -1866,6 +1996,34 @@ TEST_CASE("radio truth: the checker watches a landing clearance and a go-around 
     CHECK(flown(around, [](int i) {
               return i < 30 ? 900.0 + 12.0 * i : 1248.0 - 60.0 * (i - 29);
           }).find("landed from the approach") != std::string::npos);
+}
+
+TEST_CASE("radio truth: the checker asks for the word one sent another way is owed") {
+    const Moment m;
+    // ALASKA 452 on its 3 NM final, cleared or not; half a minute on the flow sends it the long
+    // way, in silence for the first quietS of what follows. Nothing is said of it.
+    const auto after = [&](bool cleared, double quietS) {
+        TruthChecker checker(m.site->places, "SKYHAWK", m.wind, kMagVarDeg, kNoon);
+        State s = m.s;
+        s.craft[0].bookNm = 3;
+        checker.observe(s);
+        if (cleared) CHECK(checker.say({"ALASKA 452, TOWER: 28R CLEARED TO LAND", ""}, s) == 0);
+        for (int i = 1; i <= 450; ++i) {
+            s.simTimeS = m.s.simTimeS + i * kTrafficTickS;
+            if (i >= 300) s.craft[0].bookNm = 8;
+            s.gpws = i >= 300 && (i - 300) * kTrafficTickS < quietS;
+            checker.observe(s);
+        }
+        return std::make_pair(joined(checker.found),
+                              cleared ? checker.totals.cleared : checker.totals.uncleared);
+    };
+    const auto lasting = after(true, 12);
+    CHECK(lasting.first.empty());
+    CHECK(lasting.second.count("no word, silence") == 1);
+    for (const auto& missed : {after(true, 3), after(false, 0)}) {
+        CHECK(missed.first.find("no GO AROUND") != std::string::npos);
+        CHECK(missed.second.count("no word") == 1);
+    }
 }
 
 // ---- the runs -----------------------------------------------------------------------------------
