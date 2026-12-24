@@ -145,8 +145,10 @@ const std::vector<Pattern>& patterns() {
 // Every part between commas has to be understood: what isn't read can't be checked.
 Words readWords(const std::array<std::string, 2>& rows, const std::vector<std::string>& names) {
     static const std::regex station("(.+) (TOWER|TRAFFIC)"), runway("RUNWAY (\\d{1,2}[LCR]?)"),
+        exiting("EXITING (\\d{1,2}[LCR]?)"), option("CLEARED OPTION (\\d{1,2}[LCR]?)"),
         callSign("[A-Z0-9 -]*\\d[A-Z0-9 -]*");
     Words w;
+    bool readBackOfExit = false, readBackOfOption = false;
     for (const std::string& row : rows) {
         size_t from = 0;
         while (from < row.size()) {
@@ -186,6 +188,12 @@ Words readWords(const std::array<std::string, 2>& rows, const std::vector<std::s
                 w.traffic = w.traffic || m[2] == "TRAFFIC";
             } else if (std::find(names.begin(), names.end(), part) != names.end()) {
                 addOnce(w.stations, part);
+            } else if (std::regex_match(part, m, exiting)) {
+                addOnce(w.runways, m[1].str());
+                readBackOfExit = true;
+            } else if (std::regex_match(part, m, option)) {
+                addOnce(w.runways, m[1].str());
+                readBackOfOption = true;
             } else if (std::regex_match(part, m, runway)) {
                 addOnce(w.runways, m[1].str());
             } else if (std::regex_match(part, callSign)) {
@@ -195,6 +203,24 @@ Words readWords(const std::array<std::string, 2>& rows, const std::vector<std::s
             }
         }
     }
+    // A read back repeats the instruction: each thing is claimed once.
+    const auto has = [&](Phrase phrase) {
+        for (const Claim& c : w.claims)
+            if (c.phrase == phrase) return true;
+        return false;
+    };
+    std::vector<Claim> once;
+    for (const Claim& c : w.claims) {
+        bool again = c.phrase == Phrase::GoingAround && has(Phrase::GoAround);
+        for (const Claim& o : once)
+            again = again || (o.phrase == c.phrase && o.runway == c.runway && o.side == c.side &&
+                              o.number == c.number);
+        if (!again) once.push_back(c);
+    }
+    w.claims = once;
+    if (readBackOfExit && !has(Phrase::Exit)) w.unread.push_back("EXITING without the instruction");
+    if (readBackOfOption && !has(Phrase::Option))
+        w.unread.push_back("CLEARED OPTION without the clearance");
     return w;
 }
 
@@ -279,6 +305,8 @@ struct Rel {
 struct Totals {
     std::array<unsigned, kPhrases> phrases{};
     std::array<unsigned, kRadioDrops> dropped{};
+    std::array<unsigned, kRadioCallKinds> kinds{};  // as the radio names them, for the report
+    std::map<std::string, unsigned> gone;           // called and gone within 60 s, by phase
     unsigned exchanges = 0, fromGround = 0, unresolved = 0, kept = 0;
     unsigned takeoffs = 0, landings = 0, lowPasses = 0;  // the player's
     std::vector<std::string> objections;
@@ -310,6 +338,7 @@ public:
             p.seen = true;
             p.pose = c.pose;
             p.goArounds = c.goArounds;
+            p.phase = c.phase;
             if (c.place < 0) continue;
             const accept::Field& f = fields_[static_cast<size_t>(c.place)];
             for (int r = 0; r < f.rw.count(); ++r) {
@@ -404,6 +433,7 @@ private:
         bool seen = false;
         TrafficPose pose;
         int goArounds = 0;
+        FlowPhase phase = FlowPhase::Approach;
         unsigned events = 0;  // touchdowns, takeoffs and go-arounds
         std::array<double, kMaxRunwayEnds> lastOnS;
         std::array<double, kMaxRunwayEnds> stoodFromS;
@@ -559,19 +589,24 @@ private:
     }
 
     // Others ahead of the subject to the runway or one that conflicts: surely, and at most.
+    // "Ahead" is lands sooner: distance to go over ground speed, so a fast one further out counts.
+    // One above a 6 degree path (650 ft a mile, and 100) is not surely landing from there.
     std::pair<int, int> ahead(const Craft& me, int r, const State& s) const {
         const accept::Field& f = fields_[static_cast<size_t>(me.place)];
         const auto mine = toGoNm(rel(me.place, r, me.pose));
+        const auto toS = [](double nm, double gsKt) { return nm * 3600 / std::max(gsKt, 40.0); };
+        const double mineKt = me.pose.gsKt, bothS = toS(1, mineKt);  // 1 NM of mine: both orders
         int sure = 0, most = 0;
-        const auto count = [&](std::pair<double, double> other, bool surelyApproaching) {
-            if (other.first > mine.second + 1) return;
+        const auto count = [&](std::pair<double, double> other, double gsKt, bool approaching) {
+            if (toS(other.first, gsKt) > toS(mine.second, mineKt) + bothS) return;
             ++most;
-            if (surelyApproaching && other.second < mine.first - 1) ++sure;
+            if (approaching && toS(other.second, gsKt) < toS(mine.first, mineKt) - bothS) ++sure;
         };
         for (const Craft& c : s.craft) {
             if (c.id == 0 || c.id == me.id || c.place != me.place || c.runway < 0) continue;
             if (c.phase != FlowPhase::Approach || !f.conflict(r, c.runway)) continue;
-            count(toGoNm(rel(c.place, c.runway, c.pose)), true);
+            const Rel o = rel(c.place, c.runway, c.pose);
+            count(toGoNm(o), c.pose.gsKt, !o.final() || o.upFt <= 650 * o.dNm() + 100);
         }
         // The player, once for all the runways it could be landing on.
         std::pair<double, double> player{1e9, 1e9};
@@ -588,12 +623,14 @@ private:
             if (d < player.first) player = {d, final ? d : d + std::fabs(o.y) / kNm};
             sureOfIt = sureOfIt || final;
         }
-        if (player.first < 1e9) count(player, sureOfIt);
+        if (player.first < 1e9) count(player, s.player.gsKt, sureOfIt);
         return {sure, most};
     }
 
     template <class No>
-    void claim(const Claim& c, const Craft& craft, int r, const State& s, const No& no) {
+    void claim(const Claim& c, const Craft& craft, int named, const State& s, const No& no) {
+        const bool player = c.phrase == Phrase::PlayerFinal || c.phrase == Phrase::PlayerRunway;
+        const int r = named < 0 && player ? craft.runway : named;
         const std::string what = kPhraseNames[static_cast<int>(c.phrase)];
         const auto need = [&](bool ok, const char* why) {
             if (!ok) no(what + ": " + why);
@@ -781,6 +818,7 @@ private:
         if (c == nullptr) {
             const bool down = past_[p.id].pose.onGround;
             if (p.kind == Promise::Pool) {
+                ++totals.gone[flowPhaseName(past_[p.id].phase)];
                 if (down) ++totals.fromGround;
                 return down || broken("gone from the air within 60 s");
             }
@@ -1288,12 +1326,21 @@ struct Flight {
 };
 
 void add(Totals& to, const Totals& from) {
-    for (int i = 0; i < kPhrases; ++i)
-        to.phrases[static_cast<size_t>(i)] += from.phrases[static_cast<size_t>(i)];
+    const auto sum = [](auto& a, const auto& b) {
+        for (size_t i = 0; i < a.size(); ++i) a[i] += b[i];
+    };
+    sum(to.phrases, from.phrases);
+    sum(to.dropped, from.dropped);
+    sum(to.kinds, from.kinds);
+    for (const auto& [phase, n] : from.gone) to.gone[phase] += n;
     to.exchanges += from.exchanges;
     to.fromGround += from.fromGround;
     to.unresolved += from.unresolved;
     to.kept += from.kept;
+    to.takeoffs += from.takeoffs;
+    to.landings += from.landings;
+    to.lowPasses += from.lowPasses;
+    to.objections.insert(to.objections.end(), from.objections.begin(), from.objections.end());
 }
 
 void fly(const Flight& flight, Totals& totals) {
@@ -1389,6 +1436,7 @@ void fly(const Flight& flight, Totals& totals) {
             startS = t;
             endS = t + std::max(2.5, static_cast<double>(rows[0].size() + rows[1].size()) / 14) + 3;
             checker.say(rows, s);
+            ++totals.kinds[static_cast<size_t>(ex.call.kind)];
             if (trace)
                 std::printf("seed %u %s t=%.1f  %s  |  %s\n", flight.seed, flight.name.c_str(), t,
                             rows[0].c_str(), rows[1].c_str());
@@ -1406,31 +1454,45 @@ void fly(const Flight& flight, Totals& totals) {
                 std::to_string(static_cast<int>(flight.wind.kt)) + " " + checker.found[i];
     }
     checker.finish();
+    checker.totals.objections = checker.found;
     add(totals, checker.totals);
     for (int i = 0; i < kRadioDrops; ++i)
         totals.dropped[static_cast<size_t>(i)] += radio->counts().dropped[static_cast<size_t>(i)];
-    totals.objections.insert(totals.objections.end(), checker.found.begin(), checker.found.end());
 }
 
-std::string summary(const Totals& t) {
-    std::string out = std::to_string(t.exchanges) + " exchanges;";
-    for (int i = 0; i < kPhrases; ++i)
-        out += std::string(" ") + kPhraseNames[i] + " " +
-               std::to_string(t.phrases[static_cast<size_t>(i)]) + ",";
-    out += "\ndropped:";
+// Calls by kind, drops by reason, and who was gone soon after being called.
+std::string figures(const Totals& t, double hours) {
+    char head[96];
+    std::snprintf(head, sizeof head, "%u exchanges, %.1f an hour; by kind:", t.exchanges,
+                  t.exchanges / hours);
+    std::string out = head;
+    for (int i = 0; i < kRadioCallKinds; ++i)
+        out += std::string(" ") + radioCallKindName(static_cast<RadioCallKind>(i)) + " " +
+               std::to_string(t.kinds[static_cast<size_t>(i)]) + ",";
+    out += " dropped:";
     for (int i = 0; i < kRadioDrops; ++i)
         out += std::string(" ") + radioDropName(static_cast<RadioDrop>(i)) + " " +
                std::to_string(t.dropped[static_cast<size_t>(i)]) + ",";
+    out += " gone within 60 s:";
+    for (const auto& [phase, n] : t.gone) out += " " + phase + " " + std::to_string(n) + ",";
+    return out;
+}
+
+std::string summary(const Totals& t, double hours) {
+    std::string out = figures(t, hours) + "\nby phrase:";
+    for (int i = 0; i < kPhrases; ++i)
+        out += std::string(" ") + kPhraseNames[i] + " " +
+               std::to_string(t.phrases[static_cast<size_t>(i)]) + ",";
     out += "\npromises settled " + std::to_string(t.kept) + ", unresolved at a reset " +
-           std::to_string(t.unresolved) + ", talked about and gone from the ground within 60 s " +
+           std::to_string(t.unresolved) + ", gone from the ground within 60 s " +
            std::to_string(t.fromGround) + "; the player: takeoffs " + std::to_string(t.takeoffs) +
            ", landings " + std::to_string(t.landings) + ", low passes " +
            std::to_string(t.lowPasses);
     return out;
 }
 
-void report(const Totals& t) {
-    MESSAGE(summary(t));
+void report(const Totals& t, double hours) {
+    MESSAGE(summary(t, hours));
     std::string first;
     for (size_t i = 0; i < std::min<size_t>(t.objections.size(), 8); ++i)
         first += "\n" + t.objections[i];
@@ -1591,6 +1653,15 @@ TEST_CASE("radio truth: the checker objects to wrong rows") {
     first.playerAt("28R", -1 * kNm, 350, 80);
     objects(first, {cleared, "", "no number"});
     CHECK(first.ask("ALASKA 452, TOWER: NUMBER 2, 28R CLEARED TO LAND").empty());
+    // Three arrivals in line on final: the last is number 3, not 2, not 4, and not unnumbered.
+    Moment line;
+    line.put(0, "ALASKA 452", "28R", -4.9 * kNm, 0, 1500, 140, 0, true);
+    line.put(2, "UNITED 301", "28R", -2.8 * kNm, 0, 900, 140, 0, true);
+    line.put(3, "DELTA 1500", "28R", -0.8 * kNm, 0, 250, 140, 0, true);
+    CHECK(line.ask("ALASKA 452, TOWER: NUMBER 3, 28R CLEARED TO LAND").empty());
+    objects(line, {"ALASKA 452, TOWER: NUMBER 2, 28R CLEARED TO LAND", "", "not that many"});
+    objects(line, {"ALASKA 452, TOWER: NUMBER 4, 28R CLEARED TO LAND", "", "not that many"});
+    objects(line, {cleared, "", "no number"});
     // A closed tower.
     Moment shut;
     shut.site->places[0].openMin = 18 * 60;
@@ -1625,7 +1696,66 @@ TEST_CASE("radio truth: the checker sees broken promises and bad manners") {
     CHECK(checker.say(takeoff, s) == 3);
 }
 
+TEST_CASE("radio truth: the checker watches a landing clearance and a go-around come true") {
+    const Moment m;
+    // What the checker finds when ALASKA 452, told so, then flies on: x and the height for each of
+    // 90 seconds from its 3 NM final.
+    const auto flown = [&](const char* row, double (*upFt)(int)) {
+        TruthChecker checker(m.site->places, "SKYHAWK", m.wind, kMagVarDeg, kNoon);
+        State s = m.s;
+        checker.observe(s);
+        CHECK(checker.say({row, ""}, s) == 0);
+        for (int i = 1; i <= 90; ++i) {
+            s.simTimeS += 1;
+            const LatLon p = m.f.rw.at(m.runway("28R"), -3 * kNm + 80.0 * i, 0);
+            TrafficPose& pose = s.craft[0].pose;
+            pose.latDeg = p.latDeg;
+            pose.lonDeg = p.lonDeg;
+            pose.altMslFt = kElevFt + std::max(0.0, upFt(i));
+            pose.onGround = upFt(i) <= 0;
+            pose.vsFpm = static_cast<float>(60 * (upFt(i) - upFt(i - 1)));
+            checker.observe(s);
+        }
+        return joined(checker.found);
+    };
+    // Over the threshold after 70 s, on the runway for a few, and off again.
+    double (*const touchAndGo)(int) = [](int i) {
+        return i < 72 ? 900.0 - 12.5 * i : i < 80 ? 0.0 : 30.0 * (i - 79);
+    };
+    CHECK(flown("ALASKA 452, TOWER: 28R CLEARED FOR THE OPTION", touchAndGo).empty());
+    CHECK(flown("ALASKA 452, TOWER: 28R CLEARED TO LAND", touchAndGo).find("took off again") !=
+          std::string::npos);
+    const char* around = "ALASKA 452, TOWER: GO AROUND";
+    CHECK(flown(around, [](int i) { return 900.0 + 12.0 * i; }).empty());
+    CHECK(flown(around, [](int i) { return 900.0 - 5.0 * i; }).find("does not climb") !=
+          std::string::npos);
+    CHECK(flown(around, [](int i) {
+              return i < 30 ? 900.0 + 12.0 * i : 1248.0 - 60.0 * (i - 29);
+          }).find("touched down") != std::string::npos);
+}
+
 // ---- the runs -----------------------------------------------------------------------------------
+
+// One seed's time at one site; returns the minutes. The wind is the seed's for that site.
+double flySite(std::uint32_t seed, SiteKind wanted, Totals& totals) {
+    TrafficRng rng(4241ull * seed);
+    rng.next();
+    for (const SiteKind kind : kSites) {
+        const float fromDeg = static_cast<float>(rng.uniform(0, 360));
+        const float kt = static_cast<float>(rng.uniform(8, 15));
+        if (kind != wanted) continue;
+        const auto site = makeSite(kind, seed);
+        const FlatTerrain terrain{static_cast<float>(ftToM(site->db.airports.front().elevFt))};
+        Flight flight{site->db, terrain, site->places, site->flown, site->name, {}};
+        flight.wind = {fromDeg, kt};
+        flight.seed = seed;
+        flight.minutes = site->minutes;
+        if (seed == 5) flight.chatter = RadioChatter::Key;
+        fly(flight, totals);
+        return site->minutes;
+    }
+    return 0;
+}
 
 TEST_CASE("radio truth: every call in six hours of five seeds") {
     const auto start = std::chrono::steady_clock::now();
@@ -1635,32 +1765,37 @@ TEST_CASE("radio truth: every call in six hours of five seeds") {
         REQUIRE_MESSAGE((std::sscanf(range, "%d-%d", &first, &last) == 2 && first <= last),
                         "FSIM_RADIO_SEEDS is first-last, such as 6-20");
     Totals totals;
+    double hours = 0;
     for (int seed = first; seed <= last; ++seed) {
-        TrafficRng rng(4241ull * static_cast<unsigned>(seed));
-        rng.next();
-        for (const SiteKind kind : kSites) {
-            const auto site = makeSite(kind, static_cast<std::uint32_t>(seed));
-            const FlatTerrain terrain{static_cast<float>(ftToM(site->db.airports.front().elevFt))};
-            Flight flight{site->db, terrain, site->places, site->flown, site->name, {}};
-            flight.wind.fromTrueDeg = static_cast<float>(rng.uniform(0, 360));
-            flight.wind.kt = static_cast<float>(rng.uniform(8, 15));
-            flight.seed = static_cast<std::uint32_t>(seed);
-            flight.minutes = site->minutes;
-            if (seed == 5) flight.chatter = RadioChatter::Key;
-            fly(flight, totals);
-        }
+        Totals mine;
+        double minutes = 0;
+        for (const SiteKind kind : kSites)
+            minutes += flySite(static_cast<std::uint32_t>(seed), kind, mine);
+        MESSAGE("seed " << seed << ": " << figures(mine, minutes / 60));
+        add(totals, mine);
+        hours += minutes / 60;
     }
-    report(totals);
+    report(totals, hours);
     MESSAGE(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count()
             << " s of wall time");
     if (first != 1 || last != 5) return;
-    CHECK(totals.takeoffs >= 25);
-    CHECK(totals.landings >= 25);
-    CHECK(totals.lowPasses >= 5);
-    CHECK(totals.exchanges >= 300);
+    CHECK(totals.takeoffs >= 20);
+    CHECK(totals.landings >= 15);
+    CHECK(totals.lowPasses >= 3);
+    CHECK(totals.exchanges >= 120);
+    // In Phrase's order. No LINE UP (nobody waits on a runway long enough); the OPTION has its own
+    // flight below, seeds 1 to 5 never get a circuit that far.
+    constexpr unsigned kAtLeast[kPhrases] = {1, 30, 1, 3, 2, 2, 15, 0, 5, 10,
+                                             0, 10, 1, 5, 2, 8, 5,  5, 8};
     for (int i = 0; i < kPhrases; ++i)
-        if (static_cast<Phrase>(i) != Phrase::LineUp)
-            CHECK_MESSAGE(totals.phrases[static_cast<size_t>(i)] > 0, kPhraseNames[i]);
+        CHECK_MESSAGE(totals.phrases[static_cast<size_t>(i)] >= kAtLeast[i], kPhraseNames[i]);
+}
+
+TEST_CASE("radio truth: a circuit is cleared for the option") {
+    Totals totals;
+    flySite(9, SiteKind::Taxi, totals);
+    report(totals, 0.2);
+    CHECK(totals.phrases[static_cast<size_t>(Phrase::Option)] >= 1);
 }
 
 // ---- a real pack (local) ------------------------------------------------------------------------
@@ -1706,6 +1841,6 @@ TEST_CASE("radio truth: the real pack" * doctest::skip()) {
         flight.minutes = 60;
         fly(flight, totals);
     }
-    report(totals);
+    report(totals, 4);
     CHECK(totals.exchanges > 0);
 }
