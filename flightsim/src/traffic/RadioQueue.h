@@ -145,6 +145,7 @@ private:
     int station_ = -1;
     const Airport* stationAirport_ = nullptr;
     bool landing_ = false;  // the player, from kRadioQuietAglFt until slow on the ground
+    bool high_ = true;      // above that since last on the ground; true at the start of a flight
     bool showing_ = false;
     std::array<RadioExchange, kRadioLog> log_{};
     unsigned count_ = 0;

@@ -1134,45 +1134,87 @@ TEST_CASE("radio: silent while the GPWS talks and above 1x") {
     }
 }
 
+// The player put here and there above its own place: low down it says only where it is.
+void flyAt(Air& air, float aglFt, float vsFpm, bool onFinal) {
+    air.me.onGround = false;
+    air.me.altMslFt = air.me.altAglFt = aglFt;
+    air.me.vsFpm = vsFpm;
+    air.me.gsKt = 0;
+    air.onFinal = onFinal;
+}
+void rollAt(Air& air, float gsKt) {
+    air.me.onGround = true;
+    air.me.altMslFt = air.me.altAglFt = 0;
+    air.me.vsFpm = 0;
+    air.me.gsKt = gsKt;
+    air.onFinal = false;
+}
+bool quietFor(Air& air, double seconds) {
+    const unsigned was = air.radio.count();
+    air.run(seconds);
+    return air.radio.count() == was;
+}
+
 TEST_CASE("radio: silent from 200 ft on the player's landing until it has rolled out") {
     Air air(oneAirport(true));
     air.start(RadioChatter::Full);
-    const auto silentFor = [&](double seconds) {
-        const unsigned was = air.radio.count();
-        air.run(seconds);
-        return air.radio.count() == was;
-    };
-    const auto fly = [&](float aglFt, float vsFpm, bool onFinal) {
-        air.me.onGround = false;
-        air.me.altMslFt = air.me.altAglFt = aglFt;
-        air.me.vsFpm = vsFpm;
-        air.me.gsKt = 0;  // it only says where it is
-        air.onFinal = onFinal;
-    };
-    const auto roll = [&](float gsKt) {
-        air.me.onGround = true;
-        air.me.altMslFt = air.me.altAglFt = 0;
-        air.me.vsFpm = 0;
-        air.me.gsKt = gsKt;
-        air.onFinal = false;
-    };
-    CHECK_FALSE(silentFor(300));
-    fly(150, -500, true);
-    CHECK(silentFor(200));
-    fly(100, -500, false);  // over the threshold
-    CHECK(silentFor(200));
-    roll(60);
-    CHECK(silentFor(200));
-    roll(30);
-    CHECK_FALSE(silentFor(300));
-    fly(150, -500, true);
-    CHECK(silentFor(100));
-    fly(150, 700, false);  // away again
-    CHECK_FALSE(silentFor(300));
-    fly(150, -500, true);
-    CHECK(silentFor(100));
-    fly(400, 0, false);
-    CHECK_FALSE(silentFor(300));
+    CHECK_FALSE(quietFor(air, 300));
+    flyAt(air, 400, -500, true);
+    air.run(1);
+    flyAt(air, 150, -500, true);
+    CHECK(quietFor(air, 200));
+    flyAt(air, 100, -500, false);  // over the threshold
+    CHECK(quietFor(air, 200));
+    rollAt(air, 60);
+    CHECK(quietFor(air, 200));
+    rollAt(air, 30);
+    CHECK_FALSE(quietFor(air, 300));
+    flyAt(air, 400, -500, true);
+    air.run(1);
+    flyAt(air, 150, -500, true);
+    CHECK(quietFor(air, 100));
+    flyAt(air, 150, 700, false);  // away again
+    CHECK_FALSE(quietFor(air, 300));
+    flyAt(air, 150, -500, true);  // and back to it
+    CHECK(quietFor(air, 100));
+    flyAt(air, 400, 0, false);
+    CHECK_FALSE(quietFor(air, 300));
+}
+
+// The player is "on final" over the runway on the way up too.
+TEST_CASE("radio: a takeoff and its climb-out are not silent") {
+    Air air(oneAirport(true));
+    air.start(RadioChatter::Full);
+    rollAt(air, 60);
+    CHECK_FALSE(quietFor(air, 300));
+    flyAt(air, 20, 700, true);
+    CHECK_FALSE(quietFor(air, 300));
+    flyAt(air, 150, 700, true);
+    CHECK_FALSE(quietFor(air, 300));
+}
+
+TEST_CASE("radio: a flight that starts low on final is landing") {
+    Air air(oneAirport(true));
+    flyAt(air, 150, -500, true);
+    air.start(RadioChatter::Full);
+    CHECK(quietFor(air, 300));
+}
+
+TEST_CASE("radio: a touch and go is silent until the player is off again, not for a bounce") {
+    Air air(oneAirport(true));
+    flyAt(air, 150, -500, true);
+    air.start(RadioChatter::Full);
+    CHECK(quietFor(air, 100));
+    rollAt(air, 60);
+    CHECK(quietFor(air, 200));
+    flyAt(air, 15, 400, false);  // a bounce
+    CHECK(quietFor(air, 200));
+    rollAt(air, 60);
+    CHECK(quietFor(air, 100));
+    flyAt(air, 40, 700, true);
+    CHECK(quietFor(air, 100));
+    flyAt(air, 60, 700, true);
+    CHECK_FALSE(quietFor(air, 300));
 }
 
 TEST_CASE("radio: silent with no airport in use") {

@@ -13,6 +13,7 @@ constexpr double kEpsS = 1e-6;
 constexpr double kSwitchNm = 2;  // another field must be this much nearer
 constexpr float kRolledOutKt = 30;
 constexpr float kClimbsAwayFpm = 300;
+constexpr float kOffAgainFt = 50;
 
 // How much the player has to do with a field. 2: on or beside one of its runways, or flying to or
 // from one. 1: in its pattern, which is no more than near and low. 0: passing, or on the ground
@@ -126,6 +127,7 @@ void Radio::setChatter(RadioChatter chatter) {
         station_ = -1;
         stationAirport_ = nullptr;
         landing_ = false;
+        high_ = true;
     }
     chatter_ = chatter;
 }
@@ -136,6 +138,7 @@ void Radio::reset(const RadioConditions& conditions) {
     station_ = -1;
     stationAirport_ = nullptr;
     landing_ = showing_ = false;
+    high_ = true;
     logged_ = 0;
 }
 
@@ -170,16 +173,21 @@ int Radio::priority(const RadioCall& call, const RadioScene& scene) const {
     return nm <= kRadioNearNm ? 1 : 2;
 }
 
-// Whether nothing is to be said now. The player's landing lasts until it has rolled out or has gone
-// away again.
+// Whether nothing is to be said now. The player's landing begins low on final after it has been
+// higher up, so a takeoff is none, and lasts until it has rolled out or has gone away again.
 bool Radio::silent(const RadioInputs& in) {
     const PlayerView& p = in.player;
-    if (!p.onGround && in.playerOnFinal && p.altAglFt < kRadioQuietAglFt)
-        landing_ = true;
-    else if (p.onGround
-                 ? p.gsKt <= kRolledOutKt
-                 : p.altAglFt > kRadioQuietAglFt || (p.vsFpm > kClimbsAwayFpm && !in.playerOnFinal))
+    if (p.onGround) {
+        high_ = false;
+        if (p.gsKt <= kRolledOutKt) landing_ = false;
+    } else if (p.altAglFt > kRadioQuietAglFt) {
+        high_ = true;
         landing_ = false;
+    } else if (high_ && in.playerOnFinal && p.altAglFt < kRadioQuietAglFt) {
+        landing_ = true;
+    } else if (p.vsFpm > kClimbsAwayFpm && (high_ ? !in.playerOnFinal : p.altAglFt > kOffAgainFt)) {
+        landing_ = false;  // gone around, or off again after a touch and go: more than a bounce
+    }
     return in.gpwsTalks || in.timeScale > 1 || station_ < 0 || landing_;
 }
 
