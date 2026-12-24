@@ -48,15 +48,21 @@ public:
     // The obstacles in [south, north) x [west, east), so boxes side by side never share one. Clears
     // `out` first and keeps its capacity, so a reused vector stops allocating. No wrap at 180
     // degrees: a box with west >= east is empty, split it at the date line. The pointers are valid
-    // until the next load().
+    // until the next load() or remove().
     void inBox(double southDeg, double westDeg, double northDeg, double eastDeg,
                std::vector<const Obstacle*>& out) const;
+
+    // W9b: takes these out (pointers from inBox) and returns how many went. Every pointer into
+    // the db becomes invalid.
+    std::size_t remove(const std::vector<const Obstacle*>& gone);
 
     std::size_t size() const { return obstacles_.size(); }
     bool empty() const { return obstacles_.empty(); }
     const ObstacleDbStats& stats() const { return stats_; }
 
 private:
+    void indexCells();  // cells_ and stats_.cells from the sorted obstacles_
+
     struct Cell {
         std::uint32_t key;    // latitude row, then longitude column
         std::uint32_t first;  // index in obstacles_; the cell ends where the next one starts

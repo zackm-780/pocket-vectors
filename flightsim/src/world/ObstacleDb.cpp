@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <string_view>
 #include <tuple>
 
@@ -108,17 +109,37 @@ bool ObstacleDb::load(const std::string& path) {
         return std::make_tuple(cellKey(a), a.latDeg, a.lonDeg, a.heightAglFt) <
                std::make_tuple(cellKey(b), b.latDeg, b.lonDeg, b.heightAglFt);
     });
+    indexCells();
+    stats_.loadMs =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    LOG_INFO("obstacles: %zu in %zu cells, %zu rows skipped, %.1f ms", obstacles_.size(),
+             stats_.cells, stats_.skippedRows, stats_.loadMs);
+    return true;
+}
+
+void ObstacleDb::indexCells() {
+    cells_.clear();
     for (std::size_t i = 0; i < obstacles_.size(); ++i) {
         const std::uint32_t key = cellKey(obstacles_[i]);
         if (cells_.empty() || cells_.back().key != key)
             cells_.push_back({key, static_cast<std::uint32_t>(i)});
     }
     stats_.cells = cells_.size();
-    stats_.loadMs =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-    LOG_INFO("obstacles: %zu in %zu cells, %zu rows skipped, %.1f ms", obstacles_.size(),
-             stats_.cells, stats_.skippedRows, stats_.loadMs);
-    return true;
+}
+
+std::size_t ObstacleDb::remove(const std::vector<const Obstacle*>& gone) {
+    std::vector<char> out(obstacles_.size(), 0);
+    const std::less<const Obstacle*> before;  // a total order, also for a pointer from elsewhere
+    const Obstacle* const first = obstacles_.data();
+    for (const Obstacle* o : gone)
+        if (!before(o, first) && before(o, first + obstacles_.size())) out[o - first] = 1;
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < obstacles_.size(); ++i)
+        if (!out[i]) obstacles_[kept++] = obstacles_[i];  // stays sorted
+    const std::size_t removed = obstacles_.size() - kept;
+    obstacles_.resize(kept);
+    indexCells();
+    return removed;
 }
 
 void ObstacleDb::inBox(double southDeg, double westDeg, double northDeg, double eastDeg,
