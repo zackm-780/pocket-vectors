@@ -41,7 +41,8 @@ flightsim/
     input/                          InputSystem, bindings, PilotControls            P2
     sim/                            FlightModel (JSBSim), profiles, ground callback F1, F3
     world/terrain/                  tile IO, cache, TerrainService                  W1
-    world/                          TerrainRenderer, SkyRenderer, AirportRenderer   W2, W4, W5
+    world/                          TerrainRenderer, SkyRenderer, AirportRenderer,  W2, W4, W5, W9a,
+                                    ObstacleDb, Landmarks                           W9b
     nav/                            NavDatabase, FlightPlan, FMS IO, procedures,    N2, N3, N4, N5
                                     Navigator, ApproachBuilder, MagVar
     autopilot/                      Autopilot, FlightDirector, AutoThrottle         N6
@@ -76,11 +77,12 @@ loop:
           final = autopilot.update(pilot, aircraftState, navState, kSimDtS)
           flightModel.step(final, kSimDtS)                // JSBSim Run()
           aircraftState = flightModel.state()
+          solidLandmarks.update(playerPose)               // every step: hitting one is a crash (W9b)
           traffic.tick(playerView, simTimeS)              // every 12th step: 10 Hz of sim time (A1)
           accumulatorS -= kSimDtS
       navState = navigator.update(aircraftState, dtS)
   terrain.update(cameraGeo)                               // schedule loads, publish finished tiles
-  render: sky → terrain → airports → HUD → UI/map overlays → swap
+  render: sky → terrain → airports → landmarks → HUD → UI/map overlays → swap
 ```
 
 - **Main thread:** input, sim, nav, autopilot and **all GL calls**.
@@ -91,8 +93,9 @@ loop:
   may set `sim_hz = 60` (validate ground handling first).
 - Pause stops the accumulator. Menus and the map can open while paused.
 - **Frame timing (X3):** `app/FrameStats` gets one record per frame: the CPU time of each pass
-  (update, terrain, airports, clouds, model, overlay, HUD, swap; SDL's performance counter), the
-  view and the cloud state. It writes the log lines and session tables described in DEVICE.md §6.
+  (update, terrain, airports, landmarks, clouds, model, overlay, HUD, swap; SDL's performance
+  counter), the view and the cloud state. It writes the log lines and session tables described in
+  DEVICE.md §6.
   `perf_gpu_sync` adds a `glFinish` after each pass. `graphics_quality` (`app/RenderQuality`) sets
   the terrain LOD, the uploads per frame and the terrain detail noise, live from the settings menu.
 
@@ -456,10 +459,19 @@ struct ActionState {
   desktop). Optional extensions (MSAA, 32-bit indices, anisotropy) are queried at runtime and
   must have fallbacks. Use 16-bit indices for meshes ≤ 65,535 vertices.
 - **Pass order:** sky (full-screen gradient using the inverse view-projection) → terrain → airports
-  (runway surface, then markings with polygon offset, then lights as point sprites) → cloud
-  layers (W7, blended, no depth writes, at most three draws including the in-cloud fade) →
+  (runway surface, then markings with polygon offset, then lights as point sprites) → landmarks
+  (W9b, below) → traffic (A2) → cloud layers (W7, blended, no depth writes, at most three draws
+  including the in-cloud fade) →
   external aircraft model in the chase view (V1, one draw, depth tested, back faces culled) → world
   overlays (W6, so they show through clouds) → HUD (2D, depth off) → UI and map overlays.
+- **Landmarks (W9b):** towers, buildings and wind turbines from `obstacles.csv` (DATA §5.12).
+  `world/LandmarkMesh` (pure) turns an obstacle into a few prisms and bars; the meshes and the
+  collision test both use them, so what is drawn is what is solid. `world/Landmarks` keeps one static
+  mesh per 0.25° cell (split at 6,000 triangles): built within 25 km, one cell a frame at most, freed
+  beyond 35 km, built again when finer terrain moves the ground under it. It draws at most 6 cells and
+  12,000 triangles, nearest first; a landmark less than 3 px high sinks into the ground in the vertex
+  shader, so nothing pops. All lights are one point draw that blinks in the shader. LOW: buildings and
+  masts within 10 km, and only those are solid.
 - **Textures:** one, the W7 cloud coverage map (128 x 128 luminance, mip chain built on the CPU).
   Everything else is untextured.
 - **Projection:** vertical FOV setting (default 55°), near 0.5 m, far = max(40 km, horizon distance
@@ -516,7 +528,8 @@ struct ActionState {
   to the profile `[view] eye_offset_m`.
 - **Gear protection:** ignore gear-up while any wheel has weight on it.
 - **Crash detection:** vertical speed at touchdown, bank or pitch limits on ground contact, or
-  terrain contact with a non-gear point. Result goes to `crashed` and `crashReason`.
+  terrain contact with a non-gear point. Traffic (A3) and landmarks (W9b) end the flight through
+  `FlightModel::crash(reason)`. Result goes to `crashed` and `crashReason`.
 
 ## 8. Data and paths
 
