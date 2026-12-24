@@ -637,9 +637,11 @@ private:
             const RunwayEnd& e = f.rw[r];
             const RunwayPos pos = f.rw.position(r, p.latDeg, p.lonDeg);
             const double endsM = nmToM(kTooCloseNm);
-            if (p.onGround ? onPavement(e, pos)
-                           : upFt < kTooCloseFt && std::fabs(pos.rightM) <= e.halfWidthM + 30 &&
-                                 pos.alongM >= e.startM - endsM && pos.alongM <= e.endM + endsM)
+            if (p.onGround
+                    ? onPavement(e, pos)
+                    // (The ground under a climb-out lies a little off the player's.)
+                    : upFt < kTooCloseFt + 10 && std::fabs(pos.rightM) <= e.halfWidthM + 30 &&
+                          pos.alongM >= e.startM - endsM && pos.alongM <= e.endM + endsM)
                 return true;
         }
         return false;
