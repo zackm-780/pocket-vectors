@@ -1,12 +1,18 @@
-GPWS voice clips (assets/audio/voice/*.wav)
-===========================================
+GPWS and radio voice clips (assets/audio/voice/*.wav, assets/audio/radio/*.bin)
+===============================================================================
 The spoken GPWS callouts were generated offline with CMU Flite 2.2 and its "rms" voice by
 tools/audio/make_voice_clips.py (trimmed, band-limited, normalised and resampled to 22,050 Hz).
+
+The radio voice clips were generated offline with CMU Flite 2.2 and its "slt", "awb" and "rms"
+voices by tools/audio/make_radio_clips.py (words cut out of short sentences, some voices played
+slower or faster, sibilants of some words copied lower, band-limited, resampled to 8 kHz, lifted
+around 2.2 kHz, trimmed, levelled with a soft limiter, faded and stored as mu-law).
+
 Flite itself is not shipped or linked. Flite and its voices carry this licence:
 
                   Language Technologies Institute
                      Carnegie Mellon University
-                      Copyright (c) 1999-2014
+                      Copyright (c) 1999-2017
                         All Rights Reserved.
 
   Permission is hereby granted, free of charge, to use and distribute
@@ -35,4 +41,7 @@ Flite itself is not shipped or linked. Flite and its voices carry this licence:
 
 Parts of Flite's US English front end are Copyright (c) 1998-2001 Carnegie Mellon University and
 the Centre for Speech Technology Research, University of Edinburgh, under the same terms.
+The voices slt, awb and rms are Copyright (c) 1999-2007 Carnegie Mellon University, under the same
+terms. Flite's voices, lexicon and language components were developed by Kevin A. Lenzo and
+Alan W Black.
 Modification note (condition 2): the clips are processed as described above.

@@ -10,3 +10,6 @@ redistributions must keep this NOTICE file and credit the original author.
 Third-party components keep their own licences: JSBSim (LGPL-2.1), SDL2
 (zlib), and the data packs (terrain, airports, navigation data) under the
 terms listed in each pack's ATTRIBUTION.txt.
+
+The GPWS and radio voice clips were made with CMU Flite (Carnegie Mellon
+University; BSD-style licence, see port/licenses/Flite-voice-NOTE.txt).

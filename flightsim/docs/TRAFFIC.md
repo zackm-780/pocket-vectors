@@ -397,9 +397,14 @@ until the player has left it or been still for 60 s.
   characters each, shown for as long as the call lasts plus 3 s. Off with the HUD at MIN. When a
   tower's row is too long it does without the airport's name, then the word TOWER, then the runway
   (the read back has it), then the wind. The pause menu's RADIO LOG has the last 10 calls.
-- **Voice** (A8): short recorded words put together ("ALASKA" "FOUR" "FIVE" "TWO"), 8 kHz µ-law,
-  with a radio filter, on their own audio channel, always below the GPWS voice. A call with a word
-  that has no clip is shown as text and not spoken at all: never half a sentence.
+- **Voice** (A8): recorded words put together, 8 kHz µ-law, made offline with Flite (PLAN D25, format
+  in `tools/audio/README.md`). One voice for the tower, three for pilots, picked by the aircraft's
+  id. Airline flight numbers are said in groups ("ALASKA FOUR FIFTY-TWO"), other call signs and
+  runway numbers one character at a time. The tower leaves out its airport's name (the text has it).
+  Its own audio channel: a click, a little hiss, a radio filter; engine, wind and weather go down
+  3 dB meanwhile. Any GPWS voice or alert tone cuts the call, which is not repeated; a pause holds
+  the place. The queue waits for the real length of the speech. A call with a word that has no clip
+  is shown as text and not spoken at all: never half a sentence.
 
 ## 11. Call signs
 
@@ -468,7 +473,7 @@ and logs it; a headless run uses 1.
 
 Settings (`settings.ini`): `traffic = off | light | normal` (default `light` until the device
 session T5 says otherwise), `radio_chatter = full | key | off` (default `key`),
-`radio_voice = true`.
+`radio_voice = true`, `radio_volume = low | normal | high` (default `normal`).
 
 Every card adds to one soak test, `tests/traffic/trafficSoakTest.cpp`: hours of sim time with
 several seeds and a scripted player, checking the rules in section 2 every tick. It must finish in
