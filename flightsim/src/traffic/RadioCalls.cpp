@@ -119,7 +119,6 @@ RadioPlayer whereIsPlayer(const RadioField& field, int runway, const PlayerView&
 
 // Only these say where the player is.
 bool saysPlayer(RadioCallKind kind) {
-    using K = RadioCallKind;
     return kind == K::GoAround || kind == K::GoingAround || kind == K::LineUpAndWait ||
            kind == K::EnteringPattern || kind == K::Downwind || kind == K::Base || kind == K::Final;
 }
@@ -189,9 +188,9 @@ struct Form {
     bool runway;  // the read back has it too
     bool number;  // the last to go
 };
-constexpr Form kForms[] = {{2, true, true, true},   {1, true, true, true},  {0, true, true, true},
-                           {1, false, true, true},  {0, false, true, true}, {0, false, false, true},
-                           {0, false, false, false}};
+constexpr Form kForms[] = {{2, true, true, true},   {1, true, true, true},   {0, true, true, true},
+                           {0, true, false, true},  {1, false, true, true},  {0, false, true, true},
+                           {0, false, false, true}, {0, false, false, false}};
 
 Line instruction(const RadioFacts& f, const Form& form) {
     Line line;
@@ -542,7 +541,17 @@ void RadioWatch::follow(int slot, const RadioScene& scene, bool fresh) {
     const bool wentAround = f.goArounds > t.goArounds;
     const bool again =
         f.phase != t.phase && (f.phase == FlowPhase::Approach || f.phase == FlowPhase::LiningUp);
-    if (wentAround || again) {
+    // Round again with nothing to show for it: broken off high up, it stays in Approach and is not
+    // counted, but is back on the downwind or the entry. This cannot flicker: the headings of base
+    // and downwind are 35 degrees apart, and the entry is beyond the threshold, base before it.
+    const int late =
+        bit(Moment::Base) | bit(Moment::FinalFar) | bit(Moment::FinalNear) | bit(Moment::Clearance);
+    bool round = false;
+    if (f.phase == FlowPhase::Approach && (t.seen & late)) {
+        const Where w = locate(fields_[static_cast<std::size_t>(f.field)].runways, f.runway, p);
+        round = downwindLeg(w) || entryLeg(w);
+    }
+    if (wentAround || again || round) {
         t.seen = t.told = 0;
         t.aroundS = -1;
     }

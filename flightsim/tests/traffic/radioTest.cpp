@@ -9,6 +9,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "SimFixture.h"
@@ -166,6 +167,30 @@ void checkShown(const Air& air, const RadioExchange& e) {
     }
 }
 
+// The approaches of one aircraft, counted from outside: a new one begins when it touches down,
+// leaves the ground, climbs away, goes around, breaks off or lines up.
+struct Approaches {
+    int number = 0;
+    bool started = false, onGround = false, climbing = false;
+    FlowPhase phase = FlowPhase::Approach;
+    int goArounds = 0;
+
+    void look(const FlowAircraft& f, const TrafficPose& p) {
+        const bool up = !p.onGround && p.vsFpm > 300;
+        const bool turned =
+            f.phase != phase && (f.phase == FlowPhase::Outbound || f.phase == FlowPhase::LiningUp ||
+                                 f.phase == FlowPhase::Approach);
+        if (started &&
+            (p.onGround != onGround || (up && !climbing) || turned || f.goArounds != goArounds))
+            ++number;
+        started = true;
+        onGround = p.onGround;
+        climbing = up;
+        phase = f.phase;
+        goArounds = f.goArounds;
+    }
+};
+
 // ---- the queue ----------------------------------------------------------------------------------
 
 RadioCall callOf(std::uint32_t aircraft, std::uint32_t serial = 0) {
@@ -232,12 +257,26 @@ TEST_CASE("radio: the words of every call") {
     f.windKt = 8;
     check(f, "TOWER: ALASKA 452, 28R CLEARED TO LAND, WIND 280/8",
           "CLEARED TO LAND 28R, ALASKA 452");
-    f.number = 2;
-    check(f, "TOWER: ALASKA 452, NUMBER 2, 28R CLEARED TO LAND", "CLEARED TO LAND 28R, ALASKA 452");
+    f.number = 2;  // the runway goes before the wind: the read back has it
+    check(f, "ALASKA 452, NUMBER 2, CLEARED TO LAND, WIND 280/8",
+          "CLEARED TO LAND 28R, ALASKA 452");
     f.number = 0;
     f.option = true;
     check(f, "ALASKA 452, 28R CLEARED FOR THE OPTION, WIND 280/8",
           "CLEARED OPTION 28R, ALASKA 452");
+    f.number = 2;  // no room for the wind
+    check(f, "ALASKA 452, NUMBER 2, 28R CLEARED FOR THE OPTION", "CLEARED OPTION 28R, ALASKA 452");
+    f.callSign[2] = 0;  // "AL"
+    check(f, "AL, NUMBER 2, CLEARED FOR THE OPTION, WIND 280/8", "CLEARED OPTION 28R, AL");
+
+    for (const char* station : {"EUG", "PORTLAND", "NORTH BEND", "SOUTHWEST OREGON"}) {
+        CAPTURE(station);
+        RadioFacts land = facts(RadioCallKind::ClearedToLand, station, "ALASKA 452", "28R");
+        land.number = 2;
+        land.windFromMagDeg = 360;
+        land.windKt = 45;
+        CHECK(rows(land).first == "ALASKA 452, NUMBER 2, CLEARED TO LAND, WIND 360/45");
+    }
 
     f = tower(RadioCallKind::LineUpAndWait);
     check(f, "PORTLAND TOWER: ALASKA 452, 28R LINE UP AND WAIT",
@@ -548,20 +587,108 @@ TEST_CASE("radio: an open tower is called and clears") {
 }
 
 TEST_CASE("radio: never more often than the limits, and never one event twice") {
-    Air air(oneAirport(true));
-    air.start(RadioChatter::Full);
-    air.run(1800);
-    REQUIRE(air.said.size() > 20);
-    std::set<std::uint32_t> serials;
-    for (std::size_t i = 0; i < air.said.size(); ++i) {
-        const RadioExchange& e = air.said[i];
-        CHECK(serials.insert(e.call.serial).second);
-        CHECK(e.startS - e.call.eventS <= kRadioMaxAgeS + 0.01);
-        if (i > 0) CHECK(e.startS - air.said[i - 1].startS >= air.said[i - 1].talkS + 3.99);
-        if (i >= kRadioPerMinute) CHECK(e.startS - air.said[i - kRadioPerMinute].startS >= 59.99);
-        for (std::size_t j = 0; j < i; ++j)
-            if (air.said[j].call.aircraftId == e.call.aircraftId)
-                CHECK(e.startS - air.said[j].startS >= kRadioAircraftGapS - 0.01);
+    for (const bool tower : {false, true}) {
+        for (std::uint32_t seed = 1; seed <= 3; ++seed) {
+            CAPTURE(tower);
+            CAPTURE(seed);
+            Air air(oneAirport(tower));
+            air.standAt(0, -5);
+            air.start(RadioChatter::Full, seed);
+            RadioWatch watch;  // every call that is made, not only those there is time for
+            watch.configure(air.radioConditions());
+            RadioWatch::Calls calls;
+            std::map<std::uint32_t, Approaches> of;
+            std::map<std::tuple<std::uint32_t, int, RadioCallKind>, std::vector<double>> made;
+            for (int i = 0; i < 18000; ++i) {
+                air.tick();
+                for (int k = 0; k < kMaxTraffic; ++k) {
+                    const FlowAircraft& f = air.flow.aircraft(k);
+                    const TrafficAircraft& a = air.system.aircraft()[static_cast<std::size_t>(k)];
+                    if (f.id != 0) of[f.id].look(f, a.cur);
+                }
+                const int n = watch.update({air.system, air.flow, air.me, air.t}, calls);
+                for (int k = 0; k < n; ++k) {
+                    const RadioCall& c = calls[static_cast<std::size_t>(k)];
+                    const TrafficPose& p = air.aircraft(c.aircraftId)->cur;
+                    const double alongM = air.runways.position(c.runway, p.latDeg, p.lonDeg).alongM;
+                    made[{c.aircraftId, of[c.aircraftId].number, c.kind}].push_back(mToNm(-alongM));
+                }
+            }
+            REQUIRE(made.size() > 20);
+            for (const auto& [event, toGoNm] : made) {
+                const auto& [id, approach, k] = event;
+                CAPTURE(id);
+                CAPTURE(approach);
+                CAPTURE(std::string(radioCallKindName(k)));
+                // A straight-in at an untowered field: once far out, once close in.
+                if (k == RadioCallKind::Final && toGoNm.size() == 2) {
+                    CHECK(toGoNm[0] > 3.5);
+                    CHECK(toGoNm[1] <= 3.0);
+                } else {
+                    CHECK(toGoNm.size() == 1);
+                }
+            }
+
+            REQUIRE(air.said.size() > 20);
+            for (std::size_t i = 0; i < air.said.size(); ++i) {
+                const RadioExchange& e = air.said[i];
+                CHECK(e.startS - e.call.eventS <= kRadioMaxAgeS + 0.01);
+                if (i > 0) CHECK(e.startS - air.said[i - 1].startS >= air.said[i - 1].talkS + 3.99);
+                if (i >= kRadioPerMinute)
+                    CHECK(e.startS - air.said[i - kRadioPerMinute].startS >= 59.99);
+                for (std::size_t j = 0; j < i; ++j)
+                    if (air.said[j].call.aircraftId == e.call.aircraftId)
+                        CHECK(e.startS - air.said[j].startS >= kRadioAircraftGapS - 0.01);
+            }
+        }
+    }
+}
+
+// An arrival that breaks off high up goes round in the same phase and is not counted. Seen from
+// outside: a straight-in that was on final is on the downwind, without ever having left Approach.
+TEST_CASE("radio: the circuit after a high break-off is called like any other") {
+    for (std::uint32_t seed = 1; seed <= 3; ++seed) {
+        CAPTURE(seed);
+        Air air(oneAirport(false));
+        air.start(RadioChatter::Off, seed, 3);  // three on final, straight in
+        RadioWatch watch;
+        watch.configure(air.radioConditions());
+        RadioWatch::Calls calls;
+        // The player is on their final, 2.5 NM out, for a minute.
+        const PlayerView away = air.me;
+        air.me = flying(air.runways.at(0, -nmToM(2.5), 0), 800, 0, 90).view;
+        std::set<std::uint32_t> wasOnFinal, wentRound;
+        std::map<std::uint32_t, std::vector<RadioCallKind>> round;  // from the downwind call on
+        for (int i = 0; i < 9000; ++i) {
+            if (i == 600) air.me = away;
+            air.flowTick();
+            for (int k = 0; k < kMaxTraffic; ++k) {
+                const FlowAircraft& f = air.flow.aircraft(k);
+                if (f.id == 0 || f.phase != FlowPhase::Approach || f.goArounds > 0) continue;
+                const TrafficPose& p = air.system.aircraft()[static_cast<std::size_t>(k)].cur;
+                const RunwayPos at = air.runways.position(0, p.latDeg, p.lonDeg);
+                const double offRad = wrapPi(p.trackTrueRad - air.runways[0].courseTrueRad);
+                if (at.alongM < 0 && std::fabs(at.rightM) < 100 && std::fabs(offRad) < degToRad(10))
+                    wasOnFinal.insert(f.id);
+                if (wasOnFinal.count(f.id) && std::fabs(at.rightM) > nmToM(0.3) &&
+                    std::fabs(wrapPi(offRad - kPi)) < degToRad(20))
+                    wentRound.insert(f.id);
+            }
+            const int n = watch.update({air.system, air.flow, air.me, air.t}, calls);
+            for (int k = 0; k < n; ++k) {
+                const RadioCall& c = calls[static_cast<std::size_t>(k)];
+                if (c.kind == RadioCallKind::Downwind || round.count(c.aircraftId))
+                    round[c.aircraftId].push_back(c.kind);
+            }
+        }
+        REQUIRE_FALSE(wentRound.empty());
+        for (const std::uint32_t id : wentRound) {
+            CAPTURE(id);
+            std::vector<RadioCallKind>& said = round[id];
+            if (!said.empty() && said.back() == RadioCallKind::ClearOfRunway) said.pop_back();
+            CHECK(said == std::vector<RadioCallKind>{RadioCallKind::Downwind, RadioCallKind::Base,
+                                                     RadioCallKind::Final});
+        }
     }
 }
 
