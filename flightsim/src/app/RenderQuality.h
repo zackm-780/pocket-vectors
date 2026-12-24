@@ -27,6 +27,9 @@ struct RenderQuality {
     world::DetailNoise terrainNoise = world::DetailNoise::Texture;  // detail on near terrain
     double landmarkRangeM = 25000;                                  // W9b
     world::LandmarkKinds landmarkKinds = world::kAllLandmarks;      // W9b
+    // W10: the most rain or snow drops drawn (one draw call, see-through lines). 0 = none, to
+    // leave LOW the fill rate.
+    int precipDrops = 400;
 };
 
 RenderQuality renderQualityFor(GraphicsQuality quality);
