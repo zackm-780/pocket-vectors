@@ -620,7 +620,7 @@ bool GroundFlow::Impl::another(Field& f, int slot, int runway, bool mayTurnRound
         want.kind = GroundKind::Arrival;
         want.gate = -1;
         begin(back);
-        spots.find(f.parking, search, size, m.pub.spot);
+        spots.find(f.parking, search, size, own);
         for (int k = 0; k < std::min(spots.count, kRerouteSpotTries); ++k) {
             const int spot = spots.at[static_cast<std::size_t>(k)].second;
             const ParkingSpot& to = f.parking.spot(spot);

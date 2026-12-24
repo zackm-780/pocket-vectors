@@ -72,6 +72,10 @@ struct Swap {  // two that have changed places
 };
 struct Field {  // one airport
     bool open = false;
+    int stepsDone = 0;  // of opening it, 0 when it is closed or open
+    const Airport* airport = nullptr;
+    world::Pt2 keepFree;
+    bool hasKeepFree = false;
     TaxiGraph graph;
     Parking parking;
     FieldRunways runways;
@@ -123,6 +127,9 @@ struct GroundFlow::Impl {
     std::array<Field, kMaxGroundFields> fields;
     std::array<Mover, kMaxTraffic> movers;
     TaxiSearch search;
+    // What a field that is not open shows.
+    TaxiGraph noGraph;
+    Parking noParking;
     double stillSinceS = -1, stillS = 0;  // the player stands on the ground
 
     // Scratch.

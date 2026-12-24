@@ -95,6 +95,33 @@ inline Airport concaveField() {
     return b.airport;
 }
 
+// A large airport with long aprons beside its parallel taxiway, on which heavy ones can taxi.
+inline Airport heavyField() {
+    testing::AirportBuilder b("XHVY", 45.0, -122.0, 100.0f, AirportType::Large);
+    b.runway("09", "27", {0, 0}, {3200, 0}, 30, 30);
+    b.taxiway({{0, 300}, {1550, 300}}, 23);
+    b.taxiway({{1550, 300}, {3200, 300}}, 23);
+    for (const double e : {0.0, 1550.0, 3200.0}) b.taxiway({{e, 300}, {e, 12}}, 23);
+    b.apron({{200, 340}, {1500, 340}, {1500, 470}, {200, 470}});
+    b.apron({{1600, 325}, {2900, 325}, {2900, 400}, {1600, 400}});
+    b.apron({{200, 200}, {1500, 200}, {1500, 275}, {200, 275}});
+    return b.airport;
+}
+
+// A parallel taxiway and one single connector from it to the apron, entries at both ends.
+inline Airport oneWayInField() {
+    testing::AirportBuilder b("XONE", 45.0, -122.0, 100.0f, AirportType::Medium);
+    b.runway("09", "27", {0, 0}, {2000, 0}, 30, 30);
+    b.taxiway({{0, 150}, {1000, 150}}, 23);
+    b.taxiway({{1000, 150}, {2000, 150}}, 23);
+    for (const double e : {0.0, 2000.0}) b.taxiway({{e, 150}, {e, 12}}, 23);
+    b.taxiway({{1000, 150}, {1000, 270}}, 23);
+    b.taxiway({{1000, 270}, {800, 270}}, 12, TaxiwayKind::Taxilane);
+    b.taxiway({{1000, 270}, {1200, 270}}, 12, TaxiwayKind::Taxilane);
+    b.apron({{780, 290}, {1220, 290}, {1220, 420}, {780, 420}});
+    return b.airport;
+}
+
 struct TaxiField {
     Airport airport;
     FieldRunways runways;

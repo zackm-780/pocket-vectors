@@ -14,9 +14,10 @@ using ground::Way;
 using world::Pt2;
 
 constexpr double kAccelMps2 = 1, kBrakeMps2 = 1, kHardBrakeMps2 = 3;
-constexpr double kThereM = 0.3;  // this close to its stop it is there
-constexpr double kLookM = 40;    // beyond braking and the gap, for others in the way
-constexpr double kGapStepM = 4;  // of that look
+constexpr double kThereM = 0.3;          // this close to its stop it is there
+constexpr double kThereTurningM = 0.02;  // ... in an arc, where the last step turns the nose
+constexpr double kLookM = 40;            // beyond braking and the gap, for others in the way
+constexpr double kGapStepM = 4;          // of that look
 constexpr long kLookEveryTicks = 5;
 constexpr double kMustStepM = 2;    // of the places where one must be able to go
 constexpr double kNetSlackM = 0.5;  // the sampling of one later in the line
@@ -405,7 +406,8 @@ void GroundFlow::Impl::drive(Field& f, int slot, const ground::Discs& discs) {
         0.0, std::clamp(mps, v - kHardBrakeMps2 * kTrafficTickS, v + kAccelMps2 * kTrafficTickS));
     double alongM = std::min(lengthM, s + mps * kTrafficTickS);
     const double aimM = m.path.endMps <= 0 ? std::min(stopM, lengthM) : stopM;
-    if (aimM >= alongM && aimM - alongM < kThereM && mps <= 1) {
+    const double thereM = m.path.at(alongM).curve == 0 ? kThereM : kThereTurningM;
+    if (aimM >= alongM && aimM - alongM < thereM && mps <= 1) {
         alongM = std::min(aimM, lengthM);
         mps = 0;
     }
@@ -441,22 +443,47 @@ GroundFlow::~GroundFlow() = default;
 void GroundFlow::open(int field, const Airport& airport, const FieldRunways& runways,
                       const TrafficType* types, int typeCount, const TerrainQuery& terrain,
                       const world::Pt2* keepFree) {
+    beginOpen(field, airport, runways, types, typeCount, terrain, keepFree);
+    while (!openStep(field)) {
+    }
+}
+
+void GroundFlow::beginOpen(int field, const Airport& airport, const FieldRunways& runways,
+                           const TrafficType* types, int typeCount, const TerrainQuery& terrain,
+                           const world::Pt2* keepFree) {
     close(field);
     Impl::Field& f = impl_->fields[static_cast<std::size_t>(field)];
+    f.airport = &airport;
+    f.hasKeepFree = keepFree != nullptr;
+    if (keepFree) f.keepFree = *keepFree;
     f.runways = runways;
     f.frame = world::LocalFrame(airport.latDeg, airport.lonDeg);
     f.types = types;
     f.typeCount = typeCount;
     f.terrain = &terrain;
-    f.graph.build(airport, f.runways);
-    f.parking.build(airport, f.runways, f.graph, types, typeCount, keepFree);
-    f.parking.fill(airport, types);
+    f.stepsDone = 0;
+}
+
+bool GroundFlow::openStep(int field) {
+    Impl::Field& f = impl_->fields[static_cast<std::size_t>(field)];
+    if (f.open || !f.airport) return f.open;
+    switch (f.stepsDone++) {
+    case 0: f.graph.build(*f.airport, f.runways); return false;
+    case 1:
+        f.parking.build(*f.airport, f.runways, f.graph, f.types, f.typeCount,
+                        f.hasKeepFree ? &f.keepFree : nullptr);
+        return false;
+    default: break;
+    }
+    f.parking.fill(*f.airport, f.types);
     impl_->openField(f);
     f.noseIn.fill(false);
     f.swaps.fill({});
     f.nextSwap = 0;
     f.ticks = 0;
+    f.stepsDone = 0;
     f.open = true;
+    return true;
 }
 
 void GroundFlow::close(int field) {
@@ -468,6 +495,8 @@ void GroundFlow::close(int field) {
     f.graph.clear();
     f.parking.clear();
     f.open = false;
+    f.airport = nullptr;
+    f.stepsDone = 0;
 }
 
 void GroundFlow::clear() {
@@ -477,13 +506,16 @@ void GroundFlow::clear() {
 }
 
 const TaxiGraph& GroundFlow::graph(int field) const {
-    return impl_->fields[static_cast<std::size_t>(field)].graph;
+    const Impl::Field& f = impl_->fields[static_cast<std::size_t>(field)];
+    return f.open ? f.graph : impl_->noGraph;
 }
 const Parking& GroundFlow::parking(int field) const {
-    return impl_->fields[static_cast<std::size_t>(field)].parking;
+    const Impl::Field& f = impl_->fields[static_cast<std::size_t>(field)];
+    return f.open ? f.parking : impl_->noParking;
 }
 Parking& GroundFlow::parking(int field) {
-    return impl_->fields[static_cast<std::size_t>(field)].parking;
+    Impl::Field& f = impl_->fields[static_cast<std::size_t>(field)];
+    return f.open ? f.parking : impl_->noParking;
 }
 
 GroundFlow::Gates GroundFlow::gates(int field, int runway) const {

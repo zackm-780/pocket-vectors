@@ -164,6 +164,13 @@ public:
     void open(int field, const Airport& airport, const FieldRunways& runways,
               const TrafficType* types, int typeCount, const TerrainQuery& terrain,
               const world::Pt2* keepFree);
+    // The same in steps, for an airport that comes into use in flight: beginOpen() and then
+    // openStep() until it says true, at most a third or so of the work each. Until then the field
+    // has no gates, no spots and no movers. airport must outlive the steps.
+    void beginOpen(int field, const Airport& airport, const FieldRunways& runways,
+                   const TrafficType* types, int typeCount, const TerrainQuery& terrain,
+                   const world::Pt2* keepFree);
+    bool openStep(int field);
     void close(int field);  // forgets the airport and its movers
     void clear();           // all of them
     const TaxiGraph& graph(int field) const;
