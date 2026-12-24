@@ -1527,8 +1527,8 @@ struct AirportFlow::Impl {
     }
 
     // Whether it may ask the book for these runways: somebody who has waited long for one of them
-    // goes first, or the short gaps between arrivals would go to whoever asks in one. Between two
-    // departures the queue on the ground does that: one of the two is crossing.
+    // goes first, or the short gaps between arrivals would go to whoever asks in one. One of the
+    // two has to be crossing: between departures nothing changes.
     bool turn(Plane& p, std::uint16_t runways) {
         if (now - p.askedS > kAsksS) p.waitsS = now;
         p.askedS = now;
@@ -1575,12 +1575,12 @@ struct AirportFlow::Impl {
             e.runway = i;
             if (!f.book.mayTakeOff(e, now, crossS + kPlanSlackS).yes) return;
         }
-        if (key == 0 || e.runway < 0 || !f.book.add(e)) return;
+        if (key == 0 || e.runway < 0) return;
         if (!flow.clearTo(slot, c.clearM, view(f))) {
-            f.book.remove(key);
-            p.askedS = -kAsksS;
+            p.askedS = -kAsksS;  // the way is taken: not the runway's turn it waits for
             return;
         }
+        if (!f.book.add(e)) return;
         flow.release(slot);  // in the tick of clearTo
         p.crossId = key;
         p.crossM = c.clearM;
