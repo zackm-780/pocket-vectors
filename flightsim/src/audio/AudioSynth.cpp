@@ -100,6 +100,24 @@ const float kReverseNorm = noiseNorm2(kReverseCoef);
 const float kJointDecay = std::exp(-kDt / kJointDecayS);
 const float kDropDecay = std::exp(-kDt / kDropDecayS);
 
+// ---- A8: the radio
+constexpr float kRadioHighPassHz = 300.0f, kRadioLowPassHz = 3000.0f;
+constexpr float kRadioHiss = 0.02f, kRadioClick = 0.25f;
+const float kRadioClickDecay = std::exp(-kDt / 0.0015f);
+constexpr float kRadioCutStep = 1.0f / (0.004f * kSampleRateHz);  // an alert cuts in 4 ms
+constexpr float kRadioDuck = 0.708f;                              // 3 dB
+constexpr float kRadioDuckStep = (1.0f - kRadioDuck) / 4.0f;      // a chunk: 12 ms in all
+constexpr float kRadioHeldGain = 0.02f;                           // of the pause fade
+
+// With the radio or the GPWS voice, the mix may not reach the limiter's clamp: what is above the
+// knee is bent toward, and never to, the ceiling.
+constexpr float kFullKnee = 0.9f, kFullCeiling = 0.995f;
+inline float fullKnee(float x) {
+    const float over = std::fabs(x) - kFullKnee;
+    if (over <= 0.0f) return x;
+    return std::copysign(kFullKnee + over / (1.0f + over / (kFullCeiling - kFullKnee)), x);
+}
+
 }  // namespace
 
 AudioSynth::AudioSynth() {
@@ -122,6 +140,35 @@ AudioSynth::AudioSynth() {
     for (float& v : pistonTab_) v /= peak;
     pistonTab_[kTable] = pistonTab_[0];
     sinTab_[kTable] = sinTab_[0];
+
+    // A8: the radio's band, two second-order Butterworth filters (RBJ cookbook).
+    const auto butterworth = [](Biquad& f, float cutHz, bool highPass) {
+        const float w = kTwoPi * cutHz * kDt, c = std::cos(w);
+        const float alpha = std::sin(w) * 0.70710678f;  // sin w / 2Q
+        const float a0 = 1.0f + alpha;
+        f.b1 = (highPass ? -(1.0f + c) : 1.0f - c) / a0;
+        f.b0 = f.b2 = std::fabs(f.b1) * 0.5f;
+        f.a1 = -2.0f * c / a0;
+        f.a2 = (1.0f - alpha) / a0;
+    };
+    butterworth(radio_.high, kRadioHighPassHz, true);
+    butterworth(radio_.low, kRadioLowPassHz, false);
+    radioDuck_.cur = radioDuck_.v = 1.0f;
+}
+
+bool AudioSynth::say(const RadioSpeech& speech) {
+    const unsigned head = speechHead_.load(std::memory_order_relaxed);
+    const unsigned tail = speechTail_.load(std::memory_order_acquire);
+    if (head - tail >= static_cast<unsigned>(kSpeechRing)) return false;
+    // Room for the event too: only this thread fills the ring, so post() below cannot fail.
+    if (ringHead_.load(std::memory_order_relaxed) - ringTail_.load(std::memory_order_acquire) >=
+        static_cast<unsigned>(kRing))
+        return false;
+    speechRing_[head % kSpeechRing] = speech;
+    speechHead_.store(head + 1, std::memory_order_release);
+    AudioEvent e;
+    e.type = AudioEventType::Radio;
+    return post(e);
 }
 
 void AudioSynth::setParams(const AudioParams& p) {
@@ -171,9 +218,11 @@ void AudioSynth::startEvent(const AudioEvent& e) {
         break;
     }
     case AudioEventType::Voice:
+        cutRadio();  // A8: an alert wins
         startVoice(e.clip, e.priority, clampf(finiteOr(e.gain01, 0.8f), 0.0f, 1.0f));
         break;
     case AudioEventType::Tone: {
+        cutRadio();  // A8
         if (e.repeats <= 0 || !(e.durS > 0.0f) || !(e.freqHz > 0.0f)) break;
         int slot = 0;
         bool found = false;
@@ -199,6 +248,8 @@ void AudioSynth::startEvent(const AudioEvent& e) {
         break;
     }
     case AudioEventType::UiClick: clickT_ = 0; break;
+    case AudioEventType::Radio: startRadio(); break;  // A8
+    case AudioEventType::RadioStop: cutRadio(); break;
     }
 }
 
@@ -281,6 +332,11 @@ void AudioSynth::updateChunk() {
     hornGain_ = approach(hornGain_, p.stallHorn ? 1.0f : 0.0f, kFast * 1.2f);
 
     updateAmbient(p, kSlow, kFast);  // S3
+
+    // A8
+    radioGain_ =
+        approach(radioGain_, clampf(finiteOr(p.radioGain01, kRadioGainNormal), 0.0f, 4.0f), kFast);
+    radioHeld_ = p.paused && simGain_ < kRadioHeldGain;
 }
 
 // S3: the smoothed gains and the per-chunk settings of the ground and weather voices.
@@ -456,6 +512,12 @@ void AudioSynth::render(float* out, int n) {
             roarN[e] = noiseNorm(roarC[e]);
         }
         const bool ambient = aimAmbient(1.0f / static_cast<float>(len));  // S3
+        // A8: the duck under the radio.
+        const float duckTgt = radio_.playing && !radio_.cutting ? kRadioDuck : 1.0f;
+        float duck =
+            radioDuck_.cur + clampf(duckTgt - radioDuck_.cur, -kRadioDuckStep, kRadioDuckStep);
+        if (std::fabs(duckTgt - duck) < 1e-3f) duck = duckTgt;
+        radioDuck_.aim(duck, 1.0f / static_cast<float>(len));
 
         for (int s = 0; s < len; ++s) {
             const float noise = nextNoise();
@@ -505,6 +567,9 @@ void AudioSynth::render(float* out, int n) {
                         0.04f * lut(sinTab_, fracf(2.0f * flapPhase_)) + 0.04f * noise);
             }
 
+            const float ducked = radioDuck_.next();  // A8: exactly 1 without a radio
+            mix *= ducked;
+
             // ---- stall horn (continuous reed tone, odd harmonics)
             if (hornGain_ > 0.0f) {
                 hornPhase_ = fracf(hornPhase_ + 460.0f * kDt);
@@ -514,7 +579,7 @@ void AudioSynth::render(float* out, int n) {
             }
 
             // ---- S3: the ground and the weather
-            if (ambient) mix = softKnee(mix + ambientSample());
+            if (ambient) mix = softKnee(mix + ambientSample() * ducked);
 
             mix *= simGain_;
 
@@ -555,6 +620,10 @@ void AudioSynth::render(float* out, int n) {
             // ---- S2 voice callouts (after the sim fade like the alert tones)
             mix += nextVoiceSample();
 
+            // ---- A8: the radio, which fades and waits with the sim voices
+            const bool radioOn = radio_.playing && !radioHeld_;
+            if (radioOn) mix += radioSample() * radioGain_ * simGain_;
+
             // ---- UI click (ignores the pause fade; still follows master volume)
             float click = 0;
             if (clickT_ < 0.03f) {
@@ -563,7 +632,9 @@ void AudioSynth::render(float* out, int n) {
             }
 
             // ---- master volume and a smooth limiter: clamp, then 1.5x - 0.5x^3 (peak exactly 1)
-            float y = clampf((mix + click) * master_, -1.0f, 1.0f);
+            float y = (mix + click) * master_;
+            if (radioOn || voicePlaying_) y = fullKnee(y);  // A8
+            y = clampf(y, -1.0f, 1.0f);
             y = 1.5f * y - 0.5f * y * y * y;
             out[done + s] = y;
         }
@@ -616,6 +687,115 @@ float AudioSynth::nextVoiceSample() {
         return 0.0f;
     }
     return voiceGain_ * static_cast<float>(c[voicePos_++]) / 32768.0f;
+}
+
+// ---- A8: the radio channel ----------------------------------------------------------------------
+
+void AudioSynth::startRadio() {
+    const unsigned tail = speechTail_.load(std::memory_order_relaxed);
+    if (tail == speechHead_.load(std::memory_order_acquire)) return;
+    const RadioSpeech& speech = speechRing_[tail % kSpeechRing];
+    const RadioBank* bank = radioBank_.load();
+    bool alert = voicePlaying_;
+    for (const ToneSlot& t : tones_) alert |= t.active;
+    // The whole speech is checked here, so that no word of it can point outside the bank.
+    if (!alert && bank && radioSpeechSamples(speech, *bank) > 0) {
+        radio_.playing = true;
+        radio_.cutting = false;
+        radio_.bank = bank;
+        radio_.speech = speech;
+        radio_.word = 0;
+        radio_.fade = 1.0f;
+        radio_.high.z1 = radio_.high.z2 = radio_.low.z1 = radio_.low.z2 = 0;
+        enterRadio(RadioStage::Key, kRadioClickSamples);
+    }
+    speechTail_.store(tail + 1, std::memory_order_release);
+}
+
+void AudioSynth::cutRadio() {
+    if (!radio_.playing) return;
+    radio_.cutting = true;
+    if (radioHeld_) radio_.playing = false;  // silent already, and it would not fade while held
+}
+
+void AudioSynth::enterRadio(RadioStage stage, int samples) {
+    radio_.stage = stage;
+    radio_.left = samples;
+    radio_.pos = 0;
+    if (stage == RadioStage::Key || stage == RadioStage::Squelch) radio_.click = kRadioClick;
+}
+
+// The stage after the one that has run out.
+void AudioSynth::nextRadioStage() {
+    RadioChannel& r = radio_;
+    const auto word = [&] { return r.speech.words[static_cast<std::size_t>(r.word)]; };
+    const auto speak = [&] {
+        r.clip = r.bank->clip(word().voice, word().clip);
+        enterRadio(RadioStage::Word, radioClipSamples(r.clip.samples));
+    };
+    switch (r.stage) {
+    case RadioStage::Key: enterRadio(RadioStage::Lead, kRadioHissSamples); break;
+    case RadioStage::Lead:
+    case RadioStage::Gap: speak(); break;
+    case RadioStage::Word:
+        if (++r.word >= r.speech.count || word().gap == RadioGap::Over)
+            enterRadio(RadioStage::Tail, kRadioHissSamples);
+        else
+            enterRadio(RadioStage::Gap, radioGapSamples(word().gap));
+        break;
+    case RadioStage::Tail: enterRadio(RadioStage::Squelch, kRadioClickSamples); break;
+    case RadioStage::Squelch:
+        if (r.word >= r.speech.count)
+            r.playing = false;
+        else
+            enterRadio(RadioStage::Pause, kRadioOverSamples);
+        break;
+    case RadioStage::Pause: enterRadio(RadioStage::Key, kRadioClickSamples); break;
+    }
+}
+
+float AudioSynth::radioSample() {
+    RadioChannel& r = radio_;
+    if (radioBank_.load(std::memory_order_relaxed) != r.bank) {  // taken away: nothing to read
+        r.playing = false;
+        return 0.0f;
+    }
+    float x = 0;
+    if (r.stage != RadioStage::Pause) {
+        radioRng_ ^= radioRng_ << 13;
+        radioRng_ ^= radioRng_ >> 17;
+        radioRng_ ^= radioRng_ << 5;
+        const float noise =
+            static_cast<float>(static_cast<std::int32_t>(radioRng_)) * (1.0f / 2147483648.0f);
+        x = kRadioHiss * noise;
+        if (r.stage == RadioStage::Key || r.stage == RadioStage::Squelch) {
+            x += r.click * noise;
+            r.click *= kRadioClickDecay;
+        } else if (r.stage == RadioStage::Word) {
+            // 8 kHz to the output rate on a straight line between samples, to silence at the end.
+            const std::int64_t at = static_cast<std::int64_t>(r.pos) * kRadioRateHz;
+            const int i = static_cast<int>(at / kSampleRateHz);
+            const float frac = static_cast<float>(at % kSampleRateHz) * kDt;
+            const float a = muLawToS16(r.clip.data[i]);
+            const float b = i + 1 < r.clip.samples ? muLawToS16(r.clip.data[i + 1]) : 0.0f;
+            x += (a + (b - a) * frac) / 32768.0f;
+        }
+    }
+    float y = r.low.next(r.high.next(x));
+    // In the pause the filters ring out; then they are cleared, before they get denormal.
+    if (r.stage == RadioStage::Pause && r.pos >= kRadioWordSamples) {
+        r.high.z1 = r.high.z2 = r.low.z1 = r.low.z2 = 0;
+        y = 0;
+    }
+    ++r.pos;
+    --r.left;
+    while (r.playing && r.left <= 0) nextRadioStage();
+    if (r.cutting) {
+        r.fade -= kRadioCutStep;
+        if (r.fade <= 0.0f) r.playing = false;
+        y *= std::max(r.fade, 0.0f);
+    }
+    return y;
 }
 
 void AudioSynth::renderS16(std::int16_t* out, int n) {

@@ -44,7 +44,8 @@ bool AudioEngine::init(int bufferSamples) {
         return false;
     }
     impl_ = std::make_unique<Impl>();
-    impl_->synth.setVoiceBank(bank_);  // S2
+    impl_->synth.setVoiceBank(bank_);       // S2
+    impl_->synth.setRadioBank(radioBank_);  // A8
     SDL_AudioSpec want;
     SDL_zero(want);
     want.freq = kSampleRateHz;
@@ -110,6 +111,15 @@ unsigned long AudioEngine::callbackCount() const {
 void AudioEngine::setVoiceBank(const VoiceBank* bank) {
     bank_ = bank;
     if (impl_) impl_->synth.setVoiceBank(bank);
+}
+
+void AudioEngine::setRadioBank(const RadioBank* bank) {
+    radioBank_ = bank;
+    if (impl_) impl_->synth.setRadioBank(bank);
+}
+
+bool AudioEngine::say(const RadioSpeech& speech) {
+    return device_ != 0 && impl_->synth.say(speech);
 }
 
 }  // namespace fsim::audio

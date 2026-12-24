@@ -2,14 +2,16 @@
 // S1: procedural audio synthesizer. Pure CPU code with no SDL dependency, so tests and the WAV
 // tool can render offline. Allocation-free after construction.
 //
-// Threading: one producer (the game thread) calls setParams()/post(); one consumer (the audio
-// callback, or a test) calls render*(). setParams uses a mutex the consumer only try_locks, so
-// the callback never blocks; events travel through a lock-free single-producer ring.
+// Threading: one producer (the game thread) calls setParams()/post()/say(); one consumer (the
+// audio callback, or a test) calls render*(). setParams uses a mutex the consumer only
+// try_locks, so the callback never blocks; events travel through a lock-free single-producer
+// ring.
 #include <atomic>
 #include <cstdint>
 #include <mutex>
 
 #include "audio/AudioTypes.h"
+#include "audio/RadioBank.h"
 #include "audio/VoiceBank.h"
 
 namespace fsim::audio {
@@ -29,6 +31,14 @@ public:
     void setVoiceBank(const VoiceBank* bank) { bank_.store(bank); }
     // The clip playing now, -1 when the voice channel is idle (tests).
     int voiceClipPlaying() const { return voicePlaying_ ? static_cast<int>(voiceClip_) : -1; }
+
+    // A8: the voices say() speaks with. As setVoiceBank().
+    void setRadioBank(const RadioBank* bank) { radioBank_.store(bank); }
+    // Queue a radio call, in order with the events. False, and nothing is queued, when there is no
+    // room. A speech the bank cannot play, or that meets an alert, is not started.
+    bool say(const RadioSpeech& speech);
+    // A speech is being played, its fade-out included (tests).
+    bool radioPlaying() const { return radio_.playing; }
 
     // Render n mono samples. Output is finite and within [-1, 1].
     void render(float* out, int n);
@@ -100,6 +110,36 @@ private:
     void startVoice(std::uint8_t clip, std::uint8_t priority, float gain);
     float nextVoiceSample();
 
+    // A8: the radio channel. A speech is a key click, hiss, the words with their gaps, hiss and
+    // the click of the squelch; for the other side all of that again after a pause.
+    enum class RadioStage : std::uint8_t { Key, Lead, Gap, Word, Tail, Squelch, Pause };
+    struct Biquad {
+        float b0 = 0, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+        float z1 = 0, z2 = 0;
+        float next(float x) {
+            const float y = b0 * x + z1;
+            z1 = b1 * x - a1 * y + z2;
+            z2 = b2 * x - a2 * y;
+            return y;
+        }
+    };
+    struct RadioChannel {
+        bool playing = false, cutting = false;
+        const RadioBank* bank = nullptr;
+        RadioSpeech speech;
+        int word = 0;
+        RadioStage stage = RadioStage::Key;
+        int left = 0, pos = 0;  // samples left in the stage, samples into the clip
+        RadioClip clip;
+        float click = 0, fade = 1;
+        Biquad high, low;
+    };
+    void startRadio();
+    void cutRadio();
+    void enterRadio(RadioStage stage, int samples);
+    void nextRadioStage();
+    float radioSample();
+
     // S2 voice channel: one clip at a time, a short queue behind it.
     static constexpr int kVoiceQueue = 4;
     std::atomic<const VoiceBank*> bank_{nullptr};
@@ -118,6 +158,7 @@ private:
     static constexpr int kRing = 64;
     static constexpr int kToneSlots = 4;
     static constexpr int kTable = 1024;
+    static constexpr int kSpeechRing = 4;
 
     // parameters shared with the audio thread
     std::mutex paramMutex_;
@@ -129,6 +170,15 @@ private:
     // event ring
     AudioEvent ring_[kRing];
     std::atomic<unsigned> ringHead_{0}, ringTail_{0};
+
+    // A8: the speeches of the Radio events in the ring, in the same order
+    RadioSpeech speechRing_[kSpeechRing];
+    std::atomic<unsigned> speechHead_{0}, speechTail_{0};
+    std::atomic<const RadioBank*> radioBank_{nullptr};
+    RadioChannel radio_;
+    bool radioHeld_ = false;  // paused and faded out: the speech waits
+    float radioGain_ = 0;
+    Ramp radioDuck_;  // on the engines, the wind and the ambient voices
 
     // tables
     float sinTab_[kTable + 1];
@@ -156,7 +206,8 @@ private:
     int tdNext_ = 0;
     float clickT_ = 1e9f;
     std::uint32_t rng_ = 0x12345678u;
-    std::uint32_t ambRng_ = 0x9E3779B9u;  // S3
+    std::uint32_t ambRng_ = 0x9E3779B9u;    // S3
+    std::uint32_t radioRng_ = 0x6C8E9CF5u;  // A8: its own, as S3's
 };
 
 // Minimal 16-bit mono WAV writer (offline renders). Returns false on IO failure.
