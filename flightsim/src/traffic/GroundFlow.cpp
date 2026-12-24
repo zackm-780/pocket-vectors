@@ -14,10 +14,10 @@ using ground::Way;
 using world::Pt2;
 
 constexpr double kAccelMps2 = 1, kBrakeMps2 = 1, kHardBrakeMps2 = 3;
-constexpr double kThereM = 0.3;          // this close to its stop it is there
-constexpr double kThereTurningM = 0.02;  // ... in an arc, where the last step turns the nose
-constexpr double kLookM = 40;            // beyond braking and the gap, for others in the way
-constexpr double kGapStepM = 4;          // of that look
+constexpr double kThereM = 0.3;                // this close to its stop it is there
+constexpr double kThereTurnRad = degToRad(2);  // ... unless that last bit of an arc turns it more
+constexpr double kLookM = 40;                  // beyond braking and the gap, for others in the way
+constexpr double kGapStepM = 4;                // of that look
 constexpr long kLookEveryTicks = 5;
 constexpr double kMustStepM = 2;    // of the places where one must be able to go
 constexpr double kNetSlackM = 0.5;  // the sampling of one later in the line
@@ -421,8 +421,8 @@ void GroundFlow::Impl::drive(Field& f, int slot, const ground::Discs& discs) {
         0.0, std::clamp(mps, v - kHardBrakeMps2 * kTrafficTickS, v + kAccelMps2 * kTrafficTickS));
     double alongM = std::min(lengthM, s + mps * kTrafficTickS);
     const double aimM = m.path.endMps <= 0 ? std::min(stopM, lengthM) : stopM;
-    const double thereM = m.path.at(alongM).curve == 0 ? kThereM : kThereTurningM;
-    if (aimM >= alongM && aimM - alongM < thereM && mps <= 1) {
+    if (aimM >= alongM && aimM - alongM < kThereM && mps <= 1 &&
+        std::fabs(wrapPi(m.path.at(aimM).headingRad - m.path.at(s).headingRad)) <= kThereTurnRad) {
         alongM = std::min(aimM, lengthM);
         mps = 0;
     }
