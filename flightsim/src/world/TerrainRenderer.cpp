@@ -49,8 +49,13 @@ constexpr char kVertexShader[] =
     "  vColor = aColor;\n"
     "  vNA = p * 0.16 + uNoiseA;\n"
     "  vNB = p * 0.025 + uNoiseB;\n"
-    "  gl_Position = uMvp * vec4(p, 1.0);\n"
-    "}\n";
+    "  gl_Position = uMvp * vec4(p, 1.0);\n";  // closed by kShaderEnd
+
+// W10: what the landing-light variant adds ahead of the closing brace. vRel is the point from the
+// eye in ECEF axes; its declaration goes ahead of main() in both stages.
+constexpr char kLampVarying[] = "varying highp vec3 vRel;\n";
+constexpr char kLampVertex[] = "  vRel = p + uEyeOffset;\n";
+constexpr char kShaderEnd[] = "}\n";
 
 // The fog functions (W4) are pasted after the precision block.
 constexpr char kFragmentHead[] = "#ifdef GL_ES\n"
@@ -124,7 +129,12 @@ constexpr char kFragmentMain[] =
     "  albedo *= 1.0 + uDetail.x * t * (1.0 - water);\n"
     "  float moon = max(dot(n, -uSun), 0.0);\n"  // X4: full moon opposite the sun
     "  vec3 land = albedo * (uAmbient + uDiffuse * ndl + uMoon * moon);\n"
-    "  vec3 sea = uWater * (uAmbient + uDiffuse * 0.25 + uMoon * 0.4);\n"
+    "  vec3 sea = uWater * (uAmbient + uDiffuse * 0.25 + uMoon * 0.4);\n";
+
+// W10: the landing light, on the land only (not the sea).
+constexpr char kLampFragment[] = "  land += albedo * fsimLamp(vRel);\n";
+
+constexpr char kFragmentRest[] =
     "  vec3 rgb = mix(land, sea, water);\n"
     // X4: city lights. Hash-jittered points on a ~160 m 3D lattice (the surface slices through the
     // cells, so spot size and spacing vary naturally), density from the urban share, spot radius
@@ -223,10 +233,18 @@ void TerrainRenderer::setConfig(const TerrainRenderConfig& cfg) {
     selector_.setConfig(cfg.lod);
 }
 
-bool TerrainRenderer::buildProgram(Program& p, const char* noiseGlsl) {
-    const std::string fragment =
-        std::string(kFragmentHead) + fogGlsl() + kFragmentDecls + noiseGlsl + kFragmentMain;
-    if (!p.program.build(gl_, flavor_, kVertexShader, fragment.c_str(),
+bool TerrainRenderer::buildProgram(Program& p, const char* noiseGlsl, bool lamp) {
+    // Without the lamp the sources are the same text as before W10, so by day it costs nothing.
+    std::string vertex = kVertexShader;
+    std::string fragment = std::string(kFragmentHead) + fogGlsl() + kFragmentDecls + noiseGlsl;
+    if (lamp) {
+        vertex.insert(vertex.find("void main()"), kLampVarying);
+        vertex += kLampVertex;
+        fragment += std::string(kLampVarying) + lampGlsl();
+    }
+    vertex += kShaderEnd;
+    fragment += std::string(kFragmentMain) + (lamp ? kLampFragment : "") + kFragmentRest;
+    if (!p.program.build(gl_, flavor_, vertex.c_str(), fragment.c_str(),
                          {"aPos", "aMorph", "aNormal", "aColor"}))
         return false;
     Locations& l = p.loc;
@@ -244,13 +262,18 @@ bool TerrainRenderer::buildProgram(Program& p, const char* noiseGlsl) {
     l.night = p.program.uniform("uNight");  // X4
     l.noiseTex = p.program.uniform("uNoiseTex");
     p.fog.locate(p.program);
+    p.lamp.locate(p.program);  // W10
     return true;
 }
 
 bool TerrainRenderer::init() {
-    if (!buildProgram(procedural_, kNoiseProcedural)) return false;
+    if (!buildProgram(procedural_, kNoiseProcedural, false)) return false;
+    if (!buildProgram(proceduralLamp_, kNoiseProcedural, true))  // W10
+        LOG_WARN("terrain: no landing light on the ground (procedural shader)");
     // X3c: the texture noise (MED). Without it MED falls back to the procedural shader.
-    if (buildProgram(textured_, kNoiseTexture)) {
+    if (buildProgram(textured_, kNoiseTexture, false)) {
+        if (!buildProgram(texturedLamp_, kNoiseTexture, true))  // W10
+            LOG_WARN("terrain: no landing light on the ground (texture shader)");
         const std::vector<uint8_t> table = detailNoiseTable();
         gl_.GenTextures(1, &noiseTex_);
         gl_.BindTexture(gfx::GL_TEXTURE_2D, noiseTex_);
@@ -515,10 +538,14 @@ void TerrainRenderer::render(const gfx::Camera& camera, const Atmosphere* atmosp
     // X3c: MED's texture noise, or the procedural shader (HIGH, and LOW where the noise is off).
     const bool textured =
         cfg_.detailNoise == DetailNoise::Texture && textured_.program.valid() && noiseTex_ != 0;
-    const Program& prog = textured ? textured_ : procedural_;
+    // W10: the variant with the landing light only while it reaches the ground (and if it built).
+    const Program& lampProg = textured ? texturedLamp_ : proceduralLamp_;
+    const bool lampOn = light.lamp.reachesGround && lampProg.program.valid();
+    const Program& prog = lampOn ? lampProg : textured ? textured_ : procedural_;
     loc_ = prog.loc;
     prog.program.use();
     prog.fog.set(gl_, fog);
+    if (lampOn) prog.lamp.set(gl_, light.lamp);  // W10: ECEF axes, as vRel
     if (textured) {
         gl_.ActiveTexture(gfx::GL_TEXTURE0);
         gl_.BindTexture(gfx::GL_TEXTURE_2D, noiseTex_);
