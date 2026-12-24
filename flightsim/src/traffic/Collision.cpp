@@ -121,6 +121,7 @@ AircraftShape aircraftShape(const AircraftProfile& profile) {
     s.lengthM = info.lengthM;
     s.spanM = info.spanM;
     s.midXM = 0.5f * (info.minXM + info.maxXM);
+    s.triangles = info.triangles;
     return s;
 }
 
@@ -232,6 +233,23 @@ Hit playerHit(const TrafficSystem& traffic, const AircraftShape& playerShape,
         // A landing aircraft that runs into the player on the runway is no midair either.
         const bool onGround = a.cur.onGround || cur.onGround;
         return {onGround ? HitKind::OnGround : HitKind::Midair, i, share};
+    }
+    for (int g = 0; g < kMaxParkedGroups; ++g) {
+        const ParkedGroup& group = traffic.parked(g);
+        if (group.count == 0) continue;
+        const double outM = group.radiusM + kOutOfReachM;
+        const double northM = (group.latDeg - cur.latDeg) * mPerDeg;
+        const double eastM = wrap180(group.lonDeg - cur.lonDeg) * mPerDegEast;
+        if (northM * northM + eastM * eastM > outM * outM) continue;
+        if (!cur.onGround && std::fabs(ftToM(group.altMslFt - cur.altMslFt)) > kOutOfReachM)
+            continue;
+        for (int i = 0; i < group.count; ++i) {
+            const ParkedAircraft& a = group.aircraft[static_cast<size_t>(i)];
+            double share = 0;
+            if (sweptHit(from, to, a.pose, a.pose, playerShape, traffic.type(a.typeIndex).shape,
+                         &share))
+                return {HitKind::Parked, -1, fromAlpha + (toAlpha - fromAlpha) * share, g, i};
+        }
     }
     return {};
 }

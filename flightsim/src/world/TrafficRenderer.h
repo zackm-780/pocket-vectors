@@ -1,9 +1,12 @@
 #pragma once
 // A2: the traffic in the 3D view (TRAFFIC.md section 4): one mesh per aircraft kind and gear
 // state (built once, one draw per model) and one batch of point sprites for all the dots and
-// lights. TrafficDrawList.h decides what is drawn. No GL buffer is created or resized per frame.
+// lights. TrafficDrawList.h decides what is drawn. A6: each airport's parked aircraft are one more
+// mesh and draw (ParkedMesh.h). No GL buffer is created or resized per frame: a parked mesh's is
+// filled only when its group has changed.
 
 #include <array>
+#include <cstdint>
 #include <vector>
 
 #include "gfx/Camera.h"
@@ -11,6 +14,7 @@
 #include "gfx/Shader.h"
 #include "world/Atmosphere.h"
 #include "world/ExternalViewModel.h"
+#include "world/ParkedMesh.h"
 #include "world/TrafficDrawList.h"
 
 namespace fsim::world {
@@ -27,9 +31,10 @@ public:
     TrafficRenderer& operator=(const TrafficRenderer&) = delete;
 
     bool init();
-    // The model kind of each traffic type (by type index). Builds the meshes that are still
-    // missing: call at a flight's start, not per frame.
-    void setTypes(const std::vector<ExternalModelKind>& kindByType);
+    // The model kind and wingspan of each traffic type (by type index; no span: the template's).
+    // Builds the meshes that are still missing: call at a flight's start, not per frame.
+    void setTypes(const std::vector<ExternalModelKind>& kindByType,
+                  const std::vector<float>& wingspanMByType = {});
     int typeCount() const { return static_cast<int>(kinds_.size()); }
 
     // Before the clouds: the models, and the sprites of the aircraft a cloud may cover. Nothing to
@@ -37,6 +42,10 @@ public:
     void render(const gfx::Camera& camera, int viewportW, int viewportH,
                 const TrafficDrawInputs& inputs, int maxModels, const Atmosphere& atmosphere,
                 const CloudDeck& clouds, double clockS);
+    // A6: after render(), which starts the frame's stats. A group's mesh is built and uploaded
+    // when its revision has changed: the only time anything is built or allocated here.
+    void renderParked(const gfx::Camera& camera, int viewportH, const traffic::ParkedGroup* groups,
+                      int groupCount, const Atmosphere& atmosphere);
     // After the clouds: the other sprites, without depth writes. A cloud behind them is already
     // drawn, so their half-transparent pixels show it and not the sky.
     void renderAfterClouds(const gfx::Camera& camera);
@@ -55,7 +64,17 @@ private:
         float spanM = 0;
     };
 
+    struct ParkedBuffer {
+        gfx::GLuint vbo = 0;
+        int vertexCount = 0;
+        std::uint32_t revision = 0;  // of the group it was built from
+    };
+
     void buildMesh(ExternalModelKind kind, bool gearDown, std::vector<float>& verts);
+    void upload(ParkedBuffer& buffer, const traffic::ParkedGroup& group);
+    void startModels(const Atmosphere& atmosphere);  // the program and state, until endModels
+    void drawMesh(gfx::GLuint vbo, int vertexCount);
+    void endModels();
     void drawModels(const gfx::Camera& camera, const TrafficDrawInputs& inputs,
                     const Atmosphere& atmosphere);
     void drawSprites(const gfx::Camera& camera, int first, int count, bool writeDepth);
@@ -70,6 +89,10 @@ private:
 
     std::vector<ExternalModelKind> kinds_;
     std::array<std::array<Mesh, 2>, kKinds> meshes_{};  // [kind][gear down]
+    // A6: the gear down templates stay for merging the parked ones.
+    std::array<std::vector<float>, kKinds> templates_;
+    std::vector<ParkedModel> parkedModels_;  // by type index
+    std::array<ParkedBuffer, traffic::kMaxParkedGroups> parked_{};
 
     std::array<gfx::GLuint, kSpriteVboRing> spriteVbos_{};
     int vboNext_ = 0;

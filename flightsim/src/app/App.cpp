@@ -146,6 +146,7 @@ template <class DrawFn> struct HudInset final : HudOverlay {
 void loadTrafficModels(const Paths& paths, const traffic::TrafficSystem& tr,
                        world::TrafficRenderer& renderer) {
     std::vector<world::ExternalModelKind> kinds;
+    std::vector<float> wingspansM;
     for (int i = 0; i < tr.typeCount(); ++i) {
         AircraftProfile profile;
         std::string error;
@@ -156,8 +157,9 @@ void loadTrafficModels(const Paths& paths, const traffic::TrafficSystem& tr,
             LOG_WARN("traffic: %s", error.c_str());
             kinds.push_back(world::ExternalModelKind::Single);
         }
+        wingspansM.push_back(tr.type(i).wingspanM);
     }
-    renderer.setTypes(kinds);
+    renderer.setTypes(kinds, wingspansM);
 }
 
 void printSummary(const Simulation& sim, double simulatedS) {
@@ -956,6 +958,8 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         if (trafficOn && cloudsOn) {
             trafficRenderer.render(camera, w, h, trafficInputs, trafficLimiter.limit(), atmosphere,
                                    clouds.deck(), lightClockS);
+            trafficRenderer.renderParked(camera, h, &sim.traffic().parked(0),  // A6
+                                         traffic::kMaxParkedGroups, atmosphere);
             passEnd(PerfPass::Model);
             trafficMs = perf.passMs[static_cast<int>(PerfPass::Model)];  // added back below
         } else {

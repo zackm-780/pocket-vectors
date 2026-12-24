@@ -1,5 +1,7 @@
 #include "world/TrafficRenderer.h"
 
+#include <algorithm>
+#include <cmath>
 #include <string>
 
 #include "core/Units.h"
@@ -14,8 +16,8 @@ constexpr GLenum kGlOne = 1;
 constexpr GLenum kGlProgramPointSize = 0x8642;  // desktop only; always on in ES2
 constexpr GLenum kGlPointSprite = 0x8861;       // desktop only; always on in ES2
 
-// Three plain paint schemes, by id: white, cream, pale blue.
-constexpr float kTints[3][3] = {{1.0f, 1.0f, 1.0f}, {1.0f, 0.92f, 0.78f}, {0.78f, 0.87f, 1.0f}};
+constexpr double kParkedSpanM = 36;  // an airliner's: parked ones are left out when it ...
+constexpr double kParkedMinPx = 2;   // ... would be narrower on screen than this
 
 // The chase model's flat shading (ExternalView.cpp) with a tint and the airports' fog (in the
 // vertex stage only, so no uniform appears in both stages).
@@ -73,6 +75,8 @@ TrafficRenderer::~TrafficRenderer() {
     for (auto& byGear : meshes_)
         for (Mesh& m : byGear)
             if (m.vbo != 0) gl_.DeleteBuffers(1, &m.vbo);
+    for (ParkedBuffer& b : parked_)
+        if (b.vbo != 0) gl_.DeleteBuffers(1, &b.vbo);
     for (GLuint& vbo : spriteVbos_)
         if (vbo != 0) gl_.DeleteBuffers(1, &vbo);
 }
@@ -103,25 +107,29 @@ bool TrafficRenderer::init() {
     return true;
 }
 
-void TrafficRenderer::setTypes(const std::vector<ExternalModelKind>& kindByType) {
+void TrafficRenderer::setTypes(const std::vector<ExternalModelKind>& kindByType,
+                               const std::vector<float>& wingspanMByType) {
     kinds_ = kindByType;
     if (!ready_) return;
     std::vector<float> verts;  // only while the meshes are built
-    for (const ExternalModelKind kind : kinds_) {
-        buildMesh(kind, false, verts);
-        buildMesh(kind, true, verts);
+    parkedModels_.clear();
+    for (size_t i = 0; i < kinds_.size(); ++i) {
+        const size_t kind = static_cast<size_t>(kinds_[i]);
+        buildMesh(kinds_[i], false, verts);
+        buildMesh(kinds_[i], true, verts);
+        const float meshSpanM = meshes_[kind][1].spanM;
+        const float wingspanM = i < wingspanMByType.size() ? wingspanMByType[i] : meshSpanM;
+        parkedModels_.push_back({&templates_[kind], meshSpanM, wingspanM});
     }
+    for (ParkedBuffer& b : parked_) b.revision = 0;  // the types may mean other aircraft now
 }
 
-// The template's own span and CG height; the draw scales it to the type's span.
+// buildTrafficTemplate's span; the draw scales it to the type's.
 void TrafficRenderer::buildMesh(ExternalModelKind kind, bool gearDown, std::vector<float>& verts) {
     Mesh& m = meshes_[static_cast<size_t>(kind)][gearDown ? 1 : 0];
     if (m.vbo != 0) return;
-    ExternalModelParams p;
-    p.kind = kind;
-    p.engineCount = kind == ExternalModelKind::Single ? 1 : 2;  // one mesh per kind
-    p.gearNorm = gearDown ? 1.0f : 0.0f;
-    const ExternalModelInfo info = buildExternalModel(p, verts);
+    const ExternalModelInfo info = buildTrafficTemplate(kind, gearDown, verts);
+    if (gearDown) templates_[static_cast<size_t>(kind)] = verts;
     m.vertexCount = static_cast<int>(verts.size() / kExternalVertexFloats);
     m.triangles = info.triangles;
     m.spanM = info.spanM;
@@ -171,8 +179,69 @@ void TrafficRenderer::renderAfterClouds(const Camera& camera) {
     lateCount_ = 0;
 }
 
-void TrafficRenderer::drawModels(const Camera& camera, const TrafficDrawInputs& inputs,
-                                 const Atmosphere& atmosphere) {
+void TrafficRenderer::renderParked(const Camera& camera, int viewportH,
+                                   const traffic::ParkedGroup* groups, int groupCount,
+                                   const Atmosphere& atmosphere) {
+    if (!ready_) return;
+    const double tanV = std::tan(camera.vFovRad() * 0.5);
+    const double tanH = tanV * camera.aspect();
+    const double farthestM = kParkedSpanM * trafficFocalPx(camera, viewportH) / kParkedMinPx;
+    const double seenM = std::min<double>(farthestM, atmosphere.fog().visibilityM);
+    const LightParams& light = atmosphere.light();
+    bool started = false;
+    for (int g = 0; g < std::min(groupCount, traffic::kMaxParkedGroups); ++g) {
+        const traffic::ParkedGroup& group = groups[g];
+        if (group.count == 0) continue;
+        const ParkedFrame frame = parkedFrame(group);
+        float t[3];
+        camera.anchorOffset(frame.anchor, t);  // anchor - eye, ECEF axes
+        const Vec3d rel{t[0], t[1], t[2]};
+        // Its sphere against the distance and the four side planes of the view.
+        const Vec3d eye = camera.ecefDirToEye(rel);
+        const double depthM = -eye.z, radiusM = group.radiusM;
+        if (depthM < -radiusM) continue;
+        if (std::fabs(eye.x) - depthM * tanH > radiusM * std::sqrt(1.0 + tanH * tanH)) continue;
+        if (std::fabs(eye.y) - depthM * tanV > radiusM * std::sqrt(1.0 + tanV * tanV)) continue;
+        if (std::sqrt(eye.x * eye.x + eye.y * eye.y + eye.z * eye.z) - radiusM > seenM) continue;
+
+        ParkedBuffer& buffer = parked_[static_cast<size_t>(g)];
+        if (buffer.revision != group.revision) upload(buffer, group);
+        if (buffer.vertexCount == 0) continue;
+        if (!started) startModels(atmosphere);
+        started = true;
+
+        const Mat3d ecefToMesh = transpose(frame.enuToEcef);
+        const Vec3d at = ecefToMesh * rel;
+        const float atMesh[3] = {static_cast<float>(at.x), static_cast<float>(at.y),
+                                 static_cast<float>(at.z)};
+        const Mat4 mv = Mat4::rotationOfTranslated(camera.ecefToEye() * frame.enuToEcef, atMesh);
+        const Mat4 mvp = camera.projection() * mv;
+        const Vec3d sun =
+            ecefToMesh * Vec3d{light.sunDirEcef[0], light.sunDirEcef[1], light.sunDirEcef[2]};
+        gl_.UniformMatrix4fv(uMvp_, 1, 0, mvp.m);
+        gl_.UniformMatrix4fv(uMv_, 1, 0, mv.m);
+        gl_.Uniform3f(uSun_, static_cast<float>(sun.x), static_cast<float>(sun.y),
+                      static_cast<float>(sun.z));
+        gl_.Uniform3f(uTint_, 1, 1, 1);  // in the vertex colours already
+        drawMesh(buffer.vbo, buffer.vertexCount);
+        stats_.triangles += buffer.vertexCount / 3;
+    }
+    if (started) endModels();
+}
+
+void TrafficRenderer::upload(ParkedBuffer& buffer, const traffic::ParkedGroup& group) {
+    std::vector<float> verts;
+    buildParkedMesh(group, parkedModels_.data(), static_cast<int>(parkedModels_.size()), verts);
+    buffer.revision = group.revision;
+    buffer.vertexCount = static_cast<int>(verts.size() / kExternalVertexFloats);
+    if (buffer.vertexCount == 0) return;
+    if (buffer.vbo == 0) gl_.GenBuffers(1, &buffer.vbo);
+    gl_.BindBuffer(GL_ARRAY_BUFFER, buffer.vbo);
+    gl_.BufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(verts.size() * sizeof(float)),
+                   verts.data(), GL_STATIC_DRAW);
+}
+
+void TrafficRenderer::startModels(const Atmosphere& atmosphere) {
     const LightParams& light = atmosphere.light();
     gl_.Enable(GL_DEPTH_TEST);
     gl_.DepthFunc(GL_LEQUAL);
@@ -184,8 +253,29 @@ void TrafficRenderer::drawModels(const Camera& camera, const TrafficDrawInputs& 
     gl_.Uniform3f(uAmbient_, light.ambientRgb[0] + light.moonRgb[0],
                   light.ambientRgb[1] + light.moonRgb[1], light.ambientRgb[2] + light.moonRgb[2]);
     gl_.Uniform3f(uDiffuse_, light.diffuseRgb[0], light.diffuseRgb[1], light.diffuseRgb[2]);
-    constexpr int kStride = kExternalVertexFloats * sizeof(float);
     for (GLuint i = 0; i < 3; ++i) gl_.EnableVertexAttribArray(i);
+}
+
+void TrafficRenderer::drawMesh(GLuint vbo, int vertexCount) {
+    constexpr int kStride = kExternalVertexFloats * sizeof(float);
+    gl_.BindBuffer(GL_ARRAY_BUFFER, vbo);
+    for (GLuint i = 0; i < 3; ++i)
+        gl_.VertexAttribPointer(
+            i, 3, GL_FLOAT, 0, kStride,
+            reinterpret_cast<const void*>(static_cast<size_t>(i) * 3 * sizeof(float)));
+    gl_.DrawArrays(GL_TRIANGLES, 0, vertexCount);
+    ++stats_.drawCalls;
+}
+
+void TrafficRenderer::endModels() {
+    for (GLuint i = 0; i < 3; ++i) gl_.DisableVertexAttribArray(i);
+    gl_.Disable(GL_CULL_FACE);
+}
+
+void TrafficRenderer::drawModels(const Camera& camera, const TrafficDrawInputs& inputs,
+                                 const Atmosphere& atmosphere) {
+    const LightParams& light = atmosphere.light();
+    startModels(atmosphere);
     for (int n = 0; n < list_.modelCount; ++n) {
         const TrafficDrawInput& in =
             inputs[static_cast<size_t>(list_.items[static_cast<size_t>(n)].input)];
@@ -216,25 +306,18 @@ void TrafficRenderer::drawModels(const Camera& camera, const TrafficDrawInputs& 
         const Mat4 mvp = camera.projection() * mv;
         const Vec3d sun =
             ecefToBody * Vec3d{light.sunDirEcef[0], light.sunDirEcef[1], light.sunDirEcef[2]};
-        const float* tint = kTints[in.id % 3];
+        const float* tint = kTrafficTints[in.id % 3];
 
         gl_.UniformMatrix4fv(uMvp_, 1, 0, mvp.m);
         gl_.UniformMatrix4fv(uMv_, 1, 0, mv.m);
         gl_.Uniform3f(uSun_, static_cast<float>(sun.x), static_cast<float>(sun.y),
                       static_cast<float>(sun.z));
         gl_.Uniform3f(uTint_, tint[0], tint[1], tint[2]);
-        gl_.BindBuffer(GL_ARRAY_BUFFER, m.vbo);
-        for (GLuint i = 0; i < 3; ++i)
-            gl_.VertexAttribPointer(
-                i, 3, GL_FLOAT, 0, kStride,
-                reinterpret_cast<const void*>(static_cast<size_t>(i) * 3 * sizeof(float)));
-        gl_.DrawArrays(GL_TRIANGLES, 0, m.vertexCount);
-        ++stats_.drawCalls;
+        drawMesh(m.vbo, m.vertexCount);
         ++stats_.models;
         stats_.triangles += m.triangles;
     }
-    for (GLuint i = 0; i < 3; ++i) gl_.DisableVertexAttribArray(i);
-    gl_.Disable(GL_CULL_FACE);
+    endModels();
 }
 
 // Before the clouds depth is written, so that a second layer behind an aircraft does not paint over

@@ -41,14 +41,17 @@ const char* hitReason(HitKind k);  // the crash reason
 
 struct Hit {
     HitKind kind = HitKind::None;
-    int slot = -1;       // in TrafficSystem::aircraft()
+    int slot = -1;       // in TrafficSystem::aircraft(); -1 for a parked one too
     double atShare = 0;  // of the traffic tick: TrafficSystem::pose(slot, atShare) is the contact
+    // A6: the parked one, traffic.parked(parkedGroup).aircraft[parkedIndex]: its pose is where.
+    int parkedGroup = -1, parkedIndex = -1;
 };
 
 TrafficPose poseOf(const PlayerView& p);
 
 // The first aircraft of the pool the player touches going from prev to cur, while that aircraft
-// goes from pose(slot, fromAlpha) to pose(slot, toAlpha): the same part of the tick.
+// goes from pose(slot, fromAlpha) to pose(slot, toAlpha): the same part of the tick. Then the
+// first of the parked, which stand still.
 Hit playerHit(const TrafficSystem& traffic, const AircraftShape& playerShape,
               const PlayerView& prev, const PlayerView& cur, double fromAlpha = 0,
               double toAlpha = 1);
