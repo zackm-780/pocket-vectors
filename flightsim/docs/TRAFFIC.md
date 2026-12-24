@@ -228,7 +228,9 @@ minutes on its spot departs again. An arrival that finds no way out for 10 s at 
 leaves the runway as it does without taxiways.
 
 **Crossing a runway** needs the book's yes for every pavement on the way, as for a takeoff, and a
-clear way to the other side. The crossing is in the book until the aircraft is off.
+clear way to the other side. The crossing is in the book until the aircraft is off. One that has
+waited 2 minutes for nothing but the book asks before those that came later, and new arrivals leave it
+a gap of 3 minutes. At a busy airport it can still wait up to 9 minutes (KSFO, in the pack run).
 
 **Giving way.** All that move at an airport stand in one order, *the line*. An aircraft may only stop
 where it is out of the way of those before it, so they never wait for each other in a circle. The
@@ -461,3 +463,15 @@ session T5 says otherwise), `radio_chatter = full | key | off` (default `key`),
 Every card adds to one soak test, `tests/traffic/trafficSoakTest.cpp`: hours of sim time with
 several seeds and a scripted player, checking the rules in section 2 every tick. It must finish in
 under 20 s on a desktop.
+
+Taxiing has its own (A6), `tests/traffic/groundAcceptanceTest.cpp`: four made-up airports, two of them
+with runways to cross, and a player on the apron, driving about, parked on taxiway junctions or in the
+air. Two checkers that share no code with the traffic watch it: `flowChecker.h` for the airport's rules,
+`groundChecker.h` for shapes, gaps and deadlocks. CI runs a short part. The whole of it, and an hour
+each at six airports of a real pack:
+
+```bash
+cd build
+FSIM_LONG_TESTS=1 ./flightsim_tests -tc="ground acceptance:*"
+FSIM_PACK=<data dir> ./flightsim_tests -tc="ground acceptance: the real pack" -ns
+```
