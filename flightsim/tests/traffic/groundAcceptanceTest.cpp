@@ -37,10 +37,9 @@ using world::Pt2;
 
 namespace {
 
-constexpr double kDriveKt = 10;  // the driving player
-constexpr double kShortFinalS = 20;
-constexpr double kBesideM =
-    90;  // of a pavement: holding short of it (PlayerIntent)      // an arrival this close to its threshold has the runway
+constexpr double kDriveKt = 10;          // the driving player
+constexpr double kShortFinalS = 20;      // an arrival this close to its threshold has the runway
+constexpr double kBesideM = 90;          // of a pavement: holding short of it (PlayerIntent)
 constexpr double kInFrontM = 60;         // of a standing player
 constexpr double kPlayerSettlesS = 20;   // standing
 constexpr double kInFrontAllowedS = 40;  // for one that stands there after that
@@ -474,8 +473,7 @@ struct Watch {
         inFront(s, a, type, t);
     }
 
-    // Nose, tail, wingtips and middle on a pavement: nobody may then be about to land on it, or
-    // roll toward where it is.
+    // How long its way on the ground takes, and whether it was given another.
     void timeTaxi(Seen& s, FlowPhase phase, double alongM, double t) {
         const auto taxiing = [](FlowPhase p) {
             return p == FlowPhase::TaxiingOut || p == FlowPhase::TaxiingIn;
@@ -508,6 +506,8 @@ struct Watch {
         }
         return false;
     }
+    // Nose, tail, wingtips and middle on a pavement: nobody may then be about to land on it, or
+    // roll toward where it is.
     void crossing(Seen& s, const TrafficAircraft& a, const TrafficType& type, double t) {
         const double hdg = a.cur.headingTrueRad;
         const std::array<std::pair<double, double>, 5> points{
@@ -743,6 +743,7 @@ TEST_CASE("ground acceptance: a player parked on a junction") {
                 << ": " << runs << " runs (" << atRunway << " with the junction at a runway), "
                 << up << " takeoffs, " << stood << " stood in front for over 40 s");
         CHECK(up > 0);
+        CHECK(stood == 0);
     }
 }
 
