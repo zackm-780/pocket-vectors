@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <set>
@@ -221,6 +222,10 @@ struct Watch {
     int heldForArrival = 0;  // held at a crossing with one close on final, and across later
     int stoodInFront = 0;    // episodes of the 40 s rule
     std::string firstInFront;
+    // Ways on the ground driven to their end, out to the runway [0] and in to a spot [1].
+    std::array<double, 2> taxiSumS{}, taxiMostS{};
+    std::array<int, 2> taxis{};
+    int reroutes = 0;
 
     struct Seen {
         std::uint32_t id = 0;
@@ -228,6 +233,8 @@ struct Watch {
         double inFrontSinceS = -1;
         bool counted = false;
         bool held = false;  // at a crossing while one was close on final
+        FlowPhase phase = FlowPhase::Approach;
+        double fromS = -1, alongM = 0;  // of its taxi
     };
     std::array<Seen, kMaxTraffic> was{};
     std::set<std::pair<long, long>> parked;
@@ -461,6 +468,7 @@ struct Watch {
             if (taxiing && m.wait == GroundWait::Released)
                 longestAtCrossingS = std::max(longestAtCrossingS, m.standsS);
         }
+        if (flows) timeTaxi(s, f.phase, m.alongM, t);
         if (taxiing && m.wait == GroundWait::Released && arrivalClose()) s.held = true;
         if (taxiing) crossing(s, a, type, t);
         inFront(s, a, type, t);
@@ -468,6 +476,26 @@ struct Watch {
 
     // Nose, tail, wingtips and middle on a pavement: nobody may then be about to land on it, or
     // roll toward where it is.
+    void timeTaxi(Seen& s, FlowPhase phase, double alongM, double t) {
+        const auto taxiing = [](FlowPhase p) {
+            return p == FlowPhase::TaxiingOut || p == FlowPhase::TaxiingIn;
+        };
+        // A way that starts again (round somebody, to another runway, back to a spot).
+        if (taxiing(s.phase) && taxiing(phase) && (alongM < s.alongM - 1 || phase != s.phase))
+            ++reroutes;
+        const std::size_t way = s.phase == FlowPhase::TaxiingIn ? 1u : 0u;
+        const bool there = way == 0 ? phase == FlowPhase::HoldShort : phase == FlowPhase::AtSpot;
+        if (taxiing(s.phase) && there && s.fromS >= 0) {
+            taxiSumS[way] += t - s.fromS;
+            taxiMostS[way] = std::max(taxiMostS[way], t - s.fromS);
+            ++taxis[way];
+        }
+        // One already under way at the reset doesn't count.
+        if (phase != s.phase) s.fromS = taxiing(phase) && t > 1 ? t : -1;
+        s.phase = phase;
+        s.alongM = alongM;
+    }
+
     // Whether somebody is within 2 NM of landing.
     bool arrivalClose() const {
         for (int i = 0; i < kMaxTraffic; ++i) {
@@ -791,4 +819,82 @@ TEST_CASE("ground acceptance: a crossing waits for the arrival, and is not starv
     CHECK(w.crossings >= 10);
     CHECK(w.heldForArrival > 0);
     CHECK(w.longestAtCrossingS < 600);
+}
+
+// The junction nearest to where(a) that is clear of the runways, facing along one of its ways.
+PlayerView junctionPlayer(const Airport& a, const accept::Field& rw) {
+    const world::LocalFrame frame(a.latDeg, a.lonDeg);
+    const PlayerView apron = standing(a);
+    const Pt2 middle = frame.toLocal({apron.latDeg, apron.lonDeg});
+    const Roads roads(a);
+    int best = -1;
+    double bestM = 1e9;
+    for (const int j : roads.junctions()) {
+        const Pt2 q = roads.at(j);
+        const double awayM = std::hypot(q.eM - middle.eM, q.nM - middle.nM);
+        if (awayM < bestM && !nearPavement(rw, frame.toLatLon(q), kBesideM)) {
+            best = j;
+            bestM = awayM;
+        }
+    }
+    if (best < 0) return apron;
+    const Pt2 at = roads.at(best), to = roads.at(roads.from(best).front());
+    return onGround(a, at, std::atan2(to.eM - at.eM, to.nM - at.nM));
+}
+
+// With FSIM_PACK: an hour at each of the airports with taxiways, in two winds from the apron and
+// once from a junction.
+TEST_CASE("ground acceptance: the real pack" * doctest::skip()) {
+    const char* dir = std::getenv("FSIM_PACK");
+    REQUIRE_MESSAGE(dir != nullptr, "set FSIM_PACK to the pack's data directory");
+    CsvNavDatabase nav;
+    std::string error;
+    REQUIRE_MESSAGE(nav.load(std::string(dir) + "/nav", error), error);
+    terrain::TerrainConfig config;
+    config.cacheMaxBytes = 768u << 20;
+    terrain::TerrainService ground(std::string(dir) + "/terrain", config);
+    REQUIRE_MESSAGE(ground.isOpen(), ground.error());
+    struct Field {
+        const char* ident;
+        double windDeg;
+    };
+    int n = 0;
+    for (const Field field : {Field{"KPDX", 280}, Field{"KOTH", 150}, Field{"KEUG", 340},
+                              Field{"KHIO", 310}, Field{"KSEA", 180}, Field{"KSFO", 290}}) {
+        if (!chosen("FSIM_GROUND_SITE", ++n)) continue;
+        const Airport* ap = nav.findAirport(field.ident);
+        REQUIRE(ap != nullptr);
+        ground.prefetch(ap->latDeg, ap->lonDeg, 40000);
+        ground.update(ap->latDeg, ap->lonDeg);
+        REQUIRE(ground.waitForIdle(300));
+        world::registerAirportFlatten(*ap, ground);
+        for (int run = 0; run < 3; ++run) {
+            if (!chosen("FSIM_GROUND_PART", run + 1)) continue;
+            Watch w(*ap, ground);
+            const double windDeg = std::fmod(field.windDeg + (run == 1 ? 180 : 0), 360);
+            w.start(run == 2 ? junctionPlayer(w.airport(), w.rw) : standing(w.airport()),
+                    static_cast<std::uint32_t>(run + 1), windDeg);
+            std::string served;
+            for (std::size_t r = 0; r < ap->runways.size(); ++r)
+                if (w.h->flow().served(0, static_cast<int>(r)))
+                    served += " " + ap->runways[r].ident;
+            w.run(3600);
+            const auto mean = [&](std::size_t i) {
+                return w.taxis[i] > 0 ? w.taxiSumS[i] / w.taxis[i] : 0.0;
+            };
+            char line[200];
+            std::snprintf(line, sizeof line,
+                          "taxi out %d x %.0f s (most %.0f), in %d x %.0f s (most %.0f), "
+                          "%d new ways",
+                          w.taxis[0], mean(0), w.taxiMostS[0], w.taxis[1], mean(1), w.taxiMostS[1],
+                          w.reroutes);
+            const std::string head = std::string(field.ident) +
+                                     (run == 2 ? " on a junction" : " on the apron") + ", wind " +
+                                     std::to_string(static_cast<int>(windDeg));
+            const std::string found = w.findings();
+            MESSAGE(head << ", served:" << served << "\n  " << w.summary() << "\n  " << line
+                         << found);
+            CHECK_MESSAGE(found.empty(), head);
+        }
+    }
 }
