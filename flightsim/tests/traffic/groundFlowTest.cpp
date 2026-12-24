@@ -633,12 +633,45 @@ TEST_CASE("ground flow: the checker sees what it is there for") {
         s.tick({s.craft(1, p, 0, 0), s.craft(2, {303, 152}, 0, 0)});
         CHECK(s.only(GroundRule::Overlap));
     }
-    SUBCASE("driving at a player who stands") {
+    SUBCASE("stopping too near a player who stands") {
         Staged s;
         World w(s.airport);
         w.player({360, 150});
-        for (int k = 0; k < 120; ++k) s.tick({s.craft(1, {310 + 0.2 * k, 150}, kPi / 2, 2)}, &w.me);
+        for (int k = 0; k <= 50; ++k) s.tick({s.craft(1, {310 + 0.2 * k, 150}, kPi / 2, 2)}, &w.me);
+        CHECK(s.checker.total() == 0);
+        s.tick({s.craft(1, {320, 150}, kPi / 2, 0)}, &w.me);
         CHECK(s.only(GroundRule::TooNearPlayer));
+        // One the player finds standing there is not at fault, nor one that stops at once.
+        Staged found, late;
+        for (int k = 0; k < 100; ++k) found.tick({found.craft(1, {320, 150}, kPi / 2, 0)}, &w.me);
+        CHECK(found.checker.total() == 0);
+        w.player({360, 150}, 0, 3);
+        late.tick({late.craft(1, {318, 150}, kPi / 2, 2)}, &w.me);
+        w.player({360, 150});
+        late.tick({late.craft(1, {318.2, 150}, kPi / 2, 2)}, &w.me);
+        for (int k = 0; k < 100; ++k) late.tick({late.craft(1, {318.4, 150}, kPi / 2, 0)}, &w.me);
+        CHECK(late.checker.total() == 0);
+    }
+    SUBCASE("driving on at a player who stands") {
+        Staged s;
+        World w(s.airport);
+        w.player({360, 150});
+        for (int k = 0; k <= 80; ++k) s.tick({s.craft(1, {330 + 0.2 * k, 150}, kPi / 2, 2)}, &w.me);
+        CHECK(s.only(GroundRule::TooNearPlayer));
+    }
+    SUBCASE("turning off short of a player who stands") {
+        Staged s;
+        World w(s.airport);
+        w.player({360, 150});
+        for (int k = 0; k <= 80; ++k) s.tick({s.craft(1, {310 + 0.2 * k, 150}, kPi / 2, 2)}, &w.me);
+        // 34 m short of them it turns left, on 8 m, and stops further on.
+        for (double turnRad = 0; turnRad < kPi / 2; turnRad += 0.2 / 8)
+            s.tick({s.craft(1, {326 + 8 * std::sin(turnRad), 158 - 8 * std::cos(turnRad)},
+                            kPi / 2 - turnRad, 2)},
+                   &w.me);
+        for (int k = 0; k < 50; ++k) s.tick({s.craft(1, {334, 158 + 0.2 * k}, 0, 2)}, &w.me);
+        s.tick({s.craft(1, {334, 168}, 0, 0)}, &w.me);
+        CHECK_MESSAGE(s.checker.total() == 0, s.checker.report());
     }
     SUBCASE("jump") {
         Staged s;

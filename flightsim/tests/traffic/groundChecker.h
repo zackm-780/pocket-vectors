@@ -19,6 +19,9 @@
 
 namespace fsim::traffic::test {
 
+constexpr long kPlayerSeenTicks = 80;  // 8 s: by then whoever it stands in front of has braked
+constexpr double kPlayerClearM = 4.5;  // between the circles
+
 struct GroundCraft {  // one aircraft as the checker is told of it
     std::uint32_t id = 0;
     TrafficPose pose;
@@ -36,7 +39,7 @@ struct GroundCraft {  // one aircraft as the checker is told of it
 enum class GroundRule { Overlap, TooNearPlayer, Jump, TooFast, Spin, Deadlock, OnStrip, Count };
 inline const char* groundRuleName(GroundRule r) {
     constexpr const char* kNames[] = {"overlap",
-                                      "driving at the player within 60 m",
+                                      "driving at a player who stands",
                                       "jump",
                                       "over 16 kt off the runway",
                                       "heading jump",
@@ -150,7 +153,8 @@ private:
         find(GroundRule::Deadlock, a.id, a.waitsFor);
     }
 
-    // It runs into the player who stands, or keeps driving at one in front of it.
+    // It runs into the player who stands, or drives at one who has stood in front of it, within
+    // its lateral reach, for 8 s: to a stop inside the gap, or on until their circles all but meet.
     void near(const GroundCraft& a, const TrafficPose& prev, const PlayerView& player,
               const AircraftShape& playerShape) {
         const TrafficPose p = poseOf(player);
@@ -163,7 +167,10 @@ private:
             excused_.erase(a.id);
         else if (tick_ - playerMovedTick_ <= 30)
             excused_.insert(a.id);
-        if (player.gsKt > 0.5f) return;
+        if (player.gsKt > 0.5f) {
+            approached_.erase(a.id);
+            return;
+        }
         const bool moves = std::hypot(at.eM - was.eM, at.nM - was.nM) > 0.01;
         if (hit && moves && excused_.count(a.id) == 0) find(GroundRule::Overlap, a.id, 0);
         const double e = them.eM - at.eM, n = them.nM - at.nM;
@@ -172,23 +179,25 @@ private:
             e * std::sin(a.pose.headingTrueRad) + n * std::cos(a.pose.headingTrueRad);
         const double asideM =
             e * std::cos(a.pose.headingTrueRad) - n * std::sin(a.pose.headingTrueRad);
-        const double reachM = 0.5 * (a.spanM + player.wingspanM);
-        const bool toward = apartM < std::hypot(them.eM - was.eM, them.nM - was.nM) - 0.01;
-        long& since = nearSince_[a.id];
-        if (!(toward && apartM < kPlayerGapM - 2 && aheadM > 0 && std::fabs(asideM) < reachM))
-            since = 0;
-        else if (since == 0)
-            since = tick_;
-        // Longer than it takes to come to a stop, or to sweep past in a turn.
-        else if (tick_ - since == 80)
+        const bool inFront = aheadM > 0 && std::fabs(asideM) < 0.5 * (a.spanM + player.wingspanM);
+        const bool seen = tick_ - playerMovedTick_ >= kPlayerSeenTicks;
+        const bool toward = apartM < std::hypot(them.eM - was.eM, them.nM - was.nM) - 1e-3;
+        if (toward) approached_.insert(a.id);
+        const double circlesM =
+            0.5 * std::max<double>(a.spanM, a.shape.lengthM) + 0.5 * player.wingspanM;
+        if (seen && inFront && toward && apartM - circlesM < kPlayerClearM)
+            find(GroundRule::TooNearPlayer, a.id, 0);
+        // It has come to a stand: after driving at the player, not where the player found it.
+        if (a.pose.gsKt > 0.1f || approached_.erase(a.id) == 0) return;
+        if (seen && inFront && !a.done && apartM < kPlayerGapM - 2)
             find(GroundRule::TooNearPlayer, a.id, 0);
     }
 
     world::LocalFrame frame_;
     std::vector<Strip> strips_;
     std::map<std::uint32_t, GroundCraft> last_;
-    std::map<std::uint32_t, long> nearSince_;
-    std::set<std::uint32_t> excused_;  // overlaps with the player that the player made
+    std::set<std::uint32_t> approached_;  // have driven toward the standing player since last still
+    std::set<std::uint32_t> excused_;     // overlaps with the player that the player made
     long playerMovedTick_ = -1000;
     std::array<long, static_cast<std::size_t>(GroundRule::Count)> counts_{};
     std::array<std::string, static_cast<std::size_t>(GroundRule::Count)> first_;

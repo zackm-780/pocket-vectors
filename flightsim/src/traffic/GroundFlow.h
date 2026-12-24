@@ -67,8 +67,8 @@ struct GroundPath {
     // Puts a polyline after what is there, its corners rounded with the radius given for each
     // point, less where there is no room, never under 1.5 m. headingRad: where it points now, null:
     // along the line; when that is elsewhere it first turns round, on an arc of the first point's
-    // radius (2 m at most), onto the line within 20 m. False, and nothing added: a corner of more than 170 degrees or with no room
-    // even for the smallest arc, or too many pieces.
+    // radius (2 m at most), onto the line within 20 m. False, and nothing added: a corner of more
+    // than 170 degrees or with no room even for the smallest arc, or too many pieces.
     bool append(const world::Pt2* points, const double* radiusM, int pointCount,
                 const double* headingRad);
     // Keeps only from the piece that holds fromM up to toM; returns what was taken off the front.

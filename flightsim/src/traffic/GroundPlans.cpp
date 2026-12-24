@@ -112,7 +112,8 @@ double clearAtM(const GroundPath& path, const FieldRunways& runways, std::uint16
     }
 }
 
-// turnedM: up to here it is turning round on its spot, where the margin would keep it there for good.
+// turnedM: up to here it is turning round on its spot, where the margin would keep it there for
+// good.
 bool keepsOffSpots(const Parking& parking, const GroundPath& path, double fromM, double turnedM,
                    double halfSpanM, int ownSpot) {
     for (double s = fromM;; s = std::min(path.lengthM, s + kSpotStepM)) {
