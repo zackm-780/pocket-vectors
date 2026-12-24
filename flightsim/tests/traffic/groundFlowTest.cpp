@@ -792,6 +792,35 @@ TEST_CASE("ground flow: an arrival takes the first exit it can make") {
     CHECK_MESSAGE(w.checker.total() == 0, w.checker.report());
 }
 
+TEST_CASE("ground flow: one that has taxied in turns round and leaves again") {
+    for (const Airport& airport : {kothLikeField(), fsim::testing::kpdxSizedAirport()}) {
+        Scene w(airport);
+        Parking& parking = w.ground->parking(0);
+        int left = 0;
+        for (int spot = 0; spot < parking.spotCount(); ++spot) {
+            const ParkingSpot& s = parking.spot(spot);
+            if (!s.reachable || s.size != SpotSize::Light) continue;
+            // Every other spot taken: it goes to this one.
+            parking.unpark(spot);
+            for (int i = 0; i < parking.spotCount(); ++i) parking.hold(i, i == spot ? 0 : 999);
+            if (!w.ground->findArrival(0, 0, w.light, 150, 20, w.view, *w.plan)) continue;
+            w.ground->start(0, 1, *w.plan, 20, w.view);
+            REQUIRE(w.ground->mover(0).spot == spot);
+            while (!w.ground->arrived(0)) w.ground->tick(0, w.view);
+            const double inRad = w.ground->pose(0).headingTrueRad;
+            w.ground->stop(0);
+            for (int i = 0; i < parking.spotCount(); ++i) parking.hold(i, 0);
+            bool out = false;
+            for (int g = 0; g < w.ground->graph(0).gateCount() && !out; ++g)
+                out = w.ground->planDeparture(spot, g, w.light, w.view, 0, *w.plan);
+            REQUIRE_MESSAGE(out, airport.ident << " spot " << spot);
+            CHECK(std::fabs(wrapPi(w.plan->path.at(0).headingRad - inRad)) < degToRad(1));
+            ++left;
+        }
+        CHECK_MESSAGE(left > 3, airport.ident);
+    }
+}
+
 // ---- among each other ---------------------------------------------------------------------------
 
 TEST_CASE("ground flow: a queue at the hold short point, 30 m apart") {
