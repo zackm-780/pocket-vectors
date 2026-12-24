@@ -147,6 +147,7 @@ bool Simulation::init(const Scenario& scenario, const std::string& aircraftOverr
     accumulatorS_ = 0;
     timeScale_ = 1;  // U4
     nextTraceS_ = 0;
+    solidLandmarks_.reset();  // W9b
     navState_ = NavState{};
     if (!initNavigation(error)) return false;  // N5
 
@@ -414,6 +415,14 @@ double Simulation::takeTrafficTickMaxUs() {
     return us;
 }
 
+// W9b
+bool Simulation::hitObstacle() {
+    if (!solidLandmarks_.update(traffic::poseOf(playerView()), playerShape_, terrain_))
+        return false;
+    model_.crash("hit an obstacle");  // ignored right after a start
+    return model_.state().crashed;
+}
+
 void Simulation::stepOnce() {
     const double simTimeS = model_.state().simTimeS;
     script_.apply(simTimeS, profile_.engineCount, pilot_);
@@ -432,7 +441,10 @@ void Simulation::stepOnce() {
     model_.step(final_, kSimDtS);
     const AircraftState& s = model_.state();
     navState_ = navigator_.update(s, kSimDtS);
-    if (traffic_.enabled() && s.simTimeS > simTimeS) tickTraffic();  // A1: not after a crash
+    const bool struck =
+        solidLandmarks_.active() && s.simTimeS > simTimeS && !s.crashed && hitObstacle();  // W9b
+    if (!struck && traffic_.enabled() && s.simTimeS > simTimeS)
+        tickTraffic();  // A1: not after a crash
     if (trace_.isOpen() && s.simTimeS + 1e-9 >= nextTraceS_) {
         trace_.write(s, navState_, autopilot_.state(), final_);
         nextTraceS_ += kTraceIntervalS;

@@ -50,7 +50,11 @@ New module `src/traffic/`: logic only, no GL, no SDL, no JSBSim. Drawing is in `
 | `PlayerIntent.*`, `RunwayBook.*` | A5a | What the player is doing, who uses which runway when (section 7) |
 | `FlowPaths.*` | A5b | The air paths around a runway, the motions on it, and where an aircraft will be |
 | `AirportFlow.*` | A5b | Arrivals, departures and the pattern (sections 5 to 7) |
-| `TaxiGraph.*`, `GroundFlow.*` | A6 | Taxi routes, parking, parked aircraft |
+| `TaxiGraph.*` | A6 | The taxiways of one airport as a network, where they meet the runways, the shortest ways |
+| `Parking.*`, `ParkedAircraft.h` | A6 | The spots on the aprons and who stands on them |
+| `GroundFlow.*` (`GroundPath.cpp`, `GroundPlans.cpp`) | A6 | Moving on the taxiways and giving way there (section 6) |
+| `AirportGround.*` | A6 | The ground side of `AirportFlow`: which runways the taxiways serve, who taxies where |
+| `ParkedMesh.*` in `src/world/` | A6 | The parked aircraft of an airport as one mesh |
 | `RadioCalls.*`, `RadioQueue.*` | A7, A8 | What is said and when (section 10), the voice clips |
 
 `Simulation` owns one `TrafficSystem` and calls it in `stepOnce()` after the flight model, every
@@ -86,7 +90,8 @@ for moving aircraft plus 8,000 for parked ones *(start)*.
 - One mesh per aircraft kind, shared by every aircraft of that kind, scaled to its span; gear up and
   gear down are two meshes. Nothing is rebuilt in flight.
 - Parked aircraft (A6) are one merged mesh per airport, one draw call: up to 24 aircraft, or as many
-  as fit in 8,000 triangles.
+  as fit in 8,000 triangles. The mesh is made again, in under a millisecond on a desktop, only when
+  one of them changes, which nobody sees (section 6).
 - Beyond the weather's visibility, inside a cloud, or behind the camera: not drawn.
 - When the frame time stays above 28 ms for 3 s, the model limit drops by one (down to 1); it comes
   back up after 10 s under 20 ms. The number of aircraft flying does not change, because that would
@@ -100,7 +105,7 @@ for moving aircraft plus 8,000 for parked ones *(start)*.
 
 | Distance | What happens |
 |---|---|
-| inside 5 NM | Pinned: never removed, never created (except parked, or out of view behind a runway hold) |
+| inside 5 NM | Pinned: never removed, never created (except on a parking spot or behind a runway hold, out of view) |
 | 8–12 NM | New flying aircraft appear here, at a place on their path, outside the view or smaller than 1 px |
 | beyond 15 NM | Removed, unless pinned. The gap between 12 and 15 stops aircraft flickering in and out |
 
@@ -174,8 +179,8 @@ faster, no new aircraft appear at airports; those already flying carry on.
   round. An enroute aircraft that nears the end of its path gets the next stretch of the same line.
   Speed changes at up to 1.5 kt/s in the air; a height change uses the type's
   climb or descent rate. Bank = atan(v² / (g·R)), at most 25°. Pitch = path angle plus the type's
-  attitude for its speed. On the ground: 15 kt on taxiways, 8 kt in turns, 2 m/s² of braking on the
-  runway.
+  attitude for its speed. On the ground: 15 kt on taxiways, about 8 kt in turns, 2 m/s² of braking
+  on the runway.
 - **Wind:** paths are over the ground. Airspeed gives the ground speed with the wind on that leg,
   and the nose points into the wind by the drift angle.
 - **Types** come from the game's own aircraft profiles (`assets/aircraft/*.ini`): span, Vr, Vref,
@@ -193,6 +198,47 @@ faster, no new aircraft appear at airports; those already flying carry on.
   terrain, outside the last 2 NM to the runway, is not used.
 - **Cruise altitudes:** VFR and IFR by direction of flight (magnetic track 0–179 odd thousands,
   180–359 even; VFR plus 500 ft).
+
+### On the ground (A6)
+
+**The network** (`TaxiGraph`) is made from the pack's taxiways when an airport becomes active, about
+1 ms on a desktop at a large airport and spread over a few ticks in flight. Points within 1 m of
+each other are one. What lies inside a runway's strip (its pavement and 15 m on either side) is cut
+out, so no route follows a runway. What is left meets each runway at its *entries*. Holding short is
+60 m from the runway's edge, or farther back where another runway is closer. A taxiway that leads
+across a runway is a link of its own with a hold short point before it.
+
+**Spots** (`Parking`) come from the aprons and from the dead ends of the stands' own taxilanes. There
+are three sizes: 15 m apart for light aircraft, 45 m for airliners, 75 m for heavy ones, each kept
+clear of taxiways, runways and other spots. The way between a spot and its taxiway must be clear of
+the rest, or nobody taxies there. The airport's ident is the seed, so an airport always has the same
+spots. Between 30 and 60 % of them have a parked aircraft, 24 at most, of the types that can use the
+airport.
+
+**Which airports.** A runway end is *served* when an aircraft can taxi from a spot to its start and
+from its exits to a spot, worked out for each type. On an end that is not served, and at an airport
+without taxiways in the pack, everything is as it was before A6 (section 7, *After landing*). There
+are no parked aircraft at an airport without taxiways.
+
+**A departure** starts from a parked aircraft that the player cannot see, or from a free spot out of
+sight. It taxies to the hold short point, waits its turn, asks the runway book and lines up. **An
+arrival** turns off at the first exit it can make once it is slower than 40 kt, taxies to a free spot
+of its size, and becomes one of the parked aircraft when nobody is looking. One that is watched for 3
+minutes on its spot departs again. An arrival that finds no way out for 10 s at the end of its roll
+leaves the runway as it does without taxiways.
+
+**Crossing a runway** needs the book's yes for every pavement on the way, as for a takeoff, and a
+clear way to the other side. The crossing is in the book until the aircraft is off. One that has
+waited 2 minutes for nothing but the book asks before those that came later, and new arrivals leave it
+a gap of 3 minutes. At a busy airport it can still wait up to 9 minutes (KSFO, in the pack run).
+
+**Giving way.** All that move at an airport stand in one order, *the line*. An aircraft may only stop
+where it is out of the way of those before it, so they never wait for each other in a circle. The
+order is first come, first served where two ways meet: two change places when the later one gets there
+first and that is still safe. Each stays 30 m behind the one ahead. Behind this is a net: a ring that
+stands for 10 s is broken by removing one that nobody sees, or by pushing one on at walking pace.
+
+**The player** is not in the line; everybody gives way to them (section 9).
 
 ## 7. The runway book: traffic that fits the player
 
@@ -268,10 +314,11 @@ aircraft came within 0.5 NM and 500 ft of each other, and in 5 the checker could
 reason counted. Those traced were mostly a player turning toward an aircraft, or giving way to one
 that led toward another.
 
-**After landing** (until A6): brake to taxi speed, turn off at a right angle, on the side away from
-a player who watches from beside the runway, and stop 60 m from the edge. An aircraft nobody can see
-(more than 1.5 NM away or behind the player) is removed. One that has been in view for 90 s taxis
-back beside the runway to the hold short point and departs again, when the way is free.
+**After landing** without taxiways (section 6): brake to taxi speed, turn off at a right angle, on
+the side away from a player who watches from beside the runway, and stop 60 m from the edge. An
+aircraft nobody can see (more than 1.5 NM away or behind the player) is removed. One that has been in
+view for 90 s taxis back beside the runway to the hold short point and departs again, when the way is
+free.
 
 **The runway a flight starts on** has no traffic within 5 NM on final, and stays closed to traffic
 until the player has left it or been still for 60 s.
@@ -314,7 +361,11 @@ until the player has left it or been still for 60 s.
   ahead. This is an offset from a path that doesn't change (`GiveWay` in `Conflict.h`), and it goes
   back to nothing after 5 s without a conflict, when the way back is clear. Nobody gives way to a
   player who is on the ground: that is the runway book's job (section 7).
-- **On the ground** (A6) traffic stops when the player is within 60 m ahead of it.
+- **On the ground** (A6) traffic stops 60 m short of a player who is in its way; one whose way passes
+  clear of the player goes on. After 8 s it looks for another way round. When the player has stood
+  still for 20 s and it stands in front of them, it may also turn round, to another entry or back to
+  a spot, so that it does not hold them up. One that has been stopped like this for 60 s and that
+  nobody sees is removed.
 - **Where shown:** on the map page and the mini nav, the 8 nearest within 10 NM as small diamonds
   with the height difference in hundreds of feet (`+05`) and an arrow when climbing or descending.
   In the world view, no labels by default: finding it out of the window is the fun.
@@ -412,3 +463,15 @@ session T5 says otherwise), `radio_chatter = full | key | off` (default `key`),
 Every card adds to one soak test, `tests/traffic/trafficSoakTest.cpp`: hours of sim time with
 several seeds and a scripted player, checking the rules in section 2 every tick. It must finish in
 under 20 s on a desktop.
+
+Taxiing has its own (A6), `tests/traffic/groundAcceptanceTest.cpp`: four made-up airports, two of them
+with runways to cross, and a player on the apron, driving about, parked on taxiway junctions or in the
+air. Two checkers that share no code with the traffic watch it: `flowChecker.h` for the airport's rules,
+`groundChecker.h` for shapes, gaps and deadlocks. CI runs a short part. The whole of it, and an hour
+each at six airports of a real pack:
+
+```bash
+cd build
+FSIM_LONG_TESTS=1 ./flightsim_tests -tc="ground acceptance:*"
+FSIM_PACK=<data dir> ./flightsim_tests -tc="ground acceptance: the real pack" -ns
+```

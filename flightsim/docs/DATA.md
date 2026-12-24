@@ -296,6 +296,15 @@ wmm = WMM2025, epoch used <decimal year>
   buildings, 397 pylons, 88 stacks, 43 bridges, 40 tanks, 28 other. The fullest cell holds 491 (wind
   farm northeast of San Francisco Bay, cell 38.00, -122.00).
 - Packs without this file load unchanged.
+- **In the game (W9b)** each row is drawn as a simple shape and is solid. The size and the turn that
+  the file does not give come from a hash of the position. It stands on the pack's terrain and is
+  `agl_ft` high: where the terrain is coarse, the pack's ground and the file's differ by up to
+  200 m, so its top is not always at `amsl_ft`.
+- Positions can be off by tens of metres, so at start the game leaves out what could be a trap: rows
+  within 60 m of a runway or taxiway, those that reach above a 2° slope from a landing threshold in
+  the last 2 NM, and for an ILS with a glideslope also those that reach above a line 0.7° below it
+  (full scale deflection) in the last 10 NM, both within 150 m of the extended centerline. The log
+  says how many (`obstacles: N near runways left out`): 61 of the 3,857 rows above.
 
 ## 6. `magvar.bin`
 - Header: 8 bytes ASCII `MAGVAR01`, then little-endian `float32 epochYear`, `int16 latMinDeg(-90)`,

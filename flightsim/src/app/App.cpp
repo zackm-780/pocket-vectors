@@ -61,6 +61,7 @@
 #include "world/Atmosphere.h"              // W4
 #include "world/Clouds.h"                  // W7
 #include "world/ExternalView.h"            // V1
+#include "world/Landmarks.h"               // W9b
 #include "world/Precipitation.h"           // W10
 #include "world/Sky.h"                     // W4
 #include "world/TerrainRenderer.h"         // W2
@@ -146,6 +147,7 @@ template <class DrawFn> struct HudInset final : HudOverlay {
 void loadTrafficModels(const Paths& paths, const traffic::TrafficSystem& tr,
                        world::TrafficRenderer& renderer) {
     std::vector<world::ExternalModelKind> kinds;
+    std::vector<float> wingspansM;
     for (int i = 0; i < tr.typeCount(); ++i) {
         AircraftProfile profile;
         std::string error;
@@ -156,8 +158,9 @@ void loadTrafficModels(const Paths& paths, const traffic::TrafficSystem& tr,
             LOG_WARN("traffic: %s", error.c_str());
             kinds.push_back(world::ExternalModelKind::Single);
         }
+        wingspansM.push_back(tr.type(i).wingspanM);
     }
-    renderer.setTypes(kinds);
+    renderer.setTypes(kinds, wingspansM);
 }
 
 void printSummary(const Simulation& sim, double simulatedS) {
@@ -225,7 +228,7 @@ struct FlightHooks {
 
 int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
                 terrain::TerrainService* terrainSvc, Settings& settings, const FlightHooks& hooks,
-                bool startInMenu) {
+                const world::ObstacleDb& obstacles, bool startInMenu) {
     Window window;
     WindowConfig wc;
     wc.width = opt.windowWidth;
@@ -266,13 +269,29 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
     const world::TerrainDebugOverrides dbg = world::readTerrainDebugEnv();
     if (dbg.visibilityKm > 0) atmosphere.setVisibilityM(dbg.visibilityKm * 1000.0f);
     std::unique_ptr<world::TerrainRenderer> terrainRenderer;
+    // W9b: skylines, masts and wind turbines. Without the shaders nothing is drawn, and then
+    // nothing is solid either.
+    world::Landmarks landmarks(window.gl(), window.flavor());
+    const bool landmarksOk = landmarks.init();
+    if (landmarksOk) {
+        landmarks.setObstacles(&obstacles);
+        landmarks.setTerrain(&sim.terrain());
+    } else {
+        LOG_WARN("landmarks: shader failed; none are drawn or solid");
+        sim.setObstacles(nullptr);
+    }
     // X3: the graphics_quality preset (the FSIM_W2_PX_PER_CELL hook still wins for the LOD).
     GraphicsQuality appliedQuality = settings.graphicsQuality;
     auto applyGraphicsQuality = [&]() {
         appliedQuality = settings.graphicsQuality;
+        const RenderQuality rq = renderQualityFor(settings.graphicsQuality);
+        if (landmarksOk) {  // W9b: what is not drawn is not solid
+            landmarks.setConfig({rq.landmarkRangeM, rq.landmarkKinds});
+            sim.setObstacles(&obstacles, rq.landmarkKinds);
+        }
         if (!terrainRenderer) return;
         world::TerrainRenderConfig tc = terrainRenderer->config();
-        applyRenderQuality(renderQualityFor(settings.graphicsQuality), tc);
+        applyRenderQuality(rq, tc);
         if (dbg.pixelsPerCell > 0) tc.lod.pixelsPerCell = dbg.pixelsPerCell;
         terrainRenderer->setConfig(tc);
         LOG_INFO("graphics quality %s: terrain %.1f px/cell, %d uploads/frame, detail %s",
@@ -282,12 +301,12 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
     if (terrainSvc) {
         terrainRenderer =
             std::make_unique<world::TerrainRenderer>(window.gl(), window.flavor(), *terrainSvc);
-        if (terrainRenderer->init()) {
+        if (terrainRenderer->init())
             renderer.setTerrain(terrainRenderer.get());
-            applyGraphicsQuality();
-        } else
+        else
             terrainRenderer.reset();
     }
+    applyGraphicsQuality();
     auto viewState = [&]() {  // W2: the aircraft state, or the debug camera pose
         AircraftState s = sim.aircraft();
         if (dbg.hasCamera) {
@@ -929,6 +948,11 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         airports.render(camera, w, h, lightClockS);  // W5: after the ground; U4: flashers at 1x
         passEnd(PerfPass::Airports);
         const bool cloudsOn = state != AppState::Menu && !mapShown;
+        if (cloudsOn)  // W9b: before the traffic and the clouds, which cover them
+            landmarks.render(camera, h, atmosphere, lightClockS);
+        else
+            landmarks.clearFrame();
+        passEnd(PerfPass::Landmarks);
         // A2: traffic, before the clouds so that a layer covers what is behind it.
         const bool trafficOn = sim.traffic().enabled();
         world::TrafficDrawInputs trafficInputs{};  // also for the map symbols
@@ -941,6 +965,8 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         if (trafficOn && cloudsOn) {
             trafficRenderer.render(camera, w, h, trafficInputs, trafficLimiter.limit(), atmosphere,
                                    clouds.deck(), lightClockS);
+            trafficRenderer.renderParked(camera, h, &sim.traffic().parked(0),  // A6
+                                         traffic::kMaxParkedGroups, atmosphere);
             passEnd(PerfPass::Model);
             trafficMs = perf.passMs[static_cast<int>(PerfPass::Model)];  // added back below
         } else {
@@ -1075,6 +1101,7 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
                 return 1;
             printSummary(sim, sim.aircraft().simTimeS);
             if (terrainRenderer) LOG_INFO("%s", terrainRenderer->stats().summary().c_str());  // W2
+            if (!obstacles.empty()) LOG_INFO("%s", landmarks.stats().summary().c_str());      // W9b
             break;
         }
         window.swap();
@@ -1099,6 +1126,8 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
             perf.drawCalls += trafficRenderer.stats().drawCalls;  // A2
             perf.drawCalls += precipitation.lastDrawCalls();      // W10
             perf.terrainTriangles += trafficRenderer.stats().triangles;
+            perf.drawCalls += landmarks.stats().drawCalls;  // W9b
+            perf.terrainTriangles += landmarks.stats().triangles;
             if (perfSkipFrames > 0) {
                 --perfSkipFrames;
             } else {
@@ -1127,7 +1156,8 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
                          gpuClock.windowTag().c_str(),
                          sim.timeScale());  // X3, X3c: the GPU clock, U4: the time scale
                 if (terrainRenderer)
-                    LOG_INFO("%s", terrainRenderer->stats().summary().c_str());  // W2
+                    LOG_INFO("%s", terrainRenderer->stats().summary().c_str());               // W2
+                if (!obstacles.empty()) LOG_INFO("%s", landmarks.stats().summary().c_str());  // W9b
             }
             shownPerf = frameStats.window();  // X3: the on-screen readout shows the last second
             frameStats.resetWindow();
@@ -1195,8 +1225,16 @@ int App::run() {
         else
             LOG_ERROR("nav database: %s; using the synthetic database", navError.c_str());
     }
+    const bool csvNavLoaded = navDbOwner != nullptr;
     if (!navDbOwner) navDbOwner = std::make_unique<SyntheticNavDb>();
     const NavDatabase& navDb = *navDbOwner;
+    // W9b: the pack's obstacles, less those a position error would put in the way at a runway.
+    // Before sim: it keeps a pointer to them.
+    world::ObstacleDb obstacles;
+    if (csvNavLoaded) {
+        obstacles.load(Paths::join(navDir, "obstacles.csv"));
+        world::removeNearRunways(obstacles, navDb);
+    }
     FlatTerrain terrain;
 
     // W1: with a terrain pack at <data root>/terrain (pack.ini present) use TerrainService, else
@@ -1246,6 +1284,7 @@ int App::run() {
     prepareGround(scenario);
 
     Simulation sim(paths, navDb, terrainQuery);
+    sim.setObstacles(&obstacles);  // W9b
     // X1: weather options from the settings (re-read for each menu-started flight below)
     auto applyWeatherOptions = [&]() {
         sim.setWeatherOptions(
@@ -1356,7 +1395,7 @@ int App::run() {
     }
     const int rc = options_.headless ? runHeadless(sim, options_, terrainSvc.get(), session)
                                      : runWindowed(sim, options_, paths, terrainSvc.get(), settings,
-                                                   hooks, startInMenu);
+                                                   hooks, obstacles, startInMenu);
     session.quit();
     if (rc == 0 && interactiveRun && (!startInMenu || flightBegun)) {  // P3: remember the flight
         rememberFlight();

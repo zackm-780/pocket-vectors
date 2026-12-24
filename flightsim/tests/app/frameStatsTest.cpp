@@ -81,11 +81,13 @@ TEST_CASE("frame stats: the log lines name every pass and only the views that ha
     CHECK(line.find("30.0 fps") == 0);
     CHECK(line.find("terrain 5.0") != std::string::npos);
     CHECK(line.find("swap 26.3") != std::string::npos);
+    CHECK(line.find("airports 0.0 marks 0.0 clouds") != std::string::npos);
     CHECK(line.find("| cockpit clouds") != std::string::npos);
 
     for (int i = 0; i < 10; ++i) s.add(frame(16.7, PerfScene::Chase));
     const std::string table = s.sessionSummary();
     CHECK(table.find("perf session: 40 frames") == 0);
+    CHECK(table.find("airports   marks  clouds") != std::string::npos);
     CHECK(table.find("cockpit clouds") != std::string::npos);
     CHECK(table.find("chase") != std::string::npos);
     CHECK(table.find("map") == std::string::npos);

@@ -1,6 +1,7 @@
 // Who appears, lands, takes off, goes around and leaves. One record per aircraft (the slot of the
 // pool), one per airport. All of an aircraft's plans are made whole before it is committed to them,
-// and at most one is made per tick.
+// and at most one is made per tick. Where the taxiways serve a runway end the driving on the ground
+// is GroundFlow's; who may enter a runway is decided here either way.
 
 #include "traffic/AirportFlow.h"
 
@@ -12,6 +13,7 @@
 #include "core/Geo.h"
 #include "core/Log.h"
 #include "core/Units.h"
+#include "traffic/AirportGround.h"
 #include "traffic/AirportOps.h"
 #include "traffic/FlowPaths.h"
 
@@ -60,9 +62,25 @@ constexpr int kSmallTarget = 3, kMaxLeftovers = 2, kMaxLeftoversBusy = 4;
 constexpr double kGoneFt = 6000;  // ahead of a follower, airborne (RunwayBook)
 constexpr double kTakeoffGapS = 60, kHeavyGapS = 120;
 constexpr float kHeavySpanM = 40;
+// By taxiway.
+constexpr int kQueueSmall = 2, kQueueBusy = 3;            // taxiing out or holding short, by target
+constexpr double kWayFromShare = 0.2, kWayToShare = 0.8;  // of one under way at a reset
+constexpr double kAtSpotS = 180;                          // watched this long, it goes again
+constexpr double kSpotFreeS = 10;                         // between parked ones taken away
+constexpr std::uint32_t kExitTicks = 3;                   // between looks for an exit
+constexpr double kNoExitS = 10;                           // at the end of the roll, without one
+constexpr double kBlockedS = 8, kRerouteS = 10;           // in somebody's way, another way
+constexpr double kTurnRoundS = 20;                        // the player has stood: back is a way too
+constexpr double kGivenUpS = 60;                          // blocked and unseen: gone
+constexpr double kCrossSoonS = 5;                         // before a runway in the way, it asks
+// At a runway: waiting this long for nothing but the book, it goes first. asked: still waiting.
+constexpr double kPatienceS = 120, kAsksS = 5;
+constexpr double kLongGapS = 180;  // ... and new arrivals leave more than a departure's gap
+constexpr double kTaxiStepM = 8;   // along the way of one lining up
 
-constexpr int kPhases = static_cast<int>(FlowPhase::TaxiingBack) + 1;
-constexpr int kClear = 4;  // room(): as far apart as a plan has to be
+constexpr int kPhases = static_cast<int>(FlowPhase::AtSpot) + 1;
+constexpr int kMaxTaken = kMaxTraffic + 1 + kMaxParked;  // places a stop keeps off
+constexpr int kClear = 4;                                // room(): as far apart as a plan has to be
 struct Margin {
     double nm, ft;
 };
@@ -131,6 +149,16 @@ struct Plane : FlowAircraft {
     int tries = 0, best = -1, bestRoom = -1;
     int refused = 0;  // departure paths that were not clear
     FlightTrack track, nextTrack;
+    // By taxiway.
+    bool taxi = false;          // its way on the ground is GroundFlow's
+    std::uint32_t crossId = 0;  // its entry while it crosses a runway
+    double crossM = 0;          // along its way: off that one again
+    // Waiting for a runway and nothing else: since when, when it last asked, and for which.
+    double waitsS = 0, askedS = -kAsksS;
+    std::uint16_t wantsRunways = 0;
+    double clearM = 0;  // arriving: off the runway it landed on
+    double againS = 0;  // when another way may be asked for
+    int spot = -1;      // AtSpot
 };
 
 struct Field : FlowField {
@@ -138,6 +166,7 @@ struct Field : FlowField {
     PlayerIntent intent;
     RunwayBook book;
     double runwayS = 0, makeS = 0;  // when to look again
+    double spotS = 0;               // when a parked one may next be taken away
     int closed = -1;                // the runway the player started on
     double stillS = 0;
 };
@@ -164,6 +193,8 @@ struct AirportFlow::Impl {
     bool planned = false;  // this tick has made its one plan
     AirPath scratch;
     FlightTrack probe, line;
+    AirportGround ground;
+    std::array<GroundObstacle, kMaxTraffic> obstacles{};
 
     // Of the running call.
     TrafficSystem* sys = nullptr;
@@ -172,6 +203,9 @@ struct AirportFlow::Impl {
 
     const PlayerView& player() const { return in->player; }
     Field& fieldOf(const Plane& p) { return fields[static_cast<std::size_t>(p.field)]; }
+    int indexOf(const Field& f) const { return static_cast<int>(&f - fields.data()); }
+    int slotOf(const Plane& p) const { return static_cast<int>(&p - planes.data()); }
+    bool servedEnd(const Field& f, int runway) const { return ground.served(indexOf(f), runway); }
     FlowSite site(const Field& f, int runway, int typeIndex) const {
         return {&f.runways, runway, &sys->type(typeIndex), terrain, cond.surface};
     }
@@ -268,8 +302,13 @@ struct AirportFlow::Impl {
 
     void drop(Plane& p) {
         RunwayBook& book = fieldOf(p).book;
-        for (const std::uint32_t key : {p.bookId, p.nextId, p.depId})
+        for (const std::uint32_t key : {p.bookId, p.nextId, p.depId, p.crossId})
             if (key != 0) book.remove(key);
+        if (p.taxi) ground.flow().stop(slotOf(p));
+        if (p.phase == FlowPhase::AtSpot) {
+            Parking& parking = ground.flow().parking(p.field);
+            if (p.spot >= 0 && parking.heldBy(p.spot) == p.id) parking.hold(p.spot, 0);
+        }
         p = Plane{};
     }
     void remove(Plane& p) {
@@ -284,7 +323,8 @@ struct AirportFlow::Impl {
     }
     std::uint32_t freeKey(Plane& p) {
         for (const std::uint32_t key : {p.id, p.id | kLapBit})
-            if (key != p.bookId && key != p.nextId && key != p.depId && !fieldOf(p).book.find(key))
+            if (key != p.bookId && key != p.nextId && key != p.depId && key != p.crossId &&
+                !fieldOf(p).book.find(key))
                 return key;
         return 0;
     }
@@ -353,8 +393,9 @@ struct AirportFlow::Impl {
             }
         }
         if (p.nextId != 0) f.book.observe(finalEntry(p, p.nextId, p.nextLand, nmToM(99)));
+        if (p.crossId != 0) recordCrossing(p);
         if (p.bookId == 0) return;
-        const double leftS = p.move.durationS - p.moveS;
+        const double leftS = secondsLeft(p);
         BookEntry e = entry(p.runway, p.typeIndex, p.bookId, RunwayRole::OnRunway);
         e.sinceS = p.sinceS;
         switch (p.phase) {
@@ -366,6 +407,11 @@ struct AirportFlow::Impl {
                            : std::max(now + 5, p.land.etaS + p.land.occS);
             break;
         case FlowPhase::Vacating: {
+            if (p.taxi) {  // until clearM, where follow() lets go of it
+                e.etaS = p.land.etaS;
+                e.clearS = now + ground.flow().secondsTo(slotOf(p), p.clearM);
+                break;
+            }
             const Field& at = f;
             const RunwayPos pos = at.runways.position(p.runway, p.pose.latDeg, p.pose.lonDeg);
             const double clearM =
@@ -399,6 +445,25 @@ struct AirportFlow::Impl {
         f.book.observe(e);
     }
 
+    // On a move: what is left of it; on a taxi path: with nothing in the way.
+    double secondsLeft(const Plane& p) const {
+        if (!p.taxi) return p.move.durationS - p.moveS;
+        const int slot = slotOf(p);
+        return ground.flow().secondsTo(slot, ground.flow().path(slot).lengthM);
+    }
+    void recordCrossing(Plane& p) {
+        RunwayBook& book = fieldOf(p).book;
+        const BookEntry* d = book.find(p.crossId);
+        if (d && p.taxi && ground.flow().mover(slotOf(p)).alongM < p.crossM) {
+            BookEntry e = *d;
+            e.clearS = now + ground.flow().secondsTo(slotOf(p), p.crossM);
+            book.observe(e);
+            return;
+        }
+        book.remove(p.crossId);
+        p.crossId = 0;
+    }
+
     // The one place where the phase, the pool's state and the book change together.
     void enter(Plane& p, FlowPhase phase) {
         p.phase = phase;
@@ -408,10 +473,14 @@ struct AirportFlow::Impl {
             (phase == FlowPhase::Rolling && p.touchAndGo))
             state = p.circuit ? TrafficState::Pattern : TrafficState::Arrival;
         if (phase == FlowPhase::Vacating || phase == FlowPhase::Stopped ||
-            phase == FlowPhase::TaxiingBack)
+            phase == FlowPhase::TaxiingBack || phase == FlowPhase::TaxiingOut ||
+            phase == FlowPhase::TaxiingIn)
             state = TrafficState::Taxi;
+        if (phase == FlowPhase::AtSpot) state = TrafficState::Parked;
         sys->setState(p.id, state, now);
-        if ((phase == FlowPhase::Stopped || phase == FlowPhase::Outbound) && p.bookId != 0) {
+        const bool offIt = phase == FlowPhase::Stopped || phase == FlowPhase::Outbound ||
+                           phase == FlowPhase::TaxiingOut || phase == FlowPhase::TaxiingIn;
+        if (offIt && p.bookId != 0) {
             fieldOf(p).book.remove(p.bookId);
             p.bookId = 0;
         }
@@ -431,7 +500,7 @@ struct AirportFlow::Impl {
         p.gearDown = !s.type->retractableGear || upFt < 1000;
         return p;
     }
-    int spots(const Field& f, const Plane* self, std::array<Spot, kMaxTraffic + 1>& out) const {
+    int spots(const Field& f, const Plane* self, std::array<Spot, kMaxTaken>& out) const {
         int n = 0;
         if (player().onGround)
             out[static_cast<std::size_t>(n++)] = {{player().latDeg, player().lonDeg}, kPlayerSpotM};
@@ -439,11 +508,21 @@ struct AirportFlow::Impl {
             if (q.id == 0 || &q == self || &fields[static_cast<std::size_t>(q.field)] != &f)
                 continue;
             TrafficPose at = q.pose;
-            if (q.phase == FlowPhase::Vacating)
-                at = q.move.pose(site(f, q.runway, q.typeIndex), q.move.durationS);
-            else if (q.phase != FlowPhase::Stopped && q.phase != FlowPhase::HoldShort &&
-                     q.phase != FlowPhase::TaxiingBack)
+            if (q.phase == FlowPhase::Vacating) {
+                if (!q.taxi) at = q.move.pose(site(f, q.runway, q.typeIndex), q.move.durationS);
+            } else if (q.phase != FlowPhase::Stopped && q.phase != FlowPhase::HoldShort &&
+                       q.phase != FlowPhase::TaxiingBack && q.phase != FlowPhase::TaxiingOut &&
+                       q.phase != FlowPhase::TaxiingIn && q.phase != FlowPhase::AtSpot) {
                 continue;
+            }
+            out[static_cast<std::size_t>(n++)] = {{at.latDeg, at.lonDeg}, kStoppedClearM};
+        }
+        const int field = indexOf(f);
+        if (!ground.networked(field)) return n;
+        const Parking& parking = ground.flow().parking(field);
+        for (int i = 0; i < parking.spotCount() && n < kMaxTaken; ++i) {
+            if (parking.parkedType(i) < 0) continue;
+            const TrafficPose at = ground.spotPose(field, i);
             out[static_cast<std::size_t>(n++)] = {{at.latDeg, at.lonDeg}, kStoppedClearM};
         }
         return n;
@@ -461,7 +540,14 @@ struct AirportFlow::Impl {
     bool landing(const FlowSite& s, const Field& f, const AirPath& a, double distM, double startS,
                  double limitKt, double gsKt, const Plane* self, Landing& out) const {
         if (!landingMove(s, a.path.sample(a.path.lengthM()), out.move)) return false;
-        std::array<Spot, kMaxTraffic + 1> taken;
+        if (servedEnd(f, s.runway)) {  // off by a taxiway: no stop beside the runway to look for
+            const int type = static_cast<int>(s.type - &sys->type(0));
+            const double offS = ground.exitS(indexOf(f), s.runway, type, out.move);
+            out.etaS = startS + secondsToGo(a.path, distM, a.thrM, limitKt, gsKt);
+            out.occS = pastThresholdS(a, *s.type) + offS;
+            return offS >= 0;
+        }
+        std::array<Spot, kMaxTaken> taken;
         const double endM = out.move.alongM(out.move.durationS);
         const ExitPlan exit =
             chooseExit(s, endM, taken.data(), spots(f, self, taken), exitSide(f, s.runway));
@@ -483,13 +569,31 @@ struct AirportFlow::Impl {
     }
     // While somebody waits to depart, a new plan to land leaves a gap for that in front of it.
     double frontS(const Field& f, int runway, const Plane* self) const {
-        for (const Plane& p : planes)
-            if (p.id != 0 && &p != self && &fields[static_cast<std::size_t>(p.field)] == &f &&
-                (p.phase == FlowPhase::HoldShort || p.phase == FlowPhase::TaxiingBack ||
-                 (p.phase == FlowPhase::LiningUp && p.heldS > kStaleS)) &&
-                f.runways.conflict(p.runway, runway))
+        for (const Plane& p : planes) {
+            if (p.id == 0 || &p == self || &fields[static_cast<std::size_t>(p.field)] != &f)
+                continue;
+            const bool departs = p.phase == FlowPhase::HoldShort ||
+                                 p.phase == FlowPhase::TaxiingBack ||
+                                 (p.phase == FlowPhase::LiningUp && p.heldS > kStaleS);
+            if (waitsToCross(p, runway)) {
+                if (now - p.askedS <= kAsksS && now - p.waitsS > kPatienceS) return kLongGapS;
                 return kDepartureGapS;
+            }
+            if (departs && f.runways.conflict(p.runway, runway)) return kDepartureGapS;
+        }
         return kPlanSlackS;
+    }
+    bool waitsToCross(const Plane& p, int runway) const {
+        if (!p.taxi) return false;
+        const int slot = slotOf(p);
+        const int next = ground.flow().nextCrossing(slot);
+        if (next < 0 || ground.flow().mover(slot).wait != GroundWait::Released) return false;
+        const std::uint16_t bits =
+            ground.flow().path(slot).crossings[static_cast<std::size_t>(next)].runways;
+        const FieldRunways& runways = fields[static_cast<std::size_t>(p.field)].runways;
+        for (int i = 0; i < runways.count(); ++i)
+            if ((bits >> i & 1u) != 0 && conflicts(runways, i, runway)) return true;
+        return false;
     }
     // How clear of everybody else a track stays: kClear when as clear as a plan has to be. playerS:
     // how far along its line the player in the air is looked for.
@@ -736,7 +840,7 @@ struct AirportFlow::Impl {
         const Field& f = fieldOf(p);
         for (const Plane& q : planes) {
             if (q.id == 0 || &q == &p || q.field != p.field) continue;
-            for (const std::uint32_t key : {q.bookId, q.depId}) {
+            for (const std::uint32_t key : {q.bookId, q.depId, q.crossId}) {
                 const BookEntry* e = key ? f.book.find(key) : nullptr;
                 if (e && (e->role == RunwayRole::OnRunway || e->role == RunwayRole::Departing) &&
                     !(e->airborne && e->aheadFt > kGoneFt) && e->clearS > p.land.etaS &&
@@ -806,7 +910,7 @@ struct AirportFlow::Impl {
     void vacate(Plane& p, double fromM) {
         const Field& f = fieldOf(p);
         const FlowSite s = site(p);
-        std::array<Spot, kMaxTraffic + 1> taken;
+        std::array<Spot, kMaxTaken> taken;
         ExitPlan exit =
             chooseExit(s, fromM, taken.data(), spots(f, &p, taken), exitSide(f, p.runway));
         if (!exit.free)  // nowhere is: at the far end
@@ -840,7 +944,22 @@ struct AirportFlow::Impl {
         p.circuit = true;
         enter(p, FlowPhase::Approach);
     }
+    // Lining up: whether it may go on now. Not with the player in the way, and after a long hold
+    // only once the book has been asked again.
+    bool mayGoOn(Plane& p) {
+        if (playerBlocksLineUp(p)) {
+            p.heldS += kTrafficTickS;
+            if (p.nextId != 0) p.nextLand.etaS += kTrafficTickS;
+            return false;
+        }
+        // Its plan is old by now: it asks again like one that waits, once a second.
+        if (p.heldS > kStaleS && !(tickOfSecond(p) && askAgain(p))) return false;
+        p.heldS = 0;
+        return true;
+    }
     void advance(Plane& p) {
+        if (p.taxi) return follow(p);
+        if (p.phase == FlowPhase::AtSpot) return;
         const FlowSite s = site(p);
         const double wasS = p.moveS;
         switch (p.phase) {
@@ -857,18 +976,10 @@ struct AirportFlow::Impl {
         case FlowPhase::Stopped:
         case FlowPhase::HoldShort: return;
         case FlowPhase::LiningUp:
-            if (playerBlocksLineUp(p)) {
-                p.heldS += kTrafficTickS;
-                if (p.nextId != 0) p.nextLand.etaS += kTrafficTickS;
+            if (!mayGoOn(p)) {
                 p.pose.gsKt = 0;
                 return;
             }
-            // Its plan is old by now: it asks again like one that waits, once a second.
-            if (p.heldS > kStaleS && !(tickOfSecond(p) && askAgain(p))) {
-                p.pose.gsKt = 0;
-                return;
-            }
-            p.heldS = 0;
             break;
         case FlowPhase::TaxiingBack:
             // Looked at twice a second, each in its own tick: 4 m at taxi speed.
@@ -905,6 +1016,8 @@ struct AirportFlow::Impl {
                 ++totals.touchAndGoes;
                 p.touchAndGo = true;
                 begin(p, p.takeoff, FlowPhase::Rolling);
+            } else if (!goes && servedEnd(fieldOf(p), p.runway)) {
+                turnOff(p);
             } else if (done) {
                 vacate(p, p.move.alongM(p.move.durationS));
             }
@@ -924,6 +1037,8 @@ struct AirportFlow::Impl {
             p.laps = 0;
             const SurfaceMove::At at = p.move.at(p.moveS);
             begin(p, brakeMove(s, at.xM, at.vMps), FlowPhase::Rolling);
+        } else if (p.rejected && servedEnd(fieldOf(p), p.runway)) {
+            turnOff(p);
         } else if (done) {
             if (p.rejected)
                 vacate(p, p.move.alongM(p.move.durationS));
@@ -934,10 +1049,16 @@ struct AirportFlow::Impl {
 
     // ---- waiting and leaving --------------------------------------------------------------------
 
+    // How far off the centerline one on the ground is.
+    double besideM(const Plane& p) {
+        if (!p.taxi) return std::fabs(p.move.at(p.moveS).yM);
+        return std::fabs(
+            fieldOf(p).runways.position(p.runway, p.pose.latDeg, p.pose.lonDeg).rightM);
+    }
     bool offPavement(const Plane& p) {
         const double clearM =
             fieldOf(p).runways[p.runway].halfWidthM + 0.5 * sys->type(p.typeIndex).wingspanM + 5;
-        return std::fabs(p.move.at(p.moveS).yM) > clearM;
+        return besideM(p) > clearM;
     }
     bool tickOfSecond(const Plane& p) const {
         return (ticks + static_cast<std::uint32_t>(&p - planes.data())) % 10 == 0;
@@ -959,7 +1080,7 @@ struct AirportFlow::Impl {
         if (planned) return false;
         planned = true;
         Field& f = fieldOf(p);
-        const double leftS = p.move.durationS - p.moveS;
+        const double leftS = secondsLeft(p);
         const double rollS = leftS + takeoffS(p, p.takeoff);
         BookEntry e = entry(p.runway, p.typeIndex, p.bookId, RunwayRole::OnRunway);
         e.clearS = now + rollS;
@@ -985,21 +1106,43 @@ struct AirportFlow::Impl {
     void lineUp(Plane& p) {
         Field& f = fieldOf(p);
         const FlowSite s = site(p);
-        const SurfaceMove lu = lineUpMove(s, p.fromM, p.side);
-        const SurfaceMove::At on = lu.at(lu.durationS);
-        SurfaceMove roll;
+        SurfaceMove lu, roll;
+        // Where on the centerline it starts to roll, how fast it is there and how long it takes.
+        double onM = 0, onMps = 0, onS = 0;
+        if (p.taxi) {
+            const GroundPath& way = ground.flow().path(slotOf(p));
+            const Airport& a = *f.airport;
+            const LatLon end =
+                world::LocalFrame(a.latDeg, a.lonDeg).toLatLon(way.at(way.lengthM).at);
+            onM = f.runways.position(p.runway, end.latDeg, end.lonDeg).alongM;
+            onMps = way.endMps;
+            onS = secondsLeft(p);
+        } else {
+            lu = lineUpMove(s, p.fromM, p.side);
+            const SurfaceMove::At on = lu.at(lu.durationS);
+            onM = on.xM;
+            onMps = on.vMps;
+            onS = lu.durationS;
+        }
         // Not while the player is taxiing onto it.
         if (planned || (player().gsKt > 2 && playerOnPavement(f, p.runway, kPlayerEntersS)) ||
-            !takeoffMove(s, on.xM, on.vMps, roll))
+            !takeoffMove(s, onM, onMps, roll))
             return;
         const std::uint32_t key = p.bookId ? p.bookId : freeKey(p);
         BookEntry e = entry(p.runway, p.typeIndex, key, RunwayRole::OnRunway);
-        const double rollS = lu.durationS + takeoffS(p, roll);
+        const double rollS = onS + takeoffS(p, roll);
         e.clearS = now + rollS;
-        if (key == 0 || !f.book.mayTakeOff(e, now, rollS + kPlanSlackS).yes) return;
+        if (key == 0 || !turn(p, static_cast<std::uint16_t>(1u << p.runway)) ||
+            !f.book.mayTakeOff(e, now, rollS + kPlanSlackS).yes)
+            return;
+        if (p.taxi &&
+            !ground.flow().clearTo(slotOf(p), ground.flow().path(slotOf(p)).lengthM, view(f))) {
+            p.askedS = -kAsksS;  // the way is taken: not the runway's turn it waits for
+            return;
+        }
         planned = true;
         const double liftM = roll.alongM(roll.durationS);
-        const double liftS = now + lu.durationS + roll.durationS;
+        const double liftS = now + onS + roll.durationS;
         p.bookId = key;
         bool circuit = !s.type->jet() && f.active && patternAllowed() && rng.uniform() < 0.35;
         circuit = circuit && planCircuit(p, liftM, liftS, 0, kPlayerAheadS);
@@ -1012,7 +1155,9 @@ struct AirportFlow::Impl {
         p.laps = circuit ? 1 + rng.index(4) : 0;
         p.takeoff = roll;
         p.heldS = 0;
-        begin(p, lu, FlowPhase::LiningUp);
+        if (!p.taxi) return begin(p, lu, FlowPhase::LiningUp);
+        ground.flow().release(slotOf(p));  // in the tick of clearTo
+        enter(p, FlowPhase::LiningUp);
     }
     double magVarDeg(const Field& f) const {
         return nav->magVarDeg(f.airport->latDeg, f.airport->lonDeg);
@@ -1053,9 +1198,9 @@ struct AirportFlow::Impl {
     // Whether nobody stands on the next aheadM of a way from fromS.
     bool wayClear(const Plane& p, const SurfaceMove& m, double fromS, double aheadM) {
         const Field& f = fieldOf(p);
-        std::array<Spot, kMaxTraffic + 1> taken;
+        std::array<Spot, kMaxTaken> taken;
         const int n = spots(f, &p, taken);
-        std::array<RunwayPos, kMaxTraffic + 1> on;  // the way's own frame: no spherical sums
+        std::array<RunwayPos, kMaxTaken> on;  // the way's own frame: no spherical sums
         for (std::size_t i = 0; i < static_cast<std::size_t>(n); ++i)
             on[i] = f.runways.position(p.runway, taken[i].at.latDeg, taken[i].at.lonDeg);
         const double toM = std::min(m.lengthM, m.at(fromS).sM + aheadM);
@@ -1119,25 +1264,38 @@ struct AirportFlow::Impl {
     bool playerBlocksLineUp(const Plane& p) {
         if (!player().onGround) return false;
         const Field& f = fieldOf(p);
-        const RunwayEnd& r = f.runways[p.runway];
-        const auto playerM = [&](double atS) {
+        const bool off = besideM(p) > f.runways[p.runway].halfWidthM + 10;
+        if (p.taxi) {
+            const GroundPath& way = ground.flow().path(slotOf(p));
+            const world::LocalFrame frame(f.airport->latDeg, f.airport->lonDeg);
+            return playerOnWay(f, p.runway, off, ground.flow().mover(slotOf(p)).alongM, way.lengthM,
+                               kTaxiStepM, [&](double m) { return frame.toLatLon(way.at(m).at); });
+        }
+        return playerOnWay(f, p.runway, off, p.moveS, p.move.durationS, 2, [&](double atS) {
             const SurfaceMove::At at = p.move.at(atS);
-            const LatLon w = f.runways.at(p.runway, at.xM, at.yM);
+            return f.runways.at(p.runway, at.xM, at.yM);
+        });
+    }
+    // The same for what is left of a way, from and to in whatever it is measured in.
+    template <class Where>
+    bool playerOnWay(const Field& f, int runway, bool off, double from, double to, double step,
+                     const Where& where) const {
+        const auto playerM = [&](double at) {
+            const LatLon w = where(at);
             return greatCircleDistM(w.latDeg, w.lonDeg, player().latDeg, player().lonDeg);
         };
-        const bool off = std::fabs(p.move.at(p.moveS).yM) > r.halfWidthM + 10;
-        if (off && playerM(p.move.durationS) < nmToM(0.3) &&
-            playerOnPavement(f, p.runway, kPullOutS))
-            return true;
-        for (double atS = p.moveS;; atS += 2) {
-            const double s = std::min(atS, p.move.durationS);
-            if (playerM(s) < kStoppedClearM) return true;
-            if (s >= p.move.durationS) return false;
+        if (off && playerM(to) < nmToM(0.3) && playerOnPavement(f, runway, kPullOutS)) return true;
+        for (double at = from;; at += step) {
+            const double here = std::min(at, to);
+            if (playerM(here) < kStoppedClearM) return true;
+            if (here >= to) return false;
         }
     }
     // Once a second for those that wait or leave.
     void wait(Plane& p) {
         if (p.phase == FlowPhase::Outbound) return leave(p);
+        if (p.taxi) return mind(p);
+        if (p.phase == FlowPhase::AtSpot) return atSpot(p);
         const Field& f = fieldOf(p);
         if (p.phase == FlowPhase::Stopped) {
             if (unseen(p.pose)) return remove(p);
@@ -1152,16 +1310,360 @@ struct AirportFlow::Impl {
         lineUp(p);
     }
 
+    // ---- by taxiway ------------------------------------------------------------------------------
+
+    // What GroundFlow needs to know of a field: the player and who stands there off its network.
+    GroundView view(const Field& f) {
+        const world::LocalFrame frame(f.airport->latDeg, f.airport->lonDeg);
+        int n = 0;
+        const auto add = [&](const TrafficPose& at, int typeIndex) {
+            const TrafficType& t = sys->type(typeIndex);
+            obstacles[static_cast<std::size_t>(n++)] = {frame.toLocal({at.latDeg, at.lonDeg}),
+                                                        0.5 *
+                                                            std::max(t.wingspanM, t.shape.lengthM)};
+        };
+        for (int i = 0; i < kMaxTraffic; ++i) {
+            const Plane& p = planes[static_cast<std::size_t>(i)];
+            const TrafficAircraft& a = sys->aircraft()[static_cast<std::size_t>(i)];
+            if (p.id == 0) {
+                if (a.active() && a.placed && a.cur.onGround) add(a.cur, a.typeIndex);
+            } else if (&fields[static_cast<std::size_t>(p.field)] == &f && !p.taxi &&
+                       (p.phase == FlowPhase::Stopped || p.phase == FlowPhase::TaxiingBack ||
+                        p.phase == FlowPhase::HoldShort || p.phase == FlowPhase::Vacating)) {
+                add(p.pose, p.typeIndex);
+            }
+        }
+        return {&player(), now, obstacles.data(), n};
+    }
+
+    // Whether there is a spot for one more arrival of this size; a parked one that nobody sees
+    // makes room when there is none.
+    bool apronRoom(Field& f, int typeIndex) {
+        Parking& parking = ground.flow().parking(indexOf(f));
+        const SpotSize size = spotSizeFor(sys->type(typeIndex));
+        const auto fits = [&](int i) {
+            return parking.spot(i).size == size && parking.spot(i).reachable;
+        };
+        int n = 0;
+        for (int i = 0; i < parking.spotCount(); ++i) n += fits(i) && parking.free(i);
+        for (const Plane& p : planes)
+            n -= p.id != 0 && &fieldOf(p) == &f &&
+                 (p.phase == FlowPhase::Approach || p.phase == FlowPhase::Landing) &&
+                 spotSizeFor(sys->type(p.typeIndex)) == size;
+        if (n > 0) return true;
+        if (now < f.spotS) return false;
+        for (int i = 0; i < parking.spotCount(); ++i) {
+            if (!fits(i) || parking.parkedType(i) < 0 || parking.heldBy(i) != 0 ||
+                !unseen(ground.spotPose(indexOf(f), i)))
+                continue;
+            parking.unpark(i);
+            ground.changed(indexOf(f));
+            f.spotS = now + kSpotFreeS;
+            return n + 1 > 0;
+        }
+        return false;
+    }
+
+    // Out of a parking spot to the hold short point of the runway in use: one parked there that
+    // nobody is looking at, else one that was not there on a free spot. At a reset it is put where
+    // share of the way to the hold short point is behind it.
+    bool taxiOut(Field& f, bool atReset, double share) {
+        const int field = indexOf(f), runway = f.runway;
+        if (conflicts(f.runways, runway, f.closed)) return false;
+        Parking& parking = ground.flow().parking(field);
+        const auto hidden = [&](const TrafficPose& at) {
+            if (!atReset) return unseen(at);
+            return nmFrom(player(), at.latDeg, at.lonDeg) >= mToNm(kPlayerClearM);
+        };
+        const auto usable = [&](int i) {
+            return parking.spot(i).reachable && parking.heldBy(i) == 0 &&
+                   hidden(ground.spotPose(field, i));
+        };
+        std::array<float, kMaxSpots> weight{};
+        float sum = 0;
+        for (int i = 0; i < parking.spotCount(); ++i) {
+            const int type = parking.parkedType(i);
+            if (type < 0 || !ground.canUse(field, runway, type) || !usable(i)) continue;
+            weight[static_cast<std::size_t>(i)] = typeWeight(*f.airport, runway, type);
+            sum += weight[static_cast<std::size_t>(i)];
+        }
+        int spot = -1, typeIndex = -1;
+        if (sum > 0) {
+            double pick = rng.uniform(0, sum);
+            for (int i = 0; i < parking.spotCount() && pick >= 0; ++i) {
+                if (weight[static_cast<std::size_t>(i)] <= 0) continue;
+                spot = i;
+                pick -= weight[static_cast<std::size_t>(i)];
+            }
+            typeIndex = parking.parkedType(spot);
+        } else {
+            typeIndex = pickType(f, runway);
+            if (typeIndex < 0) return false;
+            const SpotSize size = spotSizeFor(sys->type(typeIndex));
+            std::array<int, kMaxSpots> empty{};
+            int n = 0;
+            for (int i = 0; i < parking.spotCount(); ++i)
+                if (parking.spot(i).size == size && parking.free(i) && usable(i))
+                    empty[static_cast<std::size_t>(n++)] = i;
+            if (n == 0) return false;
+            spot = empty[static_cast<std::size_t>(rng.index(n))];
+        }
+
+        const GroundView v = view(f);
+        if (!ground.planDeparture(field, runway, spot, typeIndex, v)) return false;
+        GroundPlan& plan = ground.plan();
+        if (atReset) {
+            plan.startM = share * plan.holdM;
+            for (int i = 0; i < plan.path.crossingCount; ++i) {  // not put into a runway
+                const GroundPath::Crossing& c = plan.path.crossings[static_cast<std::size_t>(i)];
+                if (plan.startM > c.holdM - 1 && plan.startM < c.clearM)
+                    plan.startM = std::max(0.0, c.holdM - 1);
+            }
+        }
+        const TrafficPose pose = ground.planPose(plan);
+        if ((atReset && !hidden(pose)) || !ground.flow().fits(plan, v)) return false;
+        Plane* p = create(f, runway, typeIndex, TrafficState::Taxi, pose);
+        if (!p) return false;
+        p->bookId = 0;
+        parking.unpark(spot);
+        ground.changed(field);
+        startOut(*p, v);
+        return true;
+    }
+    // Sets off on the departure way just asked for.
+    void startOut(Plane& p, const GroundView& v) {
+        p.taxi = true;
+        p.spot = -1;
+        p.turnDeg = 45.0 * (rng.index(5) - 2);
+        ground.flow().start(slotOf(p), p.id, ground.plan(), 0, v);
+        p.pose = ground.flow().pose(slotOf(p));
+        enter(p, FlowPhase::TaxiingOut);
+    }
+
+    // One that stands on its spot: unseen it becomes one of the parked; watched for long, it goes
+    // again.
+    void atSpot(Plane& p) {
+        const int field = p.field;
+        const Field& f = fieldOf(p);
+        Parking& parking = ground.flow().parking(field);
+        if (unseen(p.pose)) return park(p, p.spot);
+        if (now - p.sinceS < kAtSpotS || planned || !f.active || f.runway < 0 ||
+            !ground.canUse(field, f.runway, p.typeIndex) || queueFull(f))
+            return;
+        planned = true;
+        const GroundView v = view(f);
+        if (!ground.planDeparture(field, f.runway, p.spot, p.typeIndex, v)) return;
+        parking.hold(p.spot, 0);
+        if (!ground.flow().fits(ground.plan(), v)) return parking.hold(p.spot, p.id);
+        p.runway = f.runway;
+        startOut(p, v);
+    }
+    // Leaves the pool for a spot: without room among the parked it is just gone.
+    void park(Plane& p, int spot) {
+        const int field = p.field, typeIndex = p.typeIndex;
+        remove(p);
+        if (ground.flow().parking(field).park(spot, typeIndex, &sys->type(0)))
+            ground.changed(field);
+    }
+
+    // Slow enough on a served end: off by a taxiway as soon as there is a way. At the end of the
+    // roll without one for long, off beside the runway as without taxiways.
+    void turnOff(Plane& p) {
+        if (p.moveS < p.move.touchdownS) return;
+        const SurfaceMove::At at = p.move.at(p.moveS);
+        if (at.vMps > ktToMps(kExitKt)) return;
+        const bool atEnd = p.moveS >= p.move.durationS;
+        if (atEnd) p.pose.gsKt = 0;
+        const int slot = slotOf(p);
+        if (!planned && (ticks + static_cast<std::uint32_t>(slot)) % kExitTicks == 0) {
+            planned = true;
+            const GroundView v = view(fieldOf(p));
+            const double mps = atEnd ? 0.0 : at.vMps;
+            if (ground.flow().findArrival(p.field, p.runway, p.typeIndex, at.xM, mps, v,
+                                          ground.plan())) {
+                p.taxi = true;
+                p.clearM = ground.plan().clearM;
+                ground.flow().start(slot, p.id, ground.plan(), mps, v);
+                p.pose = ground.flow().pose(slot);
+                return enter(p, FlowPhase::Vacating);
+            }
+        }
+        if (p.moveS - p.move.durationS < kNoExitS) return;
+        ++totals.noExit;
+        vacate(p, p.move.alongM(p.move.durationS));
+    }
+
+    // One that GroundFlow drives: where it is, and what that makes of it.
+    void follow(Plane& p) {
+        GroundFlow& flow = ground.flow();
+        const int slot = slotOf(p);
+        bool goes = true;
+        if (p.phase == FlowPhase::LiningUp) {
+            goes = mayGoOn(p);
+            flow.halt(slot, !goes);
+        }
+        p.pose = flow.pose(slot);
+        const GroundMover& m = flow.mover(slot);
+        if (p.phase == FlowPhase::TaxiingOut && m.wait == GroundWait::Released &&
+            flow.nextCrossing(slot) < 0) {
+            p.bookId = freeKey(p);
+            enter(p, FlowPhase::HoldShort);
+        } else if (p.phase == FlowPhase::LiningUp && goes && flow.arrived(slot)) {
+            flow.stop(slot);
+            p.taxi = false;
+            p.touchAndGo = false;
+            begin(p, p.takeoff, FlowPhase::Rolling);
+        } else if (p.phase == FlowPhase::Vacating && m.alongM >= p.clearM) {
+            enter(p, FlowPhase::TaxiingIn);
+        } else if (p.phase == FlowPhase::TaxiingIn && flow.arrived(slot)) {
+            const int spot = m.spot;
+            flow.stop(slot);
+            flow.parking(p.field).hold(spot, p.id);
+            p.taxi = false;
+            p.spot = spot;
+            p.pose.gsKt = 0;
+            enter(p, FlowPhase::AtSpot);
+        }
+    }
+
+    // Whether it may ask the book for these runways: somebody who has waited long for one of them
+    // goes first, or the short gaps between arrivals would go to whoever asks in one. One of the
+    // two has to be crossing: between departures nothing changes.
+    bool turn(Plane& p, std::uint16_t runways) {
+        if (now - p.askedS > kAsksS) p.waitsS = now;
+        p.askedS = now;
+        p.wantsRunways = runways;
+        const Field& f = fieldOf(p);
+        const auto crosses = [](const Plane& q) {
+            return q.phase == FlowPhase::TaxiingOut || q.phase == FlowPhase::TaxiingIn;
+        };
+        for (const Plane& q : planes) {
+            if (q.id == 0 || &q == &p || q.field != p.field || now - q.askedS > kAsksS ||
+                now - q.waitsS < kPatienceS || q.waitsS >= p.waitsS || (!crosses(p) && !crosses(q)))
+                continue;
+            for (int i = 0; i < f.runways.count(); ++i)
+                for (int k = 0; k < f.runways.count(); ++k)
+                    if ((q.wantsRunways >> i & 1u) != 0 && (runways >> k & 1u) != 0 &&
+                        conflicts(f.runways, i, k))
+                        return false;
+        }
+        return true;
+    }
+
+    // A runway across its way, shortly before it gets there: the book has to say yes to all of the
+    // pavements, and nobody may be in the way to the far side.
+    void cross(Plane& p) {
+        GroundFlow& flow = ground.flow();
+        const int slot = slotOf(p), next = flow.nextCrossing(slot);
+        if (next < 0 || p.crossId != 0) return;
+        const GroundMover& m = flow.mover(slot);
+        if (m.holdM - m.alongM > kCrossSoonS * m.mps + 1) return;
+        const GroundPath::Crossing c = flow.path(slot).crossings[static_cast<std::size_t>(next)];
+        Field& f = fieldOf(p);
+        const double crossS = flow.secondsTo(slot, c.clearM);
+        const std::uint32_t key = freeKey(p);
+        BookEntry e = entry(p.runway, p.typeIndex, key, RunwayRole::OnRunway);
+        e.clearS = now + crossS;
+        for (int i = 0; i < f.runways.count(); ++i)
+            if ((c.runways >> i & 1u) != 0 &&
+                (playerOnPavement(f, i) || playerOnPavement(f, i, kPlayerEntersS)))
+                return;
+        if (!turn(p, c.runways)) return;
+        e.runway = -1;
+        for (int i = 0; i < f.runways.count(); ++i) {
+            if ((c.runways >> i & 1u) == 0) continue;
+            e.runway = i;
+            if (!f.book.mayTakeOff(e, now, crossS + kPlanSlackS).yes) return;
+        }
+        if (key == 0 || e.runway < 0) return;
+        if (!flow.clearTo(slot, c.clearM, view(f))) {
+            p.askedS = -kAsksS;  // the way is taken: not the runway's turn it waits for
+            return;
+        }
+        if (!f.book.add(e)) return;
+        flow.release(slot);  // in the tick of clearTo
+        p.crossId = key;
+        p.crossM = c.clearM;
+    }
+
+    struct GateAsk {
+        const AirportGround* ground;
+        int field, typeIndex;
+    };
+    static bool gateTakesOff(const void* context, int gate) {
+        const GateAsk& a = *static_cast<const GateAsk*>(context);
+        return a.ground->takesOff(a.field, gate, a.typeIndex);
+    }
+    // Once a second for one GroundFlow drives: the runway before it, and what is wrong.
+    void mind(Plane& p) {
+        if (p.phase == FlowPhase::LiningUp) return;
+        const Field& f = fieldOf(p);
+        if (p.phase == FlowPhase::HoldShort) {
+            if ((!f.active || !inUse(f, p.runway) || now - p.sinceS > kHoldS) && unseen(p.pose))
+                return remove(p);
+            return lineUp(p);
+        }
+        cross(p);
+        GroundFlow& flow = ground.flow();
+        const int slot = slotOf(p), field = p.field;
+        const GroundMover& m = flow.mover(slot);
+        if (p.phase == FlowPhase::TaxiingIn &&
+            nmFrom(player(), p.pose.latDeg, p.pose.lonDeg) > kUnseenNm &&
+            unseen(ground.spotPose(field, m.spot)))
+            return park(p, m.spot);  // far off: straight to its spot
+        const bool inTheWay = m.wait == GroundWait::Player || m.wait == GroundWait::Obstacle;
+        const bool elsewhere =
+            p.phase == FlowPhase::TaxiingOut && (!f.active || !inUse(f, p.runway));
+        const int runway = elsewhere ? f.runway : p.runway;
+        const bool nowhere =
+            elsewhere && (!f.active || runway < 0 || !ground.canUse(field, runway, p.typeIndex));
+        if ((nowhere || (inTheWay && m.standsS > kGivenUpS)) && unseen(p.pose)) return remove(p);
+        const bool held = inTheWay && m.standsS > kBlockedS;
+        if (nowhere || (!elsewhere && !held) || now < p.againS || planned) return;
+        planned = true;
+        p.againS = now + kRerouteS;
+        const GroundView v = view(f);
+        const bool turnRound =
+            held && flow.playerStillS() >= kTurnRoundS && flow.facesPlayer(slot, v);
+        const GateAsk ask{&ground, field, p.typeIndex};
+        if (!flow.reroute(slot, runway, turnRound, v, &gateTakesOff, &ask)) return;
+        p.runway = runway;
+        if (p.crossId != 0) {  // of the old way
+            fieldOf(p).book.remove(p.crossId);
+            p.crossId = 0;
+        }
+        if (p.phase == FlowPhase::TaxiingOut && flow.kind(slot) == GroundKind::Arrival)
+            enter(p, FlowPhase::TaxiingIn);  // turned round: back to a spot
+    }
+
+    // Some that wait for each other: one of them that nobody sees goes, else one is pushed on.
+    void breakRing(int stuck) {
+        GroundFlow& flow = ground.flow();
+        int at = stuck;
+        do {
+            Plane& p = planes[static_cast<std::size_t>(at)];
+            if (unseen(p.pose)) return remove(p);
+            at = sys->slotOf(flow.mover(at).waitsFor);
+        } while (at >= 0 && at != stuck);
+        flow.pushOn(stuck);
+    }
+
     // ---- new aircraft ---------------------------------------------------------------------------
 
-    // Types the runway takes; at a large airport mostly jets.
-    int pickType(const Airport& a, int runway) {
+    // How likely a type is at this runway: 0 when the runway does not take it; at a large airport
+    // mostly jets.
+    float typeWeight(const Airport& a, int runway, int i) const {
         const Runway& r = a.runways[static_cast<std::size_t>(runway)];
+        const TrafficType& t = sys->type(i);
+        if (r.lengthFt < t.minRunwayFt || (t.hardRunwayOnly && !r.hard)) return 0.0f;
+        const bool large = a.type == AirportType::Large;
+        return t.weight * (!large ? 1.0f : t.jet() ? kJetsAtLarge : kLightAtLarge);
+    }
+    // On a served end only those that can taxi there.
+    int pickType(const Field& f, int runway) {
         const auto weight = [&](int i) {
-            const TrafficType& t = sys->type(i);
-            if (r.lengthFt < t.minRunwayFt || (t.hardRunwayOnly && !r.hard)) return 0.0f;
-            const bool large = a.type == AirportType::Large;
-            return t.weight * (!large ? 1.0f : t.jet() ? kJetsAtLarge : kLightAtLarge);
+            const bool cannot = servedEnd(f, runway) && !ground.canUse(indexOf(f), runway, i);
+            return cannot ? 0.0f : typeWeight(*f.airport, runway, i);
         };
         double sum = 0;
         for (int i = 0; i < sys->typeCount(); ++i) sum += weight(i);
@@ -1243,8 +1745,8 @@ struct AirportFlow::Impl {
     }
     bool arrival(Field& f, double resetNm, int ofType = -1) {
         const int runway = arrivalRunway(f);
-        const int typeIndex = runway < 0 ? -1 : ofType >= 0 ? ofType : pickType(*f.airport, runway);
-        if (typeIndex < 0) return false;
+        const int typeIndex = runway < 0 ? -1 : ofType >= 0 ? ofType : pickType(f, runway);
+        if (typeIndex < 0 || (servedEnd(f, runway) && !apronRoom(f, typeIndex))) return false;
         const TrafficType& t = sys->type(typeIndex);
         const FlowSite s = site(f, runway, typeIndex);
         const bool circuit = resetNm <= 0 && !t.jet() && patternAllowed() &&
@@ -1288,10 +1790,11 @@ struct AirportFlow::Impl {
         record(*p);
         return true;
     }
-    // At the hold short point, with a way out worked out.
+    // At the hold short point, with a way out worked out; on a served end from a parking spot.
     bool departure(Field& f, bool atReset) {
         const int runway = f.runway;
-        const int typeIndex = pickType(*f.airport, runway);
+        if (servedEnd(f, runway)) return taxiOut(f, atReset, 1);
+        const int typeIndex = pickType(f, runway);
         if (typeIndex < 0 || conflicts(f.runways, runway, f.closed)) return false;
         const FlowSite s = site(f, runway, typeIndex);
         const int side = apronSide(f.runways, runway);
@@ -1322,7 +1825,7 @@ struct AirportFlow::Impl {
     }
     // At a reset: one that has just taken off.
     bool climbOut(Field& f) {
-        const int typeIndex = pickType(*f.airport, f.runway);
+        const int typeIndex = pickType(f, f.runway);
         if (typeIndex < 0) return false;
         const FlowSite s = site(f, f.runway, typeIndex);
         SurfaceMove roll;
@@ -1345,11 +1848,11 @@ struct AirportFlow::Impl {
     }
     // At a reset: one that has landed and left the runway.
     bool parked(Field& f) {
-        const int typeIndex = pickType(*f.airport, f.runway);
+        const int typeIndex = pickType(f, f.runway);
         if (typeIndex < 0) return false;
         const FlowSite s = site(f, f.runway, typeIndex);
         const double fromM = 0.5 * f.runways[f.runway].endM;
-        std::array<Spot, kMaxTraffic + 1> taken;
+        std::array<Spot, kMaxTaken> taken;
         const ExitPlan exit =
             chooseExit(s, fromM, taken.data(), spots(f, nullptr, taken), exitSide(f, f.runway));
         const SurfaceMove m = vacateMove(s, fromM, exit.rollOnM, exit.side);
@@ -1375,10 +1878,18 @@ struct AirportFlow::Impl {
     static int of(const std::array<int, kPhases>& n, FlowPhase phase) {
         return n[static_cast<std::size_t>(phase)];
     }
-    // Aircraft that count against the target: all that are not on their way out.
+    // Aircraft that count against the target: all that are not on their way out or in.
     int busyAt(const Field& f) const {
         const std::array<int, kPhases> n = phasesAt(f);
-        return std::accumulate(n.begin(), n.end(), 0) - of(n, FlowPhase::Outbound);
+        return std::accumulate(n.begin(), n.end(), 0) - of(n, FlowPhase::Outbound) -
+               of(n, FlowPhase::TaxiingIn) - of(n, FlowPhase::AtSpot);
+    }
+    // Those on their way to the runway of a served end, and at it: whether that is enough.
+    bool queueFull(const Field& f) const {
+        const std::array<int, kPhases> n = phasesAt(f);
+        return of(n, FlowPhase::TaxiingOut) + of(n, FlowPhase::HoldShort) +
+                   of(n, FlowPhase::TaxiingBack) >=
+               (f.target <= kSmallTarget ? kQueueSmall : kQueueBusy);
     }
     // Those left standing beside the runway, and those on their way to a full stop.
     int leftovers(const Field& f) const {
@@ -1387,25 +1898,29 @@ struct AirportFlow::Impl {
             if (p.id == 0 || &fields[static_cast<std::size_t>(p.field)] != &f) continue;
             const bool landing = p.phase == FlowPhase::Approach || p.phase == FlowPhase::Landing;
             n += (landing && p.laps == 0) || p.phase == FlowPhase::Vacating ||
-                 (p.phase == FlowPhase::Stopped && now - p.sinceS > kSeenS);
+                 (p.phase == FlowPhase::Stopped && now - p.sinceS > kSeenS) ||
+                 p.phase == FlowPhase::TaxiingIn || p.phase == FlowPhase::AtSpot;
         }
         return n;
     }
     void make() {
         if (in->timeScale >= 4) return;
         for (Field& f : fields) {
-            if (!f.airport || !f.active || f.runway < 0 || now < f.makeS || busyAt(f) >= f.target)
+            if (!f.airport || !f.active || f.runway < 0 || now < f.makeS || busyAt(f) >= f.target ||
+                ground.opening(indexOf(f)))
                 continue;
             planned = true;
             const std::array<int, kPhases> n = phasesAt(f);
             const int coming = of(n, FlowPhase::Approach) + of(n, FlowPhase::Landing);
             const int holding = of(n, FlowPhase::HoldShort) + of(n, FlowPhase::TaxiingBack);
-            const int going = holding + of(n, FlowPhase::LiningUp) + of(n, FlowPhase::Rolling);
+            const int going = holding + of(n, FlowPhase::TaxiingOut) + of(n, FlowPhase::LiningUp) +
+                              of(n, FlowPhase::Rolling);
             // One place is kept for a departure; otherwise about one of each.
             const int most = f.target <= kSmallTarget ? kMaxLeftovers : kMaxLeftoversBusy;
             const bool arrive = leftovers(f) < most && (f.target == 1 || coming < f.target - 1) &&
                                 (coming <= going || rng.uniform() < 0.5);
-            const bool made = arrive ? arrival(f, 0) : holding == 0 && departure(f, false);
+            const bool room = servedEnd(f, f.runway) ? !queueFull(f) : holding == 0;
+            const bool made = arrive ? arrival(f, 0) : room && departure(f, false);
             f.makeS = now + (made ? rng.uniform(kMakeMinS, kMakeMaxS) : kRetryS);
             return;
         }
@@ -1414,13 +1929,15 @@ struct AirportFlow::Impl {
         const auto wanted = [&] { return busyAt(f) < f.target; };
         const bool requestedHere = f.airport == requested && requestedArrivals > 0;
         // Each from close in outwards. Those asked for are one type, so that they fit in a row.
-        const int type = requestedHere ? pickType(*f.airport, f.runway) : -1;
+        const int type = requestedHere ? pickType(f, f.runway) : -1;
         for (int i = 0; i < (requestedHere ? requestedArrivals : 1) && wanted(); ++i)
             for (double nm = requestedHere ? 4 : 5; nm <= (requestedHere ? 16 : 13); nm += 0.5)
                 if (arrival(f, nm, type)) break;
         if (wanted()) departure(f, true);
+        if (wanted() && servedEnd(f, f.runway) && f.target > kSmallTarget)
+            taxiOut(f, true, rng.uniform(kWayFromShare, kWayToShare));  // and one under way
         if (wanted()) climbOut(f);
-        if (wanted()) parked(f);
+        if (wanted() && !servedEnd(f, f.runway)) parked(f);
         for (int i = 0; i < 4 && wanted() && !requestedHere; ++i)
             if (arrival(f, 0)) break;
     }
@@ -1460,7 +1977,7 @@ struct AirportFlow::Impl {
         for (const Plane& p : planes)
             if (p.id != 0 && &fieldOf(p) == &f) sys->setAirportInactive(p.id, !active);
     }
-    void look() {
+    void look(bool atReset) {
         lookS = now + kLookS;
         std::array<const Airport*, TrafficSystem::kMaxNearFields> near{};
         const int n = sys->fieldsNear(player().latDeg, player().lonDeg, kActiveNm, near.data(),
@@ -1496,7 +2013,10 @@ struct AirportFlow::Impl {
             const bool active = f.airport == want[0] || f.airport == want[1];
             if (active != f.active) setActive(f, active);
             const std::array<int, kPhases> n = phasesAt(f);
-            if (!f.active && std::accumulate(n.begin(), n.end(), 0) == 0) f = Field{};
+            if (!f.active && std::accumulate(n.begin(), n.end(), 0) == 0) {
+                ground.close(indexOf(f), *sys);
+                f = Field{};
+            }
         }
         for (const Airport* a : want) {
             if (!a || findField(a)) continue;
@@ -1507,6 +2027,7 @@ struct AirportFlow::Impl {
             f->runways.build(*a);
             f->book.reset(&f->runways);
             f->makeS = now + rng.uniform(0, 10);
+            ground.open(indexOf(*f), *a, f->runways, *sys, *terrain, cond.surface, atReset);
         }
         for (Field& f : fields)
             if (f.airport) f.target = targetFor(*f.airport);
@@ -1544,6 +2065,7 @@ struct AirportFlow::Impl {
     void restart(std::uint32_t newSeed) {
         for (Plane& p : planes) p = Plane{};
         for (Field& f : fields) f = Field{};
+        ground.reset(*sys, player());
         totals = {};
         seed = newSeed;
         rng = TrafficRng(seed ^ 0xA1B0F10Cu);
@@ -1551,7 +2073,7 @@ struct AirportFlow::Impl {
         primary = nullptr;
         lookS = now;
         forcedUntilS = now + kForcedS;
-        look();
+        look(true);
         for (Field& f : fields) {
             if (!f.airport) continue;
             watch(f);
@@ -1561,6 +2083,7 @@ struct AirportFlow::Impl {
         }
         for (Field& f : fields)
             if (f.airport && f.active && f.runway >= 0) fill(f);
+        ground.publish(*sys, ticks);
     }
     // The pose for the coming tick and, in the air, where the path takes it: a turn shows there.
     void drive(const Plane& p) {
@@ -1580,9 +2103,12 @@ struct AirportFlow::Impl {
         planned = false;
         ++ticks;
         sweep();
-        if (now >= lookS) look();
+        if (now >= lookS) look(false);
+        ground.step(*sys);
         for (Field& f : fields)
             if (f.airport) watch(f);
+        for (Field& f : fields)
+            if (ground.ready(indexOf(f))) ground.flow().tick(indexOf(f), view(f));
         const auto due = [&](int i) { return (ticks + static_cast<std::uint32_t>(i)) % 10 == 0; };
         for (int i = 0; i < kMaxTraffic; ++i) {
             Plane& p = planes[static_cast<std::size_t>(i)];
@@ -1613,18 +2139,25 @@ struct AirportFlow::Impl {
                 wait(p);
             }
         }
+        if (ticks % 10 == 5) {
+            for (int i = 0; i < kMaxFlowFields; ++i) {
+                const int stuck = ground.ready(i) ? ground.flow().ring(i) : -1;
+                if (stuck >= 0) breakRing(stuck);
+            }
+        }
         if (!planned) make();
         for (const Plane& p : planes) {
             if (p.id == 0) continue;
             drive(p);
         }
+        ground.publish(*sys, ticks);
     }
 };
 
 const char* flowPhaseName(FlowPhase phase) {
-    static constexpr const char* kNames[] = {"approach", "landing",    "vacating",
-                                             "stopped",  "hold short", "lining up",
-                                             "rolling",  "outbound",   "taxiing back"};
+    static constexpr const char* kNames[] = {
+        "approach", "landing",  "vacating",     "stopped",     "hold short", "lining up",
+        "rolling",  "outbound", "taxiing back", "taxiing out", "taxiing in", "at its spot"};
     return kNames[static_cast<int>(phase)];
 }
 
@@ -1651,6 +2184,7 @@ void AirportFlow::configure(TrafficDensity density, const FlowConditions& condit
     m.requestedArrivals = 0;
     for (Plane& p : m.planes) p = Plane{};
     for (Field& f : m.fields) f = Field{};
+    m.ground.clear();
     m.totals = {};
     if (density == TrafficDensity::Off || !request) return;
     const Airport* a = nav.findAirport(request->airportIdent);
@@ -1704,12 +2238,22 @@ const FlowTotals& AirportFlow::totals() const {
     return impl_->totals;
 }
 
+bool AirportFlow::served(int field, int runway) const {
+    return impl_->ground.served(field, runway);
+}
+const GroundMover& AirportFlow::mover(int slot) const {
+    return impl_->ground.flow().mover(slot);
+}
+
 const char* AirportFlow::check(const TrafficSystem& traffic) const {
     const Impl& m = *impl_;
     std::array<int, kMaxFlowFields> entries{};
     for (int i = 0; i < kMaxTraffic; ++i) {
         const Plane& p = m.planes[static_cast<std::size_t>(i)];
         const TrafficAircraft& a = traffic.aircraft()[static_cast<std::size_t>(i)];
+        const GroundMover& g = m.ground.flow().mover(i);
+        if (p.taxi ? g.id != p.id || g.field != p.field : g.id != 0)
+            return "a record and its mover on the ground do not match";
         if (p.id == 0) {
             if (a.active() && !a.placed && a.state != TrafficState::Enroute)
                 return "an aircraft without its record";
@@ -1720,26 +2264,37 @@ const char* AirportFlow::check(const TrafficSystem& traffic) const {
             !m.fields[static_cast<std::size_t>(p.field)].airport)
             return "a record without its airport";
         const RunwayBook& book = m.fields[static_cast<std::size_t>(p.field)].book;
-        for (const std::uint32_t key : {p.bookId, p.nextId, p.depId}) {
+        for (const std::uint32_t key : {p.bookId, p.nextId, p.depId, p.crossId}) {
             const BookEntry* e = key ? book.find(key) : nullptr;
             if (e)
                 ++entries[static_cast<std::size_t>(p.field)];
             else if (key != 0 && key != p.depId)
                 return "a record without its book entry";
         }
+        const bool taxiing = p.phase == FlowPhase::TaxiingOut || p.phase == FlowPhase::TaxiingIn;
+        if (taxiing && !p.taxi) return "taxiing without a way";
+        if (p.phase == FlowPhase::AtSpot &&
+            (p.spot < 0 || m.ground.flow().parking(p.field).heldBy(p.spot) != p.id))
+            return "at a spot it does not hold";
         const bool airPhase = p.phase == FlowPhase::Outbound || p.phase == FlowPhase::Stopped ||
-                              p.phase == FlowPhase::TaxiingBack;
+                              p.phase == FlowPhase::TaxiingBack || p.phase == FlowPhase::AtSpot ||
+                              taxiing;
         if (airPhase && p.bookId != 0) return "an entry for one that is gone from the runway";
         if (!airPhase && p.phase != FlowPhase::Vacating && p.bookId == 0)
             return "no entry for one that uses the runway";
         if (p.phase == FlowPhase::Approach && book.find(p.bookId)->role != RunwayRole::Final)
             return "an approach that is not booked as one";
     }
-    for (int f = 0; f < kMaxFlowFields; ++f)
+    for (int f = 0; f < kMaxFlowFields; ++f) {
         if (m.fields[static_cast<std::size_t>(f)].book.count() !=
             entries[static_cast<std::size_t>(f)])
             return "a book entry without its aircraft";
-    return nullptr;
+        const Parking& parking = m.ground.flow().parking(f);
+        for (int i = 0; i < parking.spotCount(); ++i)
+            if (parking.heldBy(i) != 0 && traffic.slotOf(parking.heldBy(i)) < 0)
+                return "a spot held for nobody";
+    }
+    return m.ground.flow().check();
 }
 
 }  // namespace fsim::traffic

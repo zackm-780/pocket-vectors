@@ -22,6 +22,7 @@
 #include "core/TerrainQuery.h"
 #include "core/Units.h"
 #include "traffic/AirportFlow.h"
+#include "traffic/GroundFlow.h"
 #include "traffic/trafficFixture.h"
 
 namespace fsim::traffic::accept {
@@ -90,8 +91,10 @@ struct Craft {
     std::uint32_t id = 0;  // 0: an empty slot
     bool flow = false;     // one of the airport flow's
     FlowPhase phase = FlowPhase::Approach;
-    int airport = -1;  // index into the checker's airports
-    int runway = -1;   // in that airport's runways
+    int airport = -1;     // index into the checker's airports
+    int runway = -1;      // in that airport's runways
+    int crosses = -1;     // taxiing: the runway it holds short of on its way
+    bool queued = false;  // taxiing: stands behind one that holds, or waits for the player
     int goArounds = 0;
     float wingspanM = 11;
     float finalGsKt = 0;  // on short final: Vref less the headwind, 0: not known
@@ -634,9 +637,11 @@ private:
             const RunwayEnd& e = f.rw[r];
             const RunwayPos pos = f.rw.position(r, p.latDeg, p.lonDeg);
             const double endsM = nmToM(kTooCloseNm);
-            if (p.onGround ? onPavement(e, pos)
-                           : upFt < kTooCloseFt && std::fabs(pos.rightM) <= e.halfWidthM + 30 &&
-                                 pos.alongM >= e.startM - endsM && pos.alongM <= e.endM + endsM)
+            if (p.onGround
+                    ? onPavement(e, pos)
+                    // (The ground under a climb-out lies a little off the player's.)
+                    : upFt < kTooCloseFt + 10 && std::fabs(pos.rightM) <= e.halfWidthM + 30 &&
+                          pos.alongM >= e.startM - endsM && pos.alongM <= e.endM + endsM)
                 return true;
         }
         return false;
@@ -663,7 +668,16 @@ private:
     void enteredLate(Mem& m, const Craft& c) {
         if (!c.flow || c.airport < 0 || c.runway < 0 || !had(last_, c.id)) return;
         const Field& f = fields_[static_cast<size_t>(c.airport)];
-        if (!flags_[static_cast<size_t>(c.airport)][static_cast<size_t>(c.runway)].cameOn) return;
+        const Flags& flags = flags_[static_cast<size_t>(c.airport)];
+        // One that taxis across a runway is committed to that one, not to the one it flies from.
+        if (c.phase == FlowPhase::TaxiingOut || c.phase == FlowPhase::TaxiingIn) {
+            for (int r = 0; r < f.rw.count(); ++r)
+                if (m.occAirport == c.airport && (m.mask >> r & 1u) != 0 &&
+                    flags[static_cast<size_t>(r)].cameOn)
+                    m.lateUntilS = now_ + kLateS;
+            return;
+        }
+        if (!flags[static_cast<size_t>(c.runway)].cameOn) return;
         const bool approach = (c.phase == FlowPhase::Approach || c.phase == FlowPhase::Landing) &&
                               !c.pose.onGround &&
                               c.pose.altMslFt - f.rw[c.runway].thrElevFt < kLateFt;
@@ -907,8 +921,10 @@ private:
 
     void stuck(Mem& m, const Craft& c, const Snapshot& s, double dtS) {
         if (!c.flow) return;
+        // One that holds short of a runway across its way is a hold short like the others.
+        const bool holds = c.phase == FlowPhase::HoldShort || c.crosses >= 0;
         if (greatCircleDistM(m.anchorLat, m.anchorLon, c.pose.latDeg, c.pose.lonDeg) > 50 ||
-            c.phase == FlowPhase::Stopped || c.phase == FlowPhase::HoldShort) {
+            c.phase == FlowPhase::Stopped || holds || c.queued || c.phase == FlowPhase::AtSpot) {
             m.anchorLat = c.pose.latDeg;
             m.anchorLon = c.pose.lonDeg;
             m.anchorS = now_;
@@ -916,7 +932,7 @@ private:
         if (now_ - m.anchorS > 600)
             add(Rule::Stuck, c.id, 0, now_ - m.anchorS, "t=%.1f not moved for %.0f s: %s", now_,
                 now_ - m.anchorS, describe(c).c_str());
-        if (c.phase != FlowPhase::HoldShort)
+        if (!holds)
             m.holdFreeS = 0;
         else if (runwayFree(c, s))
             m.holdFreeS += dtS;
@@ -925,17 +941,18 @@ private:
             add(Rule::Stuck, c.id, 1, m.holdFreeS,
                 "t=%.1f held short %.0f s with the runway free: %s", now_, m.holdFreeS,
                 describe(c).c_str());
-        m.unseenS =
-            c.phase == FlowPhase::Stopped && !seenByPlayer(c, s.player) ? m.unseenS + dtS : 0;
+        const bool stands = c.phase == FlowPhase::Stopped || c.phase == FlowPhase::AtSpot;
+        m.unseenS = stands && !seenByPlayer(c, s.player) ? m.unseenS + dtS : 0;
         if (m.unseenS > 600)
             add(Rule::Stuck, c.id, 2, m.unseenS, "t=%.1f stopped and unseen for %.0f s: %s", now_,
                 m.unseenS, describe(c).c_str());
     }
     bool runwayFree(const Craft& c, const Snapshot& s) const {
-        if (c.airport < 0 || c.runway < 0) return false;
+        const int runway = c.crosses >= 0 ? c.crosses : c.runway;
+        if (c.airport < 0 || runway < 0) return false;
         const Field& f = fields_[static_cast<size_t>(c.airport)];
         for (int r = 0; r < f.rw.count(); ++r) {
-            if (!f.conflict(c.runway, r)) continue;
+            if (!f.conflict(runway, r)) continue;
             const Flag& g = flags_[static_cast<size_t>(c.airport)][static_cast<size_t>(r)];
             if (now_ - g.onS < 1 || now_ - g.departingS < 1 ||
                 (now_ - g.arrivingS < 1 && g.etaS - now_ < 120))
@@ -1255,13 +1272,13 @@ public:
           system_(std::make_unique<TrafficSystem>()), flow_(std::make_unique<AirportFlow>()) {}
 
     void configure(TrafficDensity density, const FlowConditions& conditions,
-                   const Airport* destination = nullptr) {
+                   const Airport* destination = nullptr, const FlowRequest* request = nullptr) {
         TrafficOptions options;
         options.density = density;
         options.wind = conditions.surface;
         wind_ = conditions.surface;
         system_->configure(options, nav_, terrain_, test::shippedTypes());
-        flow_->configure(density, conditions, nullptr, nav_, terrain_);
+        flow_->configure(density, conditions, request, nav_, terrain_);
         destination_ = destination;
     }
     void reset(const PlayerView& player, std::uint32_t seed) {
@@ -1283,6 +1300,38 @@ public:
     }
     void trace(bool on) { trace_ = on; }
     double simTimeS() const { return static_cast<double>(tick_) * kTrafficTickS; }
+
+    // What one that stands on its way is waiting for: a runway across it, or somebody who is.
+    void lookAtTaxi(Craft& c, int slot) const {
+        const auto taxis = [](FlowPhase p) {
+            return p == FlowPhase::TaxiingOut || p == FlowPhase::TaxiingIn;
+        };
+        const GroundMover& m = flow_->mover(slot);
+        if (!taxis(c.phase) || m.id != c.id) return;
+        if (m.wait == GroundWait::Released) {
+            const Airport& a = *airports_[static_cast<size_t>(c.airport)];
+            Field rw;
+            rw.build(a);
+            for (double aheadM = 10; aheadM <= 150 && c.crosses < 0; aheadM += 10) {
+                double latDeg = 0, lonDeg = 0;
+                destinationPoint(c.pose.latDeg, c.pose.lonDeg, c.pose.headingTrueRad, aheadM,
+                                 latDeg, lonDeg);
+                for (int r = 0; r < rw.rw.count() && c.crosses < 0; ++r)
+                    if (onPavement(rw.rw[r], rw.rw.position(r, latDeg, lonDeg))) c.crosses = r;
+            }
+            return;
+        }
+        const GroundMover* at = &m;
+        for (int k = 0; k < kMaxTraffic && at->wait == GroundWait::Traffic; ++k) {
+            const int next = system_->slotOf(at->waitsFor);
+            if (next < 0) return;
+            const FlowPhase phase = flow_->aircraft(next).phase;
+            at = &flow_->mover(next);
+            if (phase == FlowPhase::HoldShort || (taxis(phase) && at->wait == GroundWait::Released))
+                c.queued = true;
+        }
+        c.queued = c.queued || at->wait == GroundWait::Player;
+    }
 
     Snapshot snapshot(const PlayerView& player) const {
         Snapshot s;
@@ -1310,6 +1359,7 @@ public:
                 degToRad(wind_.fromTrueDeg) -
                 degToRad(ap.runways[static_cast<size_t>(c.runway)].headingTrueDeg);
             c.finalGsKt = static_cast<float>(type.vrefKt - wind_.kt * std::cos(offRad));
+            lookAtTaxi(c, i);
         }
         s.goArounds = flow_->totals().goArounds;
         s.brokenOff = flow_->totals().brokenOff;

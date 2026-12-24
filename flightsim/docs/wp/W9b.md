@@ -1,4 +1,4 @@
-Status: blocked (W9a merged; T5's frame numbers)
+Status: done (needs device test)
 # W9b: Draw landmarks: skylines, masts and wind turbines, with lights at night
 
 Phase 1.7 · Effort: high · Depends: W9a, T5 · Branch: `wp/W9b-landmarks`

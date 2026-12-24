@@ -10,8 +10,10 @@
 // Clouds, the chase model and the airports are not in the preset: each is bounded already (at
 // most 3 cloud draws, 1 model draw), and turning them off changes what the pilot sees, not only
 // how sharp it is.
+// W9b: landmarks are in it: LOW draws (and makes solid) only buildings and masts, to 10 km.
 
 #include "app/Settings.h"
+#include "world/LandmarkMesh.h"
 #include "world/TerrainRenderer.h"
 
 namespace fsim {
@@ -23,6 +25,8 @@ struct RenderQuality {
     // Node meshes built and uploaded per frame: fewer smooths CPU spikes, more fills holes sooner.
     int terrainUploadsPerFrame = 4;
     world::DetailNoise terrainNoise = world::DetailNoise::Texture;  // detail on near terrain
+    double landmarkRangeM = 25000;                                  // W9b
+    world::LandmarkKinds landmarkKinds = world::kAllLandmarks;      // W9b
     // W10: the most rain or snow drops drawn (one draw call, see-through lines). 0 = none, to
     // leave LOW the fill rate.
     int precipDrops = 400;
