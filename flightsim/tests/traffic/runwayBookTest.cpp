@@ -371,6 +371,23 @@ TEST_CASE("runway book: nobody starts or lands in front of a player cleared for 
     expect(f.book.slotFree(arrival(2, 0, kNowS + 60, 1.5), kNowS), W::None);
 }
 
+TEST_CASE("runway book: why a cleared player's runway is kept, as it stands") {
+    Field f;
+    f.book.setPromise(0);
+    // 70 s: past what a player on the runway holds off by itself, within the clearance's 75.
+    const BookEntry late = arrival(2, 0, kNowS + 70, 2.5);
+    f.player(D::Holding, 0, f.at(0, 40, 90));
+    expect(f.book.slotFree(late, kNowS), W::PlayerWaiting);
+    expect(f.book.mayTakeOff(departure(3, 0, 0), kNowS, 40), W::PlayerWaiting);
+    f.player(D::OnRunway, 0, f.at(0, 100, 0));
+    expect(f.book.slotFree(late, kNowS), W::PlayerOnRunway, kNowS + 75);
+    expect(f.book.mayTakeOff(departure(3, 0, 0), kNowS, 40), W::PlayerOnRunway);
+    expect(f.book.slotFree(arrival(2, 4, kNowS + 70), kNowS), W::PlayerOnRunway);  // it crosses
+    f.player(D::Departing, 0, f.at(0, 600, 0, 60));
+    expect(f.book.slotFree(late, kNowS), W::PlayerDeparting, kNowS + 75);
+    CHECK(f.book.mayTakeOff(departure(3, 0, 0), kNowS, 40).why == W::PlayerDeparting);
+}
+
 TEST_CASE("runway book: whether the player may land, and who is ahead of it") {
     Field f;
     const double etaS = kNowS + 120;

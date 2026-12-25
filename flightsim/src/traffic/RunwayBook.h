@@ -139,6 +139,7 @@ private:
     bool conflicts(int a, int b) const;
     bool isFinalAhead(const BookEntry& o, int runway, double etaS) const;  // of the player
     bool playerArrivingAt(int runway) const;
+    BookReason promiseReason(int runway) const;  // A9
     void landing(const BookEntry& e, double etaS, double nowS, bool aheadOnly, Verdict& v) const;
     void takingOff(const BookEntry& e, double startS, double nowS, double rollS, Verdict& v) const;
     bool inPlayersSlot(double fromS, double toS, double& endS) const;
