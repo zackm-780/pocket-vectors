@@ -345,10 +345,8 @@ int RunwayBook::number(std::uint32_t id) const {
     int n = 1;
     for (int i = 0; i < count_; ++i) {
         const BookEntry& o = entries_[static_cast<std::size_t>(i)];
-        // To the player a circuit that is only booked is not one more aircraft ahead.
         if (o.id != id && o.role == RunwayRole::Final && conflicts(runway, o.runway) &&
-            isAhead(o, etaS, player ? 0 : id) &&  // the player wins a tie
-            !(player && o.distNm >= kPlannedNm - 1))
+            isAhead(o, etaS, player ? 0 : id))  // the player wins a tie
             ++n;
     }
     if (!player && playerArrivingAt(runway) && player_.etaS <= etaS) ++n;

@@ -95,6 +95,7 @@ struct Ghost {
     TrafficPose pose;
     double etaInS = 0;  // Final: this long to go
     double offInS = 0;  // ... and off the runway in this long
+    double offAtS = 0;  // ... or at this time, when set
 };
 
 struct Options {
@@ -255,7 +256,7 @@ struct Tw {
         for (const Ghost& g : ghosts) {
             BookEntry e = g.entry;
             if (e.role == RunwayRole::Final) e.etaS = t + g.etaInS;
-            e.clearS = t + g.offInS;
+            e.clearS = g.offAtS > 0 ? g.offAtS : t + g.offInS;
             REQUIRE(book().observe(e));
         }
     }
@@ -1080,6 +1081,120 @@ TEST_CASE("tower: INBOUND takes the option back") {
     w.run(4);
     CHECK(w.me.view.gsKt > 10);
     CHECK_FALSE(w.contact());
+}
+
+// Two parallels this far apart, 9L the northern one, the southern thresholds staggered.
+VectorNavDb closeDb(double apartM, double staggerM) {
+    VectorNavDb db;
+    db.add("KAAA", at(0, 0), AirportType::Large);
+    Airport& a = db.airports.back();
+    addRunway(a, 90, 10000, true);
+    addRunway(a, 90, 10000, true);
+    shift(a, 2, staggerM, -apartM);
+    const char* idents[] = {"9L", "27R", "9R", "27L"};
+    for (std::size_t i = 0; i < a.runways.size(); ++i) a.runways[i].ident = idents[i];
+    a.ops = {"ALPHA", "24", "", 0, 0, 0, 0, 0, {"9R", "27R"}};
+    return db;
+}
+
+TEST_CASE("tower: of close parallels the player is lined up with the nearest") {
+    for (const double apartM : {230.0, 300.0}) {
+        for (const int first : {k9L, k9R}) {
+            const int second = first == k9L ? k9R : k9L;
+            const char* names[] = {first == k9L ? "9L" : "9R", first == k9L ? "9R" : "9L"};
+            CAPTURE(apartM);
+            CAPTURE(names[0]);
+            Tw w(closeDb(apartM, 0));
+            w.start();
+            REQUIRE(w.rw.conflict(k9L, k9R));
+            w.cleared(first, 3);
+            CHECK(str(w.tower().back().facts.runway) == names[0]);
+            // Side-step: its own clearance, though the watch still has the first one.
+            w.onFinal(second, 2.6);
+            const Line other = w.until(K::TowerLand, 10);
+            CHECK(str(other.facts.runway) == names[1]);
+            CHECK(str(w.ask(P::Inbound).facts.runway) == names[1]);
+            CHECK(str(w.said[w.said.size() - 2].facts.runway) == names[1]);
+            // And back: silence, and the first one again when asked.
+            w.onFinal(first, 2.2);
+            CHECK(w.quietFor(8));
+            CHECK(str(w.ask(P::SayAgain).facts.runway) == names[0]);
+        }
+    }
+}
+
+TEST_CASE("tower: between close parallels the runway does not flicker") {
+    Tw w(closeDb(230, 0));
+    w.start();
+    w.cleared(k9L, 4);
+    const auto offset = [&](double rightM) {
+        w.onFinal(k9L, 3);
+        const LatLon p = w.rw.at(k9L, -nmToM(3), rightM);
+        w.me.view.latDeg = p.latDeg;
+        w.me.view.lonDeg = p.lonDeg;
+        w.run(1);
+    };
+    offset(125);  // 20 m nearer the other: not enough
+    CHECK(w.quietFor(6));
+    offset(140);  // 50 m nearer
+    CHECK(str(w.until(K::TowerLand, 10).facts.runway) == "9R");
+    offset(105);  // 20 m nearer the first again: stays
+    CHECK(str(w.ask(P::SayAgain).facts.runway) == "9R");
+}
+
+TEST_CASE("tower: an oblique join across one centerline says nothing about that runway") {
+    for (const double apartM : {230.0, 300.0}) {
+        CAPTURE(apartM);
+        Tw w(closeDb(apartM, 0));
+        w.start();
+        w.me = flying(at(-4, 0.6), 1200, 100, 90);
+        w.run(5);
+        w.ask(P::Inbound);
+        const std::size_t heard = w.said.size();
+        // From north of 9L, turning in at 25 degrees, through its centerline to 9R's.
+        const double m = nmToM(3);
+        w.place(k9L, -m, -500, mToFt((m + 300) * kTan3), 25, 90, -90 * 101.3 * kTan3);
+        while (w.rw.position(k9R, w.me.view.latDeg, w.me.view.lonDeg).rightM < -20) w.tick();
+        const double outNm = mToNm(-w.rw.position(k9R, w.me.view.latDeg, w.me.view.lonDeg).alongM);
+        w.onFinal(k9R, outNm);
+        const Line land = w.until(K::TowerLand, 10);
+        CHECK(str(land.facts.runway) == "9R");
+        CHECK(w.tower(heard).size() == 1);
+    }
+}
+
+TEST_CASE("tower: on the other close parallel, the time to its own threshold counts") {
+    // The southern thresholds 600 m farther on, or nearer: 13 s at this speed.
+    for (const double staggerM : {600.0, -600.0}) {
+        CAPTURE(staggerM);
+        for (const bool inTime : {true, false}) {
+            CAPTURE(inTime);
+            Tw w(closeDb(230, staggerM));
+            w.start();
+            w.cleared(k9L, 4);
+            w.onFinal(k9R, 2.5);
+            const double outM = -w.rw.position(k9R, w.me.view.latDeg, w.me.view.lonDeg).alongM;
+            const double etaS = w.t + outM / ktToMps(90);
+            // Off the runway 14 s before the player is over this threshold, or 6 s.
+            w.ghostOnRunway(k9R, 1500);
+            w.ghosts.back().offAtS = etaS - (inTime ? 14 : 6);
+            w.run(8);
+            const Line answer = w.ask(P::SayAgain);
+            CHECK(answer.kind() == (inTime ? K::TowerLand : K::TowerContinue));
+            CHECK(str(answer.facts.runway) == "9R");
+        }
+    }
+    // Somebody ahead on that final: a number and who to follow, together.
+    Tw w(closeDb(300, 0));
+    w.start();
+    w.cleared(k9L, 5);
+    w.ghostOnFinal(k9R, 1.5);
+    w.onFinal(k9R, 4.5);
+    w.run(8);
+    const Line number = w.ask(P::SayAgain);
+    CHECK(str(number.facts.runway) == "9R");
+    CHECK(number.facts.number == 2);
+    CHECK(str(number.facts.followType) == "SKYHAWK");
 }
 
 TEST_CASE("tower: two go-arounds") {

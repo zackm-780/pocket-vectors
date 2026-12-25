@@ -405,6 +405,9 @@ TEST_CASE("runway book: whether the player may land, and who is ahead of it") {
     REQUIRE(f.book.aheadOfPlayer(0, etaS) != nullptr);
     CHECK(f.book.aheadOfPlayer(0, etaS)->id == 4);  // the one directly ahead
     CHECK(f.book.number(kPlayerId) == 3);
+    CHECK(f.book.numberFor(0, etaS) == 3);
+    CHECK(f.book.numberFor(0, etaS, [](const BookEntry& e) { return e.id == 4; }) == 2);
+    CHECK(f.book.numberFor(0, kNowS + 10) == 1);
     REQUIRE(f.book.aheadOfPlayer(0, etaS, [](const BookEntry& e) { return e.id == 4; }) != nullptr);
     CHECK(f.book.aheadOfPlayer(0, etaS, [](const BookEntry& e) { return e.id == 4; })->id == 1);
 
@@ -447,7 +450,7 @@ TEST_CASE("runway book: whether the player may land, and who is ahead of it") {
     // A circuit that is only booked is not one more aircraft ahead.
     f.book.remove(6);
     CHECK(f.book.observe(arrival(0x80000007u, 0, kNowS + 90, kPlannedNm)));
-    CHECK(f.book.number(kPlayerId) == 2);
+    CHECK(f.book.numberFor(0, etaS) == 2);
     CHECK(f.book.aheadOfPlayer(0, etaS)->id == 1);
 }
 
