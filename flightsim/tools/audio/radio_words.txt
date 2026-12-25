@@ -5,8 +5,9 @@
 # sentence than the voice's own ("alone": the word by itself). "+hiss" copies the sibilants down
 # into the radio's band. A line that starts "@voice" replaces a word for that voice only; those are
 # at the end.
-# A section says who says its words: [both], [tower] or [pilot]; "groups" marks airline names,
-# after which a flight number is said in groups.
+# A section says who says its words: [both], [tower], [pilot] (the three pilot voices) or [player]
+# (the player's own voice, pilot1, alone); "groups" marks airline names, after which a flight number
+# is said in groups.
 
 # ---- digits, one by one -------------------------------------------------------------------------
 [both]
@@ -118,6 +119,13 @@ CLEARED FOR TAKEOFF
 LINE UP AND WAIT
 ON FINAL
 ON THE RUNWAY
+TRAFFIC
+MILE FINAL
+FINAL
+LEFT DOWNWIND
+RIGHT DOWNWIND
+LEFT BASE
+RIGHT BASE
 
 # ---- the tower ----------------------------------------------------------------------------------
 [tower]
@@ -128,23 +136,56 @@ WHEN ABLE
 WIND
 WIND CALM
 AT
+# to the player (A9)
+IN USE
+CONTINUE
+FOLLOW
+ON
+DEPARTING
+HOLD SHORT
+HOLD POSITION
+ROGER
+MAKE LEFT TRAFFIC
+MAKE RIGHT TRAFFIC
+UNABLE
+TOO SHORT
+NOT PAVED
 
 # ---- the pilots ---------------------------------------------------------------------------------
 [pilot]
 TOWER
-TRAFFIC
 ILS = [ay1 eh1 l eh1 s]
-MILE FINAL
-FINAL
 GOING AROUND
 EXITING
 ENTERING
-LEFT DOWNWIND
-RIGHT DOWNWIND
-LEFT BASE
-RIGHT BASE
 CLEAR OF
 TAKING
+
+# ---- the player (A9) ----------------------------------------------------------------------------
+# SOUTHWEST is an airline already.
+[player]
+NORTH
+NORTHEAST
+EAST
+SOUTHEAST
+SOUTH = [s s aw1 th] @alone
+WEST
+NORTHWEST
+MILE
+MILES
+INBOUND
+OVERHEAD @at
+FOR THE OPTION
+READY FOR DEPARTURE
+SAY AGAIN
+LEAVING THE AREA @alone
+CONTINUING
+NUMBER
+HOLDING SHORT
+HOLDING POSITION
+LEFT TRAFFIC
+RIGHT TRAFFIC
+ROGER
 
 # ---- towered fields, as the game shows them -----------------------------------------------------
 [pilot]
