@@ -1107,6 +1107,28 @@ TEST_CASE("tower: two go-arounds") {
     CHECK(g.count(K::TowerGoAround) == 2);
 }
 
+TEST_CASE("tower: the player's going around ends the clearance, and the next approach is new") {
+    Tw w;
+    w.start();
+    w.cleared(k9L, 2);
+    w.climb();
+    w.run(4);
+    REQUIRE(w.calls().fits == P::GoingAround);
+    w.press(P::GoingAround);
+    w.until(K::PlayerGoingAround);
+    // Level again on the final, a little above where it broke off.
+    w.me.view.vsFpm = 0;
+    CHECK(w.calls().fits != P::SayAgain);
+    w.until(K::TowerPattern, 10);
+    const Line again = w.ask(P::SayAgain);
+    CHECK(again.kind() != K::TowerLand);
+    CHECK(w.count(K::TowerLand) == 1);
+    // Coming down after all: it may be told again.
+    w.onFinal(k9L, 1.5);
+    CHECK(str(w.until(K::TowerLand, 10).facts.runway) == "9L");
+    CHECK(w.count(K::TowerLand) == 2);
+}
+
 TEST_CASE("tower: unsolicited calls need the contact, and a landing without one is silent") {
     Tw w;
     w.start();

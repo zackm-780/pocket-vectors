@@ -589,7 +589,10 @@ Tower::Decision Tower::decideAir(const Look& look) {
     // The clearance stands, wherever the player flies, until another runway is its own.
     if (contact_.cleared >= 0 && (q < 0 || q == contact_.cleared))
         return land(look, contact_.cleared);
-    if (approach_.ordered) return afterGoAround(look);
+    // Given up: no clearance while it is still flying away from it.
+    if (approach_.ordered ||
+        (approach_.said && approach_.brokeS >= 0 && look.now - approach_.brokeS <= kBrokenS))
+        return afterGoAround(look);
     if (q < 0) return inUse(look);
     d.runway = q;
     d.kind = RadioCallKind::TowerContinue;
@@ -829,7 +832,10 @@ void Tower::begin(const Look& look, PlayerCall call, RadioFacts& out) {
         out.kind = RadioCallKind::PlayerReady;
         break;
     case PlayerCall::GoingAround:
+        // The landing clearance and what was told of this approach end here: the next one is new.
         approach_.said = true;
+        contact_.cleared = -1;
+        contact_.toldLand = contact_.numbered = contact_.follow = 0;
         out.kind = RadioCallKind::PlayerGoingAround;
         break;
     case PlayerCall::SayAgain: out.kind = RadioCallKind::PlayerSayAgain; break;
