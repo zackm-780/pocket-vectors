@@ -95,6 +95,7 @@ struct Ghost {
     TrafficPose pose;
     double etaInS = 0;  // Final: this long to go
     double offInS = 0;  // ... and off the runway in this long
+    double offAtS = 0;  // ... or at this time, when set
 };
 
 struct Options {
@@ -255,7 +256,7 @@ struct Tw {
         for (const Ghost& g : ghosts) {
             BookEntry e = g.entry;
             if (e.role == RunwayRole::Final) e.etaS = t + g.etaInS;
-            e.clearS = t + g.offInS;
+            e.clearS = g.offAtS > 0 ? g.offAtS : t + g.offInS;
             REQUIRE(book().observe(e));
         }
     }
@@ -1064,6 +1065,138 @@ TEST_CASE("tower: the option through two touch and goes") {
     CHECK(option.facts.option);
 }
 
+TEST_CASE("tower: INBOUND takes the option back") {
+    Tw w;
+    w.start();
+    w.onFinal(k9L, 3);
+    w.run(5);
+    CHECK(w.ask(P::Option).facts.option);
+    w.run(5);
+    const Line plain = w.ask(P::Inbound);
+    CHECK_FALSE(w.said[w.said.size() - 2].facts.option);
+    CHECK(plain.kind() == K::TowerLand);
+    CHECK_FALSE(plain.facts.option);
+    // ... and the contact ends as after a plain landing: 3 s on the ground, still rolling.
+    while (!w.me.view.onGround) w.tick();
+    w.run(4);
+    CHECK(w.me.view.gsKt > 10);
+    CHECK_FALSE(w.contact());
+}
+
+// Two parallels this far apart, 9L the northern one, the southern thresholds staggered.
+VectorNavDb closeDb(double apartM, double staggerM) {
+    VectorNavDb db;
+    db.add("KAAA", at(0, 0), AirportType::Large);
+    Airport& a = db.airports.back();
+    addRunway(a, 90, 10000, true);
+    addRunway(a, 90, 10000, true);
+    shift(a, 2, staggerM, -apartM);
+    const char* idents[] = {"9L", "27R", "9R", "27L"};
+    for (std::size_t i = 0; i < a.runways.size(); ++i) a.runways[i].ident = idents[i];
+    a.ops = {"ALPHA", "24", "", 0, 0, 0, 0, 0, {"9R", "27R"}};
+    return db;
+}
+
+TEST_CASE("tower: of close parallels the player is lined up with the nearest") {
+    for (const double apartM : {230.0, 300.0}) {
+        for (const int first : {k9L, k9R}) {
+            const int second = first == k9L ? k9R : k9L;
+            const char* names[] = {first == k9L ? "9L" : "9R", first == k9L ? "9R" : "9L"};
+            CAPTURE(apartM);
+            CAPTURE(names[0]);
+            Tw w(closeDb(apartM, 0));
+            w.start();
+            REQUIRE(w.rw.conflict(k9L, k9R));
+            w.cleared(first, 3);
+            CHECK(str(w.tower().back().facts.runway) == names[0]);
+            // Side-step: its own clearance, though the watch still has the first one.
+            w.onFinal(second, 2.6);
+            const Line other = w.until(K::TowerLand, 10);
+            CHECK(str(other.facts.runway) == names[1]);
+            CHECK(str(w.ask(P::Inbound).facts.runway) == names[1]);
+            CHECK(str(w.said[w.said.size() - 2].facts.runway) == names[1]);
+            // And back: silence, and the first one again when asked.
+            w.onFinal(first, 2.2);
+            CHECK(w.quietFor(8));
+            CHECK(str(w.ask(P::SayAgain).facts.runway) == names[0]);
+        }
+    }
+}
+
+TEST_CASE("tower: between close parallels the runway does not flicker") {
+    Tw w(closeDb(230, 0));
+    w.start();
+    w.cleared(k9L, 4);
+    const auto offset = [&](double rightM) {
+        w.onFinal(k9L, 3);
+        const LatLon p = w.rw.at(k9L, -nmToM(3), rightM);
+        w.me.view.latDeg = p.latDeg;
+        w.me.view.lonDeg = p.lonDeg;
+        w.run(1);
+    };
+    offset(125);  // 20 m nearer the other: not enough
+    CHECK(w.quietFor(6));
+    offset(140);  // 50 m nearer
+    CHECK(str(w.until(K::TowerLand, 10).facts.runway) == "9R");
+    offset(105);  // 20 m nearer the first again: stays
+    CHECK(str(w.ask(P::SayAgain).facts.runway) == "9R");
+}
+
+TEST_CASE("tower: an oblique join across one centerline says nothing about that runway") {
+    for (const double apartM : {230.0, 300.0}) {
+        CAPTURE(apartM);
+        Tw w(closeDb(apartM, 0));
+        w.start();
+        w.me = flying(at(-4, 0.6), 1200, 100, 90);
+        w.run(5);
+        w.ask(P::Inbound);
+        const std::size_t heard = w.said.size();
+        // From north of 9L, turning in at 25 degrees, through its centerline to 9R's.
+        const double m = nmToM(3);
+        w.place(k9L, -m, -500, mToFt((m + 300) * kTan3), 25, 90, -90 * 101.3 * kTan3);
+        while (w.rw.position(k9R, w.me.view.latDeg, w.me.view.lonDeg).rightM < -20) w.tick();
+        const double outNm = mToNm(-w.rw.position(k9R, w.me.view.latDeg, w.me.view.lonDeg).alongM);
+        w.onFinal(k9R, outNm);
+        const Line land = w.until(K::TowerLand, 10);
+        CHECK(str(land.facts.runway) == "9R");
+        CHECK(w.tower(heard).size() == 1);
+    }
+}
+
+TEST_CASE("tower: on the other close parallel, the time to its own threshold counts") {
+    // The southern thresholds 600 m farther on, or nearer: 13 s at this speed.
+    for (const double staggerM : {600.0, -600.0}) {
+        CAPTURE(staggerM);
+        for (const bool inTime : {true, false}) {
+            CAPTURE(inTime);
+            Tw w(closeDb(230, staggerM));
+            w.start();
+            w.cleared(k9L, 4);
+            w.onFinal(k9R, 2.5);
+            const double outM = -w.rw.position(k9R, w.me.view.latDeg, w.me.view.lonDeg).alongM;
+            const double etaS = w.t + outM / ktToMps(90);
+            // Off the runway 14 s before the player is over this threshold, or 6 s.
+            w.ghostOnRunway(k9R, 1500);
+            w.ghosts.back().offAtS = etaS - (inTime ? 14 : 6);
+            w.run(8);
+            const Line answer = w.ask(P::SayAgain);
+            CHECK(answer.kind() == (inTime ? K::TowerLand : K::TowerContinue));
+            CHECK(str(answer.facts.runway) == "9R");
+        }
+    }
+    // Somebody ahead on that final: a number and who to follow, together.
+    Tw w(closeDb(300, 0));
+    w.start();
+    w.cleared(k9L, 5);
+    w.ghostOnFinal(k9R, 1.5);
+    w.onFinal(k9R, 4.5);
+    w.run(8);
+    const Line number = w.ask(P::SayAgain);
+    CHECK(str(number.facts.runway) == "9R");
+    CHECK(number.facts.number == 2);
+    CHECK(str(number.facts.followType) == "SKYHAWK");
+}
+
 TEST_CASE("tower: two go-arounds") {
     Tw w;
     w.start();
@@ -1374,6 +1507,181 @@ TEST_CASE("tower: with the chatter off no call fits, and on again there is no co
     CHECK(w.quietFor(10));
     CHECK_FALSE(w.contact());
     CHECK(w.calls().fits == P::Ready);
+}
+
+// ---- the traffic's GO AROUND -------------------------------------------------------------------
+
+// Nothing the player and the tower say to each other begins while a go-around of the traffic
+// waits, but the tower's own to the player.
+void goesFirst(const std::vector<Line>& said) {
+    for (const Line& go : said) {
+        if (go.kind() != K::GoAround) continue;
+        CHECK(go.t <= go.call.eventS + kRadioMaxAgeS + 1e-6);
+        for (const Line& l : said) {
+            if (!(towerToPlayer(l.kind()) || playerSays(l.kind())) || l.kind() == K::TowerGoAround)
+                continue;
+            const bool jumped = l.t >= go.call.eventS - 1e-6 && l.t < go.t;
+            CHECK_FALSE(jumped);
+        }
+    }
+}
+const Line* firstOf(const std::vector<Line>& said, K kind, std::size_t from = 0) {
+    for (std::size_t i = from; i < said.size(); ++i)
+        if (said[i].kind() == kind) return &said[i];
+    return nullptr;
+}
+
+// One arrival, and the player standing on its runway: it is sent round.
+struct Sent {
+    double askedS = -1;  // when the player pressed
+    Line goAround;
+    std::vector<Line> said;
+};
+Sent sendRound(double pressAtS) {
+    Tw w;
+    Options o;
+    o.arrivals = 1;
+    w.start(o);
+    w.lineUp(k9L);
+    Sent out;
+    for (int i = 0; i < 12000; ++i) {
+        if (out.askedS < 0 && pressAtS > 0 && w.t >= pressAtS - 1e-6) {
+            w.press(P::Ready);
+            out.askedS = w.t;
+        }
+        w.tick();
+        if (w.count(K::GoAround) > 0 && w.t > w.said.back().t + 30) break;
+    }
+    REQUIRE(w.count(K::GoAround) == 1);
+    out.goAround = *firstOf(w.said, K::GoAround);
+    out.said = w.said;
+    return out;
+}
+
+TEST_CASE("tower: a go-around of the traffic goes before what the player and the tower say") {
+    const Sent quiet = sendRound(-1);
+    const double eventS = quiet.goAround.call.eventS;
+    int callWaited = 0, answerWaited = 0, both = 0;
+    // Pressed at every second before and just after the moment.
+    for (int before = 16; before >= -2; --before) {
+        CAPTURE(before);
+        const Sent run = sendRound(eventS - before);
+        const Line& go = run.goAround;
+        CHECK(go.call.eventS == doctest::Approx(eventS));
+        goesFirst(run.said);
+        const Line* mine = firstOf(run.said, K::PlayerReady);
+        REQUIRE(mine != nullptr);
+        const Line* answer = nullptr;
+        for (const Line* l = mine + 1; l < run.said.data() + run.said.size() && !answer; ++l)
+            if (towerToPlayer(l->kind())) answer = l;
+        REQUIRE(answer != nullptr);
+        if (before >= 0 && mine->t > go.t) ++callWaited;
+        if (mine->t < go.t && answer->t > go.t) {
+            ++answerWaited;
+            // Right after the player's call, without the gap.
+            CHECK(go.t <= std::max(go.call.eventS, mine->t + mine->talkS) + 0.15);
+        }
+        if (before == 0) both = mine->t > go.t ? 1 : 0;
+    }
+    CHECK(callWaited > 0);
+    CHECK(answerWaited > 0);
+    CHECK(both == 1);  // ready in the same tick with the frequency free
+}
+
+// An arrival this far out, and the player, in contact, turning up on final behind it: the
+// arrival breaks off for the player. onRunway: after this long somebody stands there.
+std::vector<Line> breakOff(double arrivalNm, double playerNm, double onRunwayS = -1) {
+    Tw w;
+    Options o;
+    o.arrivals = 1;
+    w.start(o);
+    w.me = flying(at(-9, 1), 2000, 100, 90);
+    w.run(3);
+    w.ask(P::Inbound);
+    bool there = false;
+    for (int i = 0; i < 12000 && !there; ++i) {
+        w.me = flying(at(-9, 1), 2000, 100, 90);
+        w.tick();
+        for (const TrafficAircraft& x : w.system.aircraft()) {
+            if (!x.active() || x.cur.onGround || !w.flow.find(x.id)) continue;
+            const RunwayPos p = w.rw.position(k9L, x.cur.latDeg, x.cur.lonDeg);
+            there = there ||
+                    (std::fabs(p.rightM) < 50 && p.alongM < 0 && -p.alongM < nmToM(arrivalNm) &&
+                     w.flow.find(x.id)->phase == FlowPhase::Approach);
+        }
+    }
+    REQUIRE(there);
+    const std::size_t from = w.said.size();
+    w.onFinal(k9L, playerNm);
+    if (onRunwayS >= 0) {
+        w.run(onRunwayS);
+        w.ghostOnRunway(k9L);
+    }
+    w.run(30);
+    return w.tower(from).empty()
+               ? std::vector<Line>{}
+               : std::vector<Line>(w.said.begin() + static_cast<long>(from), w.said.end());
+}
+
+TEST_CASE("tower: a go-around of the traffic goes before an unasked clearance") {
+    for (const double arrivalNm : {1.9, 1.5}) {
+        CAPTURE(arrivalNm);
+        const std::vector<Line> said = breakOff(arrivalNm, 3);
+        const Line* go = firstOf(said, K::GoAround);
+        const Line* land = firstOf(said, K::TowerLand);
+        REQUIRE(go != nullptr);
+        REQUIRE(land != nullptr);
+        CHECK(go->t < land->t);
+        goesFirst(said);
+    }
+}
+
+TEST_CASE("tower: its own GO AROUND to the player goes before the traffic's") {
+    for (const double arrivalNm : {1.9, 1.5}) {
+        for (const double onRunwayS : {0.0, 1.0, 2.0}) {
+            CAPTURE(arrivalNm);
+            CAPTURE(onRunwayS);
+            const std::vector<Line> said = breakOff(arrivalNm, 1, onRunwayS);
+            const Line* mine = firstOf(said, K::TowerGoAround);
+            const Line* other = firstOf(said, K::GoAround);
+            REQUIRE(mine != nullptr);
+            REQUIRE(other != nullptr);
+            CHECK(mine->t == doctest::Approx(mine->call.eventS));  // never held back
+            CHECK(mine->t < other->t);
+            // ... and the other one follows it at once.
+            CHECK(other->t <= mine->t + mine->talkS + 0.15);
+            goesFirst(said);
+        }
+    }
+}
+
+TEST_CASE("tower: only a go-around that could be said holds anything back") {
+    const auto yes = [](const RadioCall&) { return true; };
+    const auto no = [](const RadioCall&) { return false; };
+    const auto call = [](K kind, std::uint32_t id) {
+        RadioCall c;
+        c.kind = kind;
+        c.aircraftId = id;
+        return c;
+    };
+    RadioQueue q;
+    q.begin(call(K::Final, 1), 100, 3);  // the gap runs until 107
+    CHECK_FALSE(q.holds(K::GoAround, 101, yes));
+    q.add(call(K::GoAround, 2), 0, 101);
+    CHECK(q.holds(K::GoAround, 101, yes));  // only the gap still runs
+    CHECK_FALSE(q.holds(K::GoAround, 101, no));
+    CHECK(q.holds(K::GoAround, 111, yes));
+    CHECK_FALSE(q.holds(K::GoAround, 111.1, yes));  // never longer than the call may live
+    RadioCall out;
+    CHECK_FALSE(q.next(106, false, yes, out));  // after a traffic call the gap holds for it too
+    CHECK(q.next(107, false, yes, out));
+    // Its aircraft was talked about lately, or the minute is full: it cannot be said.
+    q.begin(out, 107, 3);
+    q.add(call(K::GoAround, 2), 0, 110);
+    CHECK_FALSE(q.holds(K::GoAround, 111, yes));
+    for (std::uint32_t id = 3; id < 6; ++id) q.begin(call(K::Final, id), 111, 1);
+    q.add(call(K::GoAround, 9), 0, 112);
+    CHECK_FALSE(q.holds(K::GoAround, 113, yes));
 }
 
 // ---- inside the simulation ----------------------------------------------------------------------

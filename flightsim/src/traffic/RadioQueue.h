@@ -24,6 +24,7 @@ constexpr double kRadioPinS = 60;   // the aircraft stays in the pool (section 5
 constexpr double kRadioNearNm = 5;
 constexpr double kRadioQuietAglFt = 200;  // the player's landing, below this
 constexpr int kRadioLog = 10;
+constexpr double kRadioEpsS = 1e-6;  // sim times that are meant to be the same
 
 double radioTalkS(const RadioText& text);
 
@@ -57,16 +58,35 @@ public:
     // The call whose turn it is, taken out of the queue: the most important and then the oldest
     // that the limits allow and that is still true. Those that are too old or no longer true are
     // dropped. False: nothing is to be said now. stillTrue: bool(const RadioCall&).
+    // only: A9, nothing but calls of this kind.
     template <class StillTrue>
-    bool next(double nowS, bool silent, StillTrue&& stillTrue, RadioCall& out) {
+    bool next(double nowS, bool silent, StillTrue&& stillTrue, RadioCall& out,
+              const RadioCallKind* only = nullptr) {
         dropOld(nowS, silent);
-        if (silent || !mayTalk(nowS)) return false;
-        for (int i = pick(nowS); i >= 0; i = pick(nowS)) {
+        static constexpr RadioCallKind kGoAround = RadioCallKind::GoAround;
+        if (silent || !underLimit(nowS)) return false;
+        if (nowS < freeS_ - kRadioEpsS) {  // the gap
+            if (nowS < goAroundFreeS_ - kRadioEpsS) return false;
+            only = &kGoAround;
+        }
+        for (int i = pick(nowS, only); i >= 0; i = pick(nowS, only)) {
             out = waiting_[static_cast<std::size_t>(i)].call;
             const bool yes = stillTrue(static_cast<const RadioCall&>(out));
             take(i);
             if (yes) return true;
             ++counts_.dropped[static_cast<std::size_t>(RadioDrop::Untrue)];
+        }
+        return false;
+    }
+    // A9: a call of this kind waits that could be said, but for the gap after the last one: not
+    // too old, its aircraft not talked about lately, the minute's limit not reached, and true.
+    template <class StillTrue>
+    bool holds(RadioCallKind kind, double nowS, StillTrue&& stillTrue) const {
+        if (!underLimit(nowS)) return false;
+        for (int i = 0; i < count_; ++i) {
+            const Waiting& w = waiting_[static_cast<std::size_t>(i)];
+            if (w.call.kind == kind && !old(w, nowS) && !lately(w, nowS) && stillTrue(w.call))
+                return true;
         }
         return false;
     }
@@ -86,8 +106,11 @@ private:
         double startS = 0;
     };
     void dropOld(double nowS, bool silent);
-    bool mayTalk(double nowS) const;  // the gap and the limit for each minute
-    int pick(double nowS) const;      // the first whose aircraft may be talked about, -1: none
+    static bool old(const Waiting& w, double nowS);
+    bool lately(const Waiting& w, double nowS) const;  // its aircraft was talked about
+    bool underLimit(double nowS) const;                // of exchanges in a minute
+    // The first whose aircraft may be talked about, -1: none.
+    int pick(double nowS, const RadioCallKind* only) const;
     void take(int i);
 
     std::array<Waiting, kRadioWaiting> waiting_{};
@@ -95,6 +118,8 @@ private:
     std::array<Said, kRadioPerMinute> said_{};  // the last ones begun, a ring
     unsigned begun_ = 0;
     double freeS_ = -1e9;  // the gap after the last one ends
+    // A9: after what the player and the tower said, a GO AROUND comes right after it.
+    double goAroundFreeS_ = -1e9;
     RadioCounts counts_;
 };
 
