@@ -13,9 +13,12 @@
 #include <vector>
 
 #include "SimFixture.h"
+#include "app/Scenario.h"
+#include "app/Simulation.h"
 #include "core/FlatTerrain.h"
 #include "traffic/Legs.h"
 #include "traffic/RadioQueue.h"
+#include "traffic/TowerWords.h"
 #include "traffic/allocCounter.h"
 #include "traffic/trafficFixture.h"
 
@@ -1105,6 +1108,28 @@ TEST_CASE("tower: two go-arounds") {
     CHECK(g.count(K::TowerGoAround) == 2);
 }
 
+TEST_CASE("tower: the player's going around ends the clearance, and the next approach is new") {
+    Tw w;
+    w.start();
+    w.cleared(k9L, 2);
+    w.climb();
+    w.run(4);
+    REQUIRE(w.calls().fits == P::GoingAround);
+    w.press(P::GoingAround);
+    w.until(K::PlayerGoingAround);
+    // Level again on the final, a little above where it broke off.
+    w.me.view.vsFpm = 0;
+    CHECK(w.calls().fits != P::SayAgain);
+    w.until(K::TowerPattern, 10);
+    const Line again = w.ask(P::SayAgain);
+    CHECK(again.kind() != K::TowerLand);
+    CHECK(w.count(K::TowerLand) == 1);
+    // Coming down after all: it may be told again.
+    w.onFinal(k9L, 1.5);
+    CHECK(str(w.until(K::TowerLand, 10).facts.runway) == "9L");
+    CHECK(w.count(K::TowerLand) == 2);
+}
+
 TEST_CASE("tower: unsolicited calls need the contact, and a landing without one is silent") {
     Tw w;
     w.start();
@@ -1123,11 +1148,11 @@ TEST_CASE("tower: a press waits for its turn, is dropped, and is replaced by a n
     w.run(5);
     w.gpws = true;
     w.press(P::Inbound);
-    w.run(8);
+    w.run(18);  // longer than the longest exchange
     CHECK(w.radio.tower().waiting());
     CHECK(w.radio.tower().busy());
     CHECK(w.said.empty());
-    w.run(3);  // 10 s without a turn
+    w.run(3);  // 20 s without a turn
     CHECK_FALSE(w.radio.tower().waiting());
     w.gpws = false;
     CHECK(w.quietFor(10));
@@ -1281,12 +1306,40 @@ TEST_CASE("tower: the other tower is called, and the frequency moves with the co
     w.press(P::OtherTower);
     const Line call = w.until(K::PlayerInbound);
     CHECK(str(call.facts.station) == "BRAVO");
+    // In that very tick: the one just called is not offered as another tower.
+    CHECK(str(w.calls().station) == "BRAVO");
+    CHECK(w.calls().others[3] == P::None);
+    CHECK(str(w.calls().other).empty());
+    w.tick();
+    CHECK(w.calls().others[3] == P::OtherTower);
+    CHECK(str(w.calls().other) == "ALPHA");
     CHECK(str(w.radio.watch().field(w.radio.station()).name) == "BRAVO");
     const Line answer = w.until(K::TowerInUse);
     CHECK(str(answer.facts.station) == "BRAVO");
     w.run(60);
     CHECK(str(w.radio.watch().field(w.radio.station()).name) == "BRAVO");
     CHECK(w.radio.tower().field() == w.radio.station());
+}
+
+TEST_CASE("tower: the wind is written the same for the traffic and the player") {
+    for (const auto& [fromDeg, kt] : {std::pair{0, 0}, {5, 3}, {280, 8}, {360, 45}}) {
+        char words[kRadioWindChars];
+        radioWindWords(fromDeg, kt, words);
+        for (const K kind : {K::ClearedToLand, K::TowerLand, K::TowerTakeoff}) {
+            RadioFacts f;
+            f.kind = kind;
+            std::snprintf(f.station, sizeof f.station, "ALPHA");
+            std::snprintf(f.callSign, sizeof f.callSign, "N1");
+            std::snprintf(f.runway, sizeof f.runway, "9L");
+            f.windFromMagDeg = fromDeg;
+            f.windKt = kt;
+            RadioText text;
+            radioText(f, text);
+            const std::string all = str(text.rows[0].text) + " | " + text.rows[1].text;
+            CAPTURE(all);
+            CHECK(all.find(words) != std::string::npos);
+        }
+    }
 }
 
 TEST_CASE("tower: with the chatter off no call fits, and on again there is no contact") {
@@ -1321,6 +1374,94 @@ TEST_CASE("tower: with the chatter off no call fits, and on again there is no co
     CHECK(w.quietFor(10));
     CHECK_FALSE(w.contact());
     CHECK(w.calls().fits == P::Ready);
+}
+
+// ---- inside the simulation ----------------------------------------------------------------------
+
+TEST_CASE("tower: in the simulation, traffic off is what the button says") {
+    const Paths paths = Paths::resolve({});
+    const VectorNavDb db = towerDb();
+    FlatTerrain terrain;
+    FieldRunways rw;
+    rw.build(db.airports[0]);
+    // Holding short of runway 9L, brakes on.
+    const LatLon hold = rw.at(k9L, 40, rw[k9L].halfWidthM + 40);
+    char text[400];
+    std::snprintf(text, sizeof text,
+                  "[scenario]\naircraft = c172p\nairport = KAAA\nrunway = 9L\nstart = runway\n"
+                  "lat_deg = %.7f\nlon_deg = %.7f\nheading_true_deg = 0\n"
+                  "[inputs]\n0 = parkingbrake 1\n",
+                  hold.latDeg, hold.lonDeg);
+    const auto init = [&](Simulation& sim, const std::string& extra = "") {
+        Scenario s;
+        std::string error;
+        REQUIRE_MESSAGE(parseScenario(text + extra, s, error), error);
+        REQUIRE_MESSAGE(sim.init(s, "", error), error);
+    };
+    const auto run = [](Simulation& sim, double seconds) {
+        for (long i = std::lround(seconds * kSimHz); i > 0; --i) sim.stepOnce();
+    };
+    const auto off = [](const Simulation& sim) {
+        const PlayerCalls& c = sim.radio().playerCalls();
+        CHECK(c.no == RadioNo::TrafficOff);
+        CHECK(c.fits == P::None);
+        CHECK(str(c.station).empty());
+        CHECK(sim.radio().tower().field() == -1);
+        CHECK(sim.radio().tower().promise().airport == nullptr);
+        CHECK_FALSE(sim.radio().tower().waiting());
+    };
+
+    for (const RadioChatter chatter : {RadioChatter::Full, RadioChatter::Off}) {
+        CAPTURE(static_cast<int>(chatter));
+        Simulation sim{paths, db, terrain};
+        sim.setTrafficDefaults(TrafficDensity::Off, 3);
+        sim.setRadioChatter(chatter);
+        init(sim);
+        off(sim);  // before the first step
+        run(sim, 5);
+        sim.callTower(P::Ready);
+        run(sim, 1);
+        off(sim);
+    }
+
+    Simulation sim{paths, db, terrain};
+    sim.setTrafficDefaults(TrafficDensity::Off, 3);
+    sim.setRadioChatter(RadioChatter::Key);
+    init(sim);
+    off(sim);
+    REQUIRE(sim.setTrafficDensity(TrafficDensity::Normal));
+    run(sim, 5);
+    CHECK(sim.radio().playerCalls().fits == P::Ready);
+    sim.callTower(P::Ready);
+    for (int i = 0; i < 600 && sim.radio().tower().promise().airport == nullptr; ++i) run(sim, 1);
+    REQUIRE(sim.radio().tower().promise().airport != nullptr);
+    REQUIRE(sim.radio().tower().field() >= 0);
+
+    // Switched off in the middle of the contact, with the chatter going off and on as well.
+    REQUIRE(sim.setTrafficDensity(TrafficDensity::Off));
+    off(sim);
+    run(sim, 5);
+    off(sim);
+    sim.setRadioChatter(RadioChatter::Off);
+    off(sim);
+    sim.setRadioChatter(RadioChatter::Full);
+    off(sim);
+    run(sim, 1);
+    off(sim);
+
+    REQUIRE(sim.setTrafficDensity(TrafficDensity::Light));
+    run(sim, 5);
+    CHECK(sim.radio().playerCalls().fits == P::Ready);
+    CHECK(sim.radio().tower().field() == -1);
+
+    // The setting is off with an aircraft the scenario places: the traffic ticks, and still says so.
+    Simulation placed{paths, db, terrain};
+    placed.setTrafficDefaults(TrafficDensity::Off, 3);
+    placed.setRadioChatter(RadioChatter::Full);
+    init(placed, "[traffic]\nac1 = c172p, 45.2, -122, 4000, 90, 100, 600\n");
+    REQUIRE(placed.traffic().enabled());
+    run(placed, 5);
+    off(placed);
 }
 
 // ---- the takeoff clearance ----------------------------------------------------------------------
