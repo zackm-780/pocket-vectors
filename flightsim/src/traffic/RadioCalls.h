@@ -158,6 +158,8 @@ struct RadioConditions {
     // A9: what a clearance has to be flyable for.
     const TerrainQuery* terrain = nullptr;    // must outlive the radio; nullptr: flat
     const TrafficType* playerType = nullptr;  // of types.ini; must outlive the radio; nullptr: any
+    // A9: the setting. Nothing ticks then, so the button's answer is known from here.
+    bool trafficOff = false;
 };
 
 // The live state, after TrafficSystem::tick.

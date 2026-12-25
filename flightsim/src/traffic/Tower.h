@@ -73,7 +73,9 @@ public:
     void setPlayerCallSign(std::string_view callSign);  // "SKYHAWK 52B"
 
     // The player's press. It is taken up at the next update, if it still fits then.
-    void call(PlayerCall call) { asked_ = call; }
+    void call(PlayerCall call) {
+        if (!trafficOff_) asked_ = call;
+    }
     const PlayerCalls& calls() const { return calls_; }  // at the last tick
     // A call of the player has not had its turn yet.
     bool waiting() const { return asked_ != PlayerCall::None || pending_ != PlayerCall::None; }
@@ -170,6 +172,7 @@ private:
     TrafficWind surface_;
     const TerrainQuery* terrain_ = nullptr;
     const TrafficType* type_ = nullptr;  // of the player, nullptr: any
+    bool trafficOff_ = false;
     char callSign_[kCallSignLen] = {0};
 
     PlayerCalls calls_;

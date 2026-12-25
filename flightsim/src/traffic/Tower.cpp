@@ -186,11 +186,13 @@ void Tower::configure(const RadioConditions& conditions) {
     surface_ = conditions.surface;
     terrain_ = conditions.terrain;
     type_ = conditions.playerType;
+    trafficOff_ = conditions.trafficOff;
     forget();
 }
 
 void Tower::forget() {
     calls_ = {};
+    if (trafficOff_) calls_.no = RadioNo::TrafficOff;
     asked_ = pending_ = PlayerCall::None;
     endContact();
     approach_ = {};
@@ -202,7 +204,7 @@ void Tower::forget() {
 
 void Tower::off() {
     forget();
-    calls_.no = RadioNo::ChatterOff;
+    if (!trafficOff_) calls_.no = RadioNo::ChatterOff;
 }
 
 void Tower::setPlayerCallSign(std::string_view callSign) {
@@ -424,7 +426,7 @@ bool Tower::makesSense(PlayerCall call, const Look& look) const {
 
 void Tower::listCalls(const Look& look) {
     calls_ = {};
-    if (!look.scene.traffic.enabled()) {
+    if (trafficOff_ || !look.scene.traffic.enabled()) {
         calls_.no = RadioNo::TrafficOff;
         return;
     }

@@ -350,7 +350,8 @@ void Simulation::fillFlow() {
     // A7, and A9: before the flow, so that the new one has no clearance of the last.
     const int type = traffic::findTrafficType(trafficTypes_, profile_.id);
     radio_.reset({c.surface, c.startUtc, &nav_, profile_.id, &terrain_,
-                  type < 0 ? nullptr : &trafficTypes_[static_cast<std::size_t>(type)]});
+                  type < 0 ? nullptr : &trafficTypes_[static_cast<std::size_t>(type)],
+                  density == traffic::TrafficDensity::Off});
     flow_.reset(traffic_, flowInputs(lastPlayer_), trafficSeed_);
 }
 
