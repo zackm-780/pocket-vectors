@@ -823,7 +823,10 @@ void Tower::begin(const Look& look, PlayerCall call, RadioFacts& out) {
     }
     switch (call) {
     case PlayerCall::Inbound:
-    case PlayerCall::OtherTower: out.kind = RadioCallKind::PlayerInbound; break;
+    case PlayerCall::OtherTower:
+        contact_.option = false;  // the words are the button's: this one takes the option back
+        out.kind = RadioCallKind::PlayerInbound;
+        break;
     case PlayerCall::Option:
         contact_.option = true;
         out.kind = RadioCallKind::PlayerInbound;

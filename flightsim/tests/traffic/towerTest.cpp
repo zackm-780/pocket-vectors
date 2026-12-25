@@ -1064,6 +1064,24 @@ TEST_CASE("tower: the option through two touch and goes") {
     CHECK(option.facts.option);
 }
 
+TEST_CASE("tower: INBOUND takes the option back") {
+    Tw w;
+    w.start();
+    w.onFinal(k9L, 3);
+    w.run(5);
+    CHECK(w.ask(P::Option).facts.option);
+    w.run(5);
+    const Line plain = w.ask(P::Inbound);
+    CHECK_FALSE(w.said[w.said.size() - 2].facts.option);
+    CHECK(plain.kind() == K::TowerLand);
+    CHECK_FALSE(plain.facts.option);
+    // ... and the contact ends as after a plain landing: 3 s on the ground, still rolling.
+    while (!w.me.view.onGround) w.tick();
+    w.run(4);
+    CHECK(w.me.view.gsKt > 10);
+    CHECK_FALSE(w.contact());
+}
+
 TEST_CASE("tower: two go-arounds") {
     Tw w;
     w.start();
