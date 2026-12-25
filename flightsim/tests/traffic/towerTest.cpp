@@ -1305,6 +1305,13 @@ TEST_CASE("tower: the other tower is called, and the frequency moves with the co
     w.press(P::OtherTower);
     const Line call = w.until(K::PlayerInbound);
     CHECK(str(call.facts.station) == "BRAVO");
+    // In that very tick: the one just called is not offered as another tower.
+    CHECK(str(w.calls().station) == "BRAVO");
+    CHECK(w.calls().others[3] == P::None);
+    CHECK(str(w.calls().other).empty());
+    w.tick();
+    CHECK(w.calls().others[3] == P::OtherTower);
+    CHECK(str(w.calls().other) == "ALPHA");
     CHECK(str(w.radio.watch().field(w.radio.station()).name) == "BRAVO");
     const Line answer = w.until(K::TowerInUse);
     CHECK(str(answer.facts.station) == "BRAVO");

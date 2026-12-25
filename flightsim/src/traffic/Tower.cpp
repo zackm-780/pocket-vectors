@@ -811,6 +811,7 @@ void Tower::stamp(const Look& look, int runway, RadioCall& call, RadioFacts& fac
 void Tower::begin(const Look& look, PlayerCall call, RadioFacts& out) {
     if (call == PlayerCall::OtherTower) {
         fieldAt_ = other_;
+        other_ = -1;  // it is the one called, not another, until the next tick finds one
         lined_ = look.linedUp(fieldAt_);
     }
     const Airport* airport = look.field(fieldAt_).airport;
