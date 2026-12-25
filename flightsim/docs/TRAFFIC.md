@@ -454,15 +454,16 @@ works out what a tower would say now: the *standing decision*. Whether it says i
 
 - **Contact** begins with a call of the player to an open tower within 10 NM and ends without a word:
   stopped after a landing, airborne after a takeoff, 11 NM away, LEAVING, the tower closes. Meanwhile
-  that airport keeps the frequency.
+  that airport keeps the frequency. A press waits up to 20 s for its turn.
 - **An answer** is the standing decision, once it has stood for 2 s. If nothing stands that long within
   8 s, it is `ROGER`.
 - **Without being asked** the tower gives only the clearance that was not possible yet (to land, for the
   next option, for takeoff), one for another runway when the player lines up with that, and GO AROUND.
 - **A clearance to land** needs a player who is lined up, a descent of at most 6.5° (jets 4.5°) to the
   runway with no terrain in the way, a runway long and hard enough for the type (`types.ini`), and a book
-  in which everybody ahead is off 10 s before the player is there. It stands until the approach is over: landed,
-  300 ft above its lowest point, or cleared for another runway. An orbit doesn't end it.
+  in which everybody ahead is off 10 s before the player is there. It stands until the approach is
+  over: landed, 300 ft above its lowest point, GOING AROUND said, or cleared for another runway. An
+  orbit doesn't end it.
 - **A clearance for takeoff** needs the runway and those that conflict with it free, and nobody on final
   within 2.5 NM or 90 s. From then on the book keeps the runway for the player (section 7).
 - **GO AROUND** needs somebody on the pavement who will not be off in time, with 45 s or less to the
