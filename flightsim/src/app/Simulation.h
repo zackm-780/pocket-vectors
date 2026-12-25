@@ -88,6 +88,10 @@ public:
     // A8: how long a call takes to say (audio/RadioSpeech.h); nullptr: the length of its text.
     void setRadioTalkTime(traffic::RadioTalkTime* talkTime) { radio_.setTalkTime(talkTime); }
     const traffic::Radio& radio() const { return radio_; }
+    // A9: what the player says to the tower, and who the player is on the radio: "N4152B" is
+    // SKYHAWK 52B in a c172p. Set it before a flight starts.
+    void callTower(traffic::PlayerCall call) { radio_.call(call); }
+    void setRegistration(std::string_view registration) { registration_ = registration; }
     const traffic::RadioExchange* radioCall() const {  // nullptr: nothing on the screen
         return model_.state().crashed ? nullptr : radio_.shown();
     }
@@ -195,6 +199,7 @@ private:
     traffic::AirportFlow flow_;           // A5
     traffic::Radio radio_;                // A7
     bool radioQuiet_ = false;             // A7: the GPWS talks
+    std::string registration_;            // A9
     std::string flowDestIdent_;           // A5: the plan's destination, as looked up last
     const Airport* flowDest_ = nullptr;
     unsigned trafficResets_ = 0;

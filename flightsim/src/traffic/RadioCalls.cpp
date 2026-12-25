@@ -8,6 +8,7 @@
 #include "core/Geo.h"
 #include "core/Units.h"
 #include "traffic/AirportOps.h"
+#include "traffic/TowerWords.h"
 
 namespace fsim::traffic {
 namespace {
@@ -342,11 +343,34 @@ bool parseRadioChatter(std::string_view text, RadioChatter& out) {
 }
 
 const char* radioCallKindName(RadioCallKind kind) {
-    static constexpr const char* kNames[] = {
-        "on final",    "cleared to land", "line up and wait", "cleared for takeoff",
-        "go around",   "exit runway",     "entering pattern", "downwind",
-        "base",        "final",           "clear of runway",  "taking runway",
-        "going around"};
+    static constexpr const char* kNames[] = {"on final",
+                                             "cleared to land",
+                                             "line up and wait",
+                                             "cleared for takeoff",
+                                             "go around",
+                                             "exit runway",
+                                             "entering pattern",
+                                             "downwind",
+                                             "base",
+                                             "final",
+                                             "clear of runway",
+                                             "taking runway",
+                                             "going around",
+                                             "player inbound",
+                                             "player ready",
+                                             "player going around",
+                                             "player say again",
+                                             "player leaving",
+                                             "tower in use",
+                                             "tower continue",
+                                             "tower number",
+                                             "tower land",
+                                             "tower takeoff",
+                                             "tower hold",
+                                             "tower go around",
+                                             "tower pattern",
+                                             "tower roger",
+                                             "tower unable"};
     static_assert(sizeof kNames / sizeof kNames[0] == kRadioCallKinds);
     return kNames[static_cast<int>(kind)];
 }
@@ -359,7 +383,9 @@ int RadioText::chars() const {
 
 void radioText(const RadioFacts& facts, RadioText& out) {
     out = RadioText{};
-    if (facts.kind == RadioCallKind::OnFinal)
+    if (playerSays(facts.kind) || towerToPlayer(facts.kind))
+        towerRadioText(facts, out);
+    else if (facts.kind == RadioCallKind::OnFinal)
         reportText(facts, out);
     else if (withTower(facts.kind))
         towerText(facts, out);

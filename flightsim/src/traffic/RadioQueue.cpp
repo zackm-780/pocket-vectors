@@ -134,6 +134,7 @@ void Radio::setChatter(RadioChatter chatter) {
 
 void Radio::reset(const RadioConditions& conditions) {
     watch_.configure(conditions);
+    tower_.configure(conditions);
     queue_.clear();
     station_ = -1;
     stationAirport_ = nullptr;

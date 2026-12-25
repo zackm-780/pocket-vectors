@@ -29,6 +29,8 @@ class RadioTalker final : public traffic::RadioTalkTime {
 public:
     // nullptr: the voices are off. The bank must outlive the talker.
     void setBank(const RadioBank* bank) { bank_ = bank; }
+    // A9: whether the player's own lines are spoken too, or only the tower's.
+    void setOwnVoice(bool on) { ownVoice_ = on; }
 
     // A call begins: its speech is built and kept. Returns its length, 0: it is not spoken.
     double talkS(const traffic::RadioCall& call, const traffic::RadioFacts& facts) override;
@@ -44,6 +46,7 @@ public:
 
 private:
     const RadioBank* bank_ = nullptr;
+    bool ownVoice_ = true;
     RadioSpeech speech_;
     RadioMissing missing_;
     std::uint32_t built_ = 0;   // RadioCall::serial of speech_ while it waits to be said, 0: none

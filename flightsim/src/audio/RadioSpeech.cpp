@@ -329,6 +329,7 @@ bool radioSpeech(const RadioFacts& facts, std::uint32_t aircraftId, const RadioB
                  RadioSpeech& out, RadioMissing& missing) {
     out.count = 0;
     out.durS = 0;
+    if (traffic::playerSays(facts.kind) || traffic::towerToPlayer(facts.kind)) return false;
     const bool tower = traffic::withTower(facts.kind) && facts.kind != RadioCallKind::OnFinal;
     const int pilot = bank.pilotVoice(aircraftId);
     if (pilot < 0 || (tower && !bank.has(0))) return false;

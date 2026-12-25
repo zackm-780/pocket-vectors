@@ -6,8 +6,10 @@
 
 #include <array>
 #include <cstdint>
+#include <string_view>
 
 #include "traffic/RadioCalls.h"
+#include "traffic/Tower.h"
 
 namespace fsim::traffic {
 
@@ -144,6 +146,12 @@ public:
     const RadioWatch& watch() const { return watch_; }
     int station() const { return station_; }  // the field on the frequency, -1: none
 
+    // A9: the player and the tower.
+    void setPlayerCallSign(std::string_view callSign) { tower_.setPlayerCallSign(callSign); }
+    void call(PlayerCall call) { tower_.call(call); }
+    const PlayerCalls& playerCalls() const { return tower_.calls(); }
+    const Tower& tower() const { return tower_; }
+
 private:
     int nearestField(const AirportFlow& flow, const PlayerView& player) const;
     int priority(const RadioCall& call, const RadioScene& scene) const;
@@ -153,6 +161,7 @@ private:
     RadioTalkTime* talkTime_ = nullptr;  // A8
     RadioWatch watch_;
     RadioQueue queue_;
+    Tower tower_;  // A9
     int station_ = -1;
     const Airport* stationAirport_ = nullptr;
     bool landing_ = false;  // the player, from kRadioQuietAglFt until slow on the ground
