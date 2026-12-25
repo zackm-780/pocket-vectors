@@ -14,10 +14,12 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <string_view>
 
 #include "app/FlightSession.h"  // U2, U5
 #include "app/FrameStats.h"     // X3
 #include "app/GpuClock.h"       // X3c
+#include "app/RadioButton.h"    // A9
 #include "app/RenderQuality.h"  // X3
 #include "app/Settings.h"       // P3
 #include "app/Simulation.h"
@@ -46,6 +48,7 @@
 #include "hud/MiniNav.h"               // H7
 #include "hud/NavHud.h"                // H3
 #include "hud/NavHudFake.h"            // H3
+#include "hud/RadioList.h"             // A9
 #include "hud/RadioPanel.h"            // A7
 #include "hud/Renderer2D.h"            // H1
 #include "hud/Renderer2DGlyphSheet.h"  // H1
@@ -476,6 +479,16 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
     // the rules still apply).
     int hookTimeScale = 1;
     if (const char* env = std::getenv("FSIM_TIME_SCALE")) hookTimeScale = std::atoi(env);
+    // A9: FSIM_RADIO=call presses the call that fits at the start of a --frames run, list holds
+    // the list open (screenshots).
+    bool hookRadioCall = false, hookRadioList = false;
+    if (const char* env = std::getenv("FSIM_RADIO")) {
+        hookRadioCall = std::string_view(env) == "call";
+        hookRadioList = std::string_view(env) == "list";
+    }
+    constexpr int kHookRadioFrame = 30;  // the tower has looked by then
+    RadioButton radioButton;             // A9: L2 + A
+    RadioWaitNotice radioWait;           // A9
     MessageQueue messages;
     unsigned shownSpeedbrakeEvents = 0;  // F10
     Hud hud;                             // H2: flight HUD, drawn every frame after the 3D scene
@@ -577,6 +590,7 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
                  radioBank.bytes() / 1024);
         audioEngine.setRadioBank(&radioBank);
         radioTalker.setBank(settings.radioVoice ? &radioBank : nullptr);
+        radioTalker.setOwnVoice(settings.radioOwnVoice);  // A9
         sim.setRadioTalkTime(&radioTalker);
     }
     struct TalkTimeHook {  // unhooks before the talker goes out of scope
@@ -658,8 +672,10 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         audioControl.setVoiceBank(settings.gpwsVoice ? &voiceBank : nullptr);  // S2
         if (interactive) sim.setTrafficDensity(settings.traffic);              // A1
         sim.setRadioChatter(settings.radioChatter);                            // A7
-        if (audioEngine.deviceOpen())                                          // A8
+        if (audioEngine.deviceOpen()) {                                        // A8
             radioTalker.setBank(settings.radioVoice ? &radioBank : nullptr);
+            radioTalker.setOwnVoice(settings.radioOwnVoice);  // A9
+        }
     };
     // X3: frames left out of the timing after the window opens or a flight starts (shader
     // compiles and the first tile uploads are load time, not the frame rate).
@@ -671,6 +687,7 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         externalView.reset();  // V1
         lowFuel.reset();       // F6
         timeScale.reset();     // U4
+        radioWait.reset();     // A9
         hudOptions.timeScale = 1;
         if (const Airport* ap = sim.navDb().findAirport(sim.scenario().airportIdent))
             renderer.setWorld(*ap, static_cast<float>(world::airportLowestFlatElevM(*ap)));
@@ -747,11 +764,29 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
 
         SDL_Event event;
         while (SDL_PollEvent(&event)) input.handleEvent(event);
-        const ActionState& actions = input.update(dtS);  // P2
-        if (!resumeHold) messages.tick(dtS);             // U5: its message stays up
+        ActionState actions = input.update(dtS);  // P2
+        if (!resumeHold) messages.tick(dtS);      // U5: its message stays up
         // I2: a frame the menu owns gives the flight no buttons, also when the menu closes in it.
         // U5: nor does the Start that ends the hold after a resume.
         const bool menuOwnsFrame = menu.active() || resumeHold;
+        {  // A9: the tower's button first, as its list takes the D-pad from everything after it
+            ActionState hook;
+            hook.down[static_cast<int>(Action::RadioCall)] =
+                hookRadioList || (hookRadioCall && frame == kHookRadioFrame);
+            const bool usable = !menuOwnsFrame && !sim.aircraft().crashed &&
+                                !actions.pressed[static_cast<int>(Action::Pause)];
+            const traffic::PlayerCalls& calls = sim.radio().playerCalls();
+            const RadioPress press =
+                radioButton.update(interactive ? actions : hook, calls, dtS, usable);
+            if (press.began) timeScale.drop("RADIO");  // said at the next updateTimeScale
+            if (press.called) {
+                if (press.call != traffic::PlayerCall::None)
+                    sim.callTower(press.call);
+                else if (calls.no != traffic::RadioNo::None)
+                    messages.post(traffic::radioNoText(calls.no));
+            }
+            if (radioButton.takesDpad()) blockRadioDpad(actions);
+        }
         // H4: the map takes MapToggle; while shown it consumes the D-pad / A / B / Y actions.
         ActionState flightActions = actions;
         if (menu.active()) {
@@ -908,8 +943,10 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
                 updateTimeScale(hook, false, dtS);
             }
             sim.advance(dtS);
-            trafficLog.update(sim);  // A1
-            radioLog.update(sim);    // A7
+            trafficLog.update(sim);                                    // A1
+            radioLog.update(sim);                                      // A7
+            if (radioWait.update(sim.radio().tower().waiting(), dtS))  // A9
+                messages.post("CALL WAITS FOR ITS TURN");
             lightClockS += dtS;
             // F10: what the armed speed brakes did (deployed at touchdown, stowed on a go-around).
             if (sim.speedbrakeEventCount() != shownSpeedbrakeEvents) {
@@ -1215,6 +1252,17 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
             }
             hud2d.end();
             hudDraws = hud2d.stats().drawCalls;  // X3
+            // A9: the list while the button is held, at every declutter level, in the chase view
+            // and over the map. Its own batch, so its plate covers the HUD strokes beneath.
+            if (radioButton.listOpen() && !menu.active() && !opt.glyphSheet) {
+                const int field = sim.radio().station();
+                const char* station = field >= 0 ? sim.radio().watch().field(field).name : "";
+                hud2d.begin(w, h);
+                drawRadioList(hud2d, sim.radio().playerCalls(), station,
+                              hudBaseColor(hudOptions.color));
+                hud2d.end();
+                hudDraws += hud2d.stats().drawCalls;
+            }
             if (menu.active()) {  // H5: own batch, so its panels cover the HUD strokes beneath
                 hud2d.begin(w, h);
                 menu.draw(hud2d);
@@ -1422,6 +1470,14 @@ int App::run() {
     };
     applyWeatherOptions();
     sim.setRadioChatter(settings.radioChatter);  // A7: in every run mode
+    // A9: who the player is on the radio. Made once and kept; the runs that save nothing make none.
+    if (interactiveRun) {
+        std::random_device device;
+        const std::uint64_t seed = static_cast<std::uint64_t>(device()) << 32 | device();
+        if (settings.ensureRegistration(seed) && !settings.save(paths.conf("settings.ini")))
+            LOG_WARN("settings: cannot write %s", paths.conf("settings.ini").c_str());
+    }
+    sim.setRegistration(settings.registration);  // every flight of this run
     // A1: the TRAFFIC setting and a new seed for each flight. Only an interactive run has them;
     // the others fly the scenario's [traffic] or none.
     auto applyTrafficDefaults = [&]() {
