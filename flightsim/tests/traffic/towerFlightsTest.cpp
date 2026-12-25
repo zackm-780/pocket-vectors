@@ -2273,8 +2273,10 @@ struct Done {
     unsigned left = 0, returned = 0, blocked = 0;  // blocked: short final, the runway taken
     unsigned close = 0;  // lined up inside 1.5 NM with somebody for that runway within a mile
     unsigned wanted = 0;
+    unsigned flewInto = 0;  // too close by the player's own manoeuvre
 
     void add(const Done& d) {
+        flewInto += d.flewInto;
         landings += d.landings;
         takeoffs += d.takeoffs;
         goArounds += d.goArounds;
@@ -2523,6 +2525,9 @@ Result fly(const Spec& spec) {
     TowerChecker tower(site->places, me, type, wind);
     accept::FlowChecker rules(airports, terrain);
     rules.reset(snapshot(*system, *flow, airports, wind, pilot.view, 0));
+    std::deque<std::pair<double, PlayerView>> flown;  // the player, the last 45 s
+    unsigned closeSeen = 0, flewInto = 0;
+    bool closeByTraffic = false;
     Watcher watcher(site->flown);
     TrafficRng rng(31ull * spec.seed + 7);
     const bool trace = envInt("FSIM_TOWER_TRACE", 0) != 0;
@@ -2643,6 +2648,37 @@ Result fly(const Spec& spec) {
             if (const BookEntry* e = flow->book(f.field).find(f.bookId)) c.bookNm = e->distNm;
         }
         rules.step(snapshot(*system, *flow, airports, wind, pilot.view, t));
+        // TRAFFIC.md section 9: traffic gives way "45 s before it would come that close". A pass
+        // that the player, carrying on as 45 s before, would not have made is the player's doing.
+        flown.emplace_back(t, pilot.view);
+        while (flown.front().first < t - 45) flown.pop_front();
+        const unsigned tooClose = rules.finding(accept::Rule::TooClose).episodes;
+        if (tooClose > closeSeen) {
+            closeSeen = tooClose;
+            const PlayerView& was = flown.front().second;
+            const double sinceS = t - flown.front().first;
+            double latDeg = was.latDeg, lonDeg = was.lonDeg;
+            if (was.gsKt > 0)
+                destinationPoint(was.latDeg, was.lonDeg, was.trackTrueRad,
+                                 ktToMps(was.gsKt) * sinceS, latDeg, lonDeg);
+            const double altFt = was.altMslFt + (was.onGround ? 0 : was.vsFpm / 60.0 * sinceS);
+            bool own = false, theirs = false;
+            for (const TrafficAircraft& a : system->aircraft()) {
+                if (!a.active() ||
+                    std::fabs(a.cur.altMslFt - pilot.view.altMslFt) > accept::kTooCloseFt ||
+                    greatCircleDistM(a.cur.latDeg, a.cur.lonDeg, pilot.view.latDeg,
+                                     pilot.view.lonDeg) > nmToM(accept::kTooCloseNm))
+                    continue;
+                const bool wouldHave = std::fabs(a.cur.altMslFt - altFt) <= accept::kTooCloseFt &&
+                                       greatCircleDistM(a.cur.latDeg, a.cur.lonDeg, latDeg,
+                                                        lonDeg) <= nmToM(accept::kTooCloseNm);
+                (wouldHave ? theirs : own) = true;
+            }
+            if (own && !theirs)
+                ++flewInto;
+            else
+                closeByTraffic = true;
+        }
         tower.observe(s);
         s.held = tower.contact();
         s.heldSure = tower.contactSure();
@@ -2687,6 +2723,7 @@ Result fly(const Spec& spec) {
     out.minutes = spec.minutes;
     out.done = watcher.done;
     out.done.wanted = cockpit.wanted;
+    out.done.flewInto = flewInto;
     out.tower = tower.figures;
     char head[128];
     std::snprintf(head, sizeof head, "flight %d (%s %d, %s, wind %.0f/%.0f): ", spec.number,
@@ -2696,6 +2733,7 @@ Result fly(const Spec& spec) {
     for (const std::string& o : others.found) out.truth.push_back(head + o);
     for (int i = 0; i < accept::kRules; ++i) {
         const accept::Finding& f = rules.finding(static_cast<accept::Rule>(i));
+        if (static_cast<accept::Rule>(i) == accept::Rule::TooClose && !closeByTraffic) continue;
         if (f.episodes > 0)
             out.rules.push_back(head + std::string(accept::ruleName(static_cast<accept::Rule>(i))) +
                                 ": " + f.first);
@@ -3412,14 +3450,16 @@ TEST_CASE("tower flights: 100 flights that do the unexpected") {
         "taxied off %u), "
         "landing %u (kept %u, left %u); near excuses: too late for GO AROUND %u, press %u, "
         "superseded %u, NUMBER one off %u; flew %u landings, %u takeoffs, %u go-arounds, %u "
-        "orbits, %u other runways, %u times left, %u short finals with the runway taken; %.1f s\n",
+        "orbits, %u other runways, %u times left, %u short finals with the runway taken, the "
+        "player flew into "
+        "traffic %u times; %.1f s\n",
         only > 0 ? 1 : 100, minutes, all.presses, done.wanted, kinds.c_str(), n(Said::Unread),
         n(Said::Land) + n(Said::LandOption) + n(Said::Takeoff), n(Said::GoAround), n(Said::Hold),
         all.answers, all.rogers, 100.0 * all.rogers / std::max(1u, all.answers),
         all.takeoffPromises, all.takeoffKept, all.takeoffVoid, all.landPromises, all.landKept,
         all.landVoid, all.tooLate, all.pressesExcused, all.superseded, all.numberAllowed,
         done.landings, done.takeoffs, done.goArounds, done.orbits, done.otherRunway, done.left,
-        done.blocked, secs);
+        done.blocked, done.flewInto, secs);
     if (envInt("FSIM_TOWER_TRACE", 0) != 0) {
         for (const auto* found : {&all.objections, &truthFound, &rulesFound})
             for (const std::string& o : *found) std::printf("OBJECTION %s\n", o.c_str());
