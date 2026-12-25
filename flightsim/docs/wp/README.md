@@ -63,7 +63,8 @@ would collide.
 | 17 | [W9b](W9b.md) | Skylines, masts and wind turbines, lit at night |
 | 18 | [S3](S3.md) | Rolling, braking and rain sounds |
 | 19 | [W10](W10.md) | Rain you can see, and a landing light |
-| later | [A9](A9.md), [W9c](W9c.md) | Outlines: a tower that sees you (OD8), and city blocks |
+| 20 | [W9c](W9c.md) | City blocks where the map says city |
+| later | [A9](A9.md) | Outline: a tower that sees you (OD8) |
 
 **The prompt for a session** (change the card):
 
@@ -109,7 +110,7 @@ session can be thrown away and a fresh one picks up from the board.
 | 1.4 | F5, then H9; F8, F9, H10, F10, F11, N11a, N11b (owner's list, 2026-11-09), N10b (2026-11-10) | F5 first, H9 after it. N10b after N11b (the navigator). H10 and N11a can run beside F5 or H9. F8 waits for F5 (profiles, fleet tests), F9 for F8 (profiles), F10 for H9 and F9 (`HudLogic.*`, `PilotControls.*`), F11 for F9 (profiles, `FlightModel.cpp` with F5), N11b for N11a and H10 (settings rows in `FlightScreens.cpp`, `App.cpp`). Never N11a or N11b beside N8 or N10 | every 1.4 card merged, then the 1.4.0 release-prep PR | owner tags **v1.4.0** after device-checking `main` |
 | 1.5 | U3, U4, U5, U1, U6, then T4 (owner) (quick wins, owner 2026-12-23) | one at a time: they all change `App.cpp` or `SetupScreens.cpp` | T4 done | owner tags **v1.5.0** |
 | 1.6 | A1 to A8, then T5 (owner) (traffic, collisions, radio; [../TRAFFIC.md](../TRAFFIC.md)) | one at a time, except that A4 can run beside A2. A2's frame-rate check on the device before A5b | T5 done | owner tags **v1.6.0** with a rebuilt data pack |
-| 1.7 | W9a, W9b, S3, W10 (places and sounds) | W9a can run beside anything; S3 after A8, then W10 | every card merged and device-checked | owner tags **v1.7.0** |
+| 1.7 | W9a, W9b, S3, W10, W9c (places and sounds) | W9a can run beside anything; S3 after A8, then W10; W9c last (`App.cpp`; owner, 2026-12-25: it no longer waits for W9b's device numbers) | every card merged and device-checked | owner tags **v1.7.0** |
 | 4 | W8a, W8b, W8c (owner, 2026-11-08: taxiways; [../TAXIWAYS.md](../TAXIWAYS.md)) | one at a time: each needs the one before | W8c merged and device-checked | in **v1.3.0** (owner, 2026-11-08) |
 
 ## Cards
@@ -164,7 +165,7 @@ session can be thrown away and a fresh one picks up from the board.
 | [A9](A9.md) | A tower that sees you (outline) | later | A8, OD8 | high | planner refines, then builder | `src/traffic/`, `core/Actions.h` |
 | [W9a](W9a.md) | Obstacle data: towers, buildings and wind turbines | 1.7 | none | medium | builder | `tools/nav/`, `tools/datapack/` |
 | [W9b](W9b.md) | Draw landmarks, with lights at night | 1.7 | W9a, T5 | high | builder | `App.cpp`, `RenderQuality.*` |
-| [W9c](W9c.md) | City blocks where the map says city (outline) | 1.7 | W9b measured | high | planner refines, then builder | terrain rendering |
+| [W9c](W9c.md) | City blocks where the map says city | 1.7 | W9b | high | builder | `App.cpp`, `RenderQuality.*`, `FrameStats.*`, `LandmarkMesh.cpp` |
 | [S3](S3.md) | Sounds of the ground and the weather | 1.7 | none (board: after A8) | medium | builder | `src/audio/`, `WeatherMetar.*`, `Scenario.*` |
 | [W10](W10.md) | Rain you can see, and a landing light | 1.7 | S3 | medium | builder | `AirportRenderer.cpp`, terrain shader, `Atmosphere.*`, `App.cpp` |
 | [W8a](W8a.md) | Taxiways from OpenStreetMap: extraction, pack format, loader | 4 | OD6 | high | builder | `tools/nav/`, `tools/datapack/`, `datapack.yml`, `src/nav/NavDb*`, `core/NavTypes.h` |
