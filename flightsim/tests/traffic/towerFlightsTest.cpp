@@ -740,7 +740,8 @@ private:
         return anyCraft(place, [&](const truth::Craft& c) {
             if (!field(place).conflict(r, c.runway) || c.phase != FlowPhase::Approach) return false;
             const Rel o = rel(place, c.runway, c.pose);
-            return o.final() && o.vsFpm < 300 &&
+            // TRAFFIC.md: "more than 1 NM over what is left of the final means turned away".
+            return o.final() && o.vsFpm < 300 && c.bookNm <= o.dNm() + 1 &&
                    (o.dNm() < nm || o.dNm() * 3600 / std::max(o.gsKt, 40.0) < secs);
         });
     }
