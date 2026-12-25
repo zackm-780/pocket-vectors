@@ -40,9 +40,8 @@ namespace truth = fsim::traffic::truth;
 
 namespace {
 
-// A9: false while Tower.cpp says nothing. The flights then only fly; with the tower they must also
-// bring about every kind of sentence.
-constexpr bool kRealTower = false;
+// A9: with a tower that talks, the flights must bring about every kind of sentence.
+constexpr bool kRealTower = true;
 
 constexpr double kNm = 1852;
 
@@ -624,6 +623,22 @@ private:
         }
         return true;
     }
+    // Enough to be given a clearance: the final the radio and the tower share (card: Legs.h). Of
+    // two parallels the nearer, unless by less than the 300 m the book keeps a runway for
+    // (PlayerIntent.cpp). linedUp is the narrower one, under which a clearance is owed.
+    bool onItsFinal(int place, int r) const {
+        const auto on = [](const Rel& o) {
+            return o.air && o.x <= 300 && std::fabs(o.offDeg) <= 15.5 &&
+                   std::fabs(o.y) <= 61 + 0.1 * std::max(0.0, -o.x);
+        };
+        const Rel o = rel(place, r, me());
+        if (!on(o)) return false;
+        for (int j = 0; j < field(place).rw.count(); ++j) {
+            const Rel q = rel(place, j, me());
+            if (j != r && on(q) && std::fabs(q.y) + 300 < std::fabs(o.y)) return false;
+        }
+        return true;
+    }
     int linedRunway(int place) const {
         for (int r = 0; r < field(place).rw.count(); ++r)
             if (linedUp(place, r) && rel(place, r, me()).dNm() < 8) return r;
@@ -764,6 +779,7 @@ private:
         need(t >= busyS_ + 1 - 0.05, "less than 1 s after the exchange before");
         pending_.lineS = t;
         pending_.callEndS = t + talkS;
+        ++calls_;
         int place = -1;
         for (size_t i = 0; i < places_.size(); ++i)
             if (places_[i].name == w.station && places_[i].tower) place = static_cast<int>(i);
@@ -857,9 +873,9 @@ private:
         }
         const std::string key = std::to_string(static_cast<int>(w.said)) + " " + ident;
         const auto told = told_.find(key);
-        need(told == told_.end() || told->second != presses_,
-             "the same again, without a press in between");
-        told_[key] = presses_;
+        need(told == told_.end() || (answer && told->second != calls_),
+             "the same again, and not asked for");
+        told_[key] = calls_;
         if (cleared_.on && cleared_.runway == ident && !mayUnasked && !answer &&
             w.said != Said::Pattern && w.said != Said::Roger)
             no("takes the clearance back");
@@ -898,7 +914,7 @@ private:
         case Said::Land:
         case Said::LandOption: {
             const Rel o = rel(place, r, me());
-            need(linedUp(place, r), "cleared, and not lined up with it");
+            need(onItsFinal(place, r), "cleared, and not lined up with it");
             need(-o.x < 500 || steepDeg(o) <= limitDeg() + 0.2, "cleared, and too steep");
             need(suits(place, r), "cleared to a runway the type cannot use");
             if (w.number > 0)
@@ -1214,12 +1230,12 @@ private:
     std::array<truth::Craft, kMaxTraffic> before_{};
     std::vector<int> inUseBefore_;
     std::map<std::pair<std::uint32_t, int>, double> leftS_;  // an aircraft off a runway, when
-    std::map<std::string, unsigned> told_;  // what was said in this approach: presses by then
+    std::map<std::string, unsigned> told_;  // what was said in this approach: calls by then
 
     Press pending_;
     Promise takeoff_, land_;
     Cleared cleared_;
-    unsigned presses_ = 0, events_ = 0;
+    unsigned presses_ = 0, calls_ = 0, events_ = 0;
     int contact_ = -1, readyRunway_ = -1, lined_ = -1, lining_ = -1;
     double endingS_ = -1, landedS_ = -1, airborneS_ = -1, leavingS_ = -1;
     double staleS_ = -1e9, answeredS_ = -1e9, busyS_ = -1e9, quietS_ = -1e9, noisyS_ = -1e9,
@@ -2385,13 +2401,15 @@ Result fly(const Spec& spec) {
     radioTypeName(spec.type, typeName);
     const std::string me = std::string(typeName) + " 52B";
 
+    Callsigns signs = callsigns;
+    signs.reserve(me);  // as the app does: nobody else ends like the player
     auto system = std::make_unique<TrafficSystem>();
     auto flow = std::make_unique<AirportFlow>();
     auto radio = std::make_unique<Radio>();
     TrafficOptions options;
     options.density = TrafficDensity::Normal;
     options.wind = wind;
-    system->configure(options, site->db, terrain, shippedTypes(), callsigns);
+    system->configure(options, site->db, terrain, shippedTypes(), signs);
     FlowConditions conditions;
     conditions.surface = wind;
     world::UtcTime noon;
@@ -2443,6 +2461,48 @@ Result fly(const Spec& spec) {
     };
     cockpit.offered = [&] { return radio->playerCalls(); };
 
+    // Where everybody is and what the runway book has of them, for the trace.
+    const auto dump = [&](double nowS) {
+        for (const Airport* a : site->flown) {
+            accept::Field f;
+            f.build(*a);
+            for (int r = 0; r < f.rw.count(); ++r) {
+                const RunwayPos q = f.rw.position(r, pilot.view.latDeg, pilot.view.lonDeg);
+                if (std::fabs(q.rightM) > 2500 || std::fabs(q.alongM) > 12000) continue;
+                std::printf(
+                    "    me  %s %s: along %.0f m right %.0f m, %.0f ft, %.0f kt, off %.0f\n",
+                    a->ident.c_str(), a->runways[static_cast<size_t>(r)].ident.c_str(), q.alongM,
+                    q.rightM, pilot.view.altMslFt - f.rw[r].thrElevFt,
+                    static_cast<double>(pilot.view.gsKt),
+                    wrap180(radToDeg(static_cast<double>(pilot.view.trackTrueRad) -
+                                     f.rw[r].courseTrueRad)));
+            }
+        }
+        for (int i = 0; i < kMaxTraffic; ++i) {
+            const TrafficAircraft& a = system->aircraft()[static_cast<size_t>(i)];
+            if (!a.active()) continue;
+            const FlowAircraft& fa = flow->aircraft(i);
+            if (fa.id != a.id || fa.field < 0 || fa.runway < 0) continue;
+            const Airport* ap = flow->field(fa.field).airport;
+            accept::Field f;
+            f.build(*ap);
+            const RunwayPos q = f.rw.position(fa.runway, a.cur.latDeg, a.cur.lonDeg);
+            if (std::fabs(q.alongM) > 15000 || std::fabs(q.rightM) > 4000) continue;
+            std::printf(
+                "    %-12s %s %s %s: along %.0f right %.0f, %.0f ft, %.0f kt", a.callSign,
+                ap->ident.c_str(), ap->runways[static_cast<size_t>(fa.runway)].ident.c_str(),
+                flowPhaseName(fa.phase), q.alongM, q.rightM,
+                a.cur.altMslFt - f.rw[fa.runway].thrElevFt, static_cast<double>(a.cur.gsKt));
+            if (const BookEntry* e = flow->book(fa.field).find(fa.bookId)) {
+                static constexpr const char* kRole[] = {"final", "hold", "on runway", "departing"};
+                std::printf(" | book %s %.1f NM, eta %+.0f s, clear %+.0f s",
+                            kRole[static_cast<int>(e->role)], e->distNm, e->etaS - nowS,
+                            e->clearS - nowS);
+            }
+            std::printf("\n");
+        }
+    };
+    size_t shown = 0;
     unsigned seen = 0;
     const long ticks = std::lround(spec.minutes * 60 / kTrafficTickS);
     for (long tick = 1; tick <= ticks; ++tick) {
@@ -2456,8 +2516,7 @@ Result fly(const Spec& spec) {
         const int timeScale = fastTicks > 0 ? 4 : 1;
         --gpwsTicks;
         --fastTicks;
-        // A9: with the real tower FlowInputs takes radio->tower().promise() as its last member.
-        flow->tick(*system, {pilot.view, t, timeScale, nullptr});
+        flow->tick(*system, {pilot.view, t, timeScale, nullptr, radio->tower().promise()});
         system->tick(pilot.view, t);
         const bool onFinal = pilot.view.altAglFt < 200 && system->playerOnFinal(pilot.view);
         radio->tick(*system, *flow, {pilot.view, t, timeScale, gpws, onFinal});
@@ -2527,6 +2586,13 @@ Result fly(const Spec& spec) {
                 others.say(rows, s);
                 tower.traffic(t, talkS);
             }
+            if (trace && ex.call.aircraftId == kPlayerId) dump(t);
+        }
+        if (trace && tower.figures.objections.size() > shown) {
+            for (; shown < tower.figures.objections.size(); ++shown)
+                std::printf("flight %d OBJ %s\n", spec.number,
+                            tower.figures.objections[shown].c_str());
+            dump(t);
         }
     }
     others.finish();
@@ -2942,7 +3008,7 @@ TEST_CASE("tower flights: the checker objects to repeats, the unasked and bad ti
         m.land();
         m.run(10);
         m.land();
-        CHECK_OBJECTS(m, "without a press in between");
+        CHECK_OBJECTS(m, "and not asked for");
     }
     {
         Moment m;  // asked again: said again
