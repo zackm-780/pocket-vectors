@@ -402,9 +402,10 @@ until the player has left it or been still for 60 s.
 - **Text:** two rows of small type at the bottom left (x 16–356, y 403–430 of 640 × 480), 50
   characters each, shown for as long as the call lasts plus 3 s. Off with the HUD at MIN. When a
   tower's row is too long it does without the airport's name, then the word TOWER, then the runway
-  (the read back has it), then the wind. What the tower says to the player (A9) is never cut: a long
-  sentence takes both rows and its read back is only heard. The pause menu's RADIO LOG has the last 10
-  calls.
+  (the read back has it), then the wind. What the tower says to the player (A9) may take both
+  rows; its read back is then only heard. Only a landing clearance behind somebody can be too long for
+  that: the rows do without the wind, then without where the other one is, and the voice has both. The
+  pause menu's RADIO LOG has the last 10 calls.
 - **Voice** (A8): recorded words put together, 8 kHz µ-law, made offline with Flite (PLAN D25, format
   in `tools/audio/README.md`). One voice for the tower, three for pilots, picked by the aircraft's
   id. Airline flight numbers are said in groups ("ALASKA FOUR FIFTY-TWO"), other call signs and
