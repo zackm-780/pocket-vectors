@@ -130,8 +130,9 @@ std::vector<std::string> wrapText(const std::string& text, int maxChars) {
     return out;
 }
 
-const char* const kHelpOrder[] = {"first-flight", "autopilot", "flight-plan", "ils",
-                                  "map",          "fms-plans", "data-packs",  "troubleshooting"};
+const char* const kHelpOrder[] = {"first-flight", "autopilot", "flight-plan",
+                                  "ils",          "map",       "fms-plans",
+                                  "data-packs",   "tower",     "troubleshooting"};
 
 std::string readFile(const std::string& path) {
     std::ifstream in(path);
