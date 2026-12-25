@@ -392,7 +392,7 @@ struct AirportFlow::Impl {
                 p.depId = 0;
             }
         }
-        if (p.nextId != 0) f.book.observe(finalEntry(p, p.nextId, p.nextLand, nmToM(99)));
+        if (p.nextId != 0) f.book.observe(finalEntry(p, p.nextId, p.nextLand, nmToM(kPlannedNm)));
         if (p.crossId != 0) recordCrossing(p);
         if (p.bookId == 0) return;
         const double leftS = secondsLeft(p);
@@ -678,7 +678,7 @@ struct AirportFlow::Impl {
             !landing(s, f, scratch, 0, liftS, 0, 0, &p, l))
             return false;
         const std::uint32_t key = freeKey(p);
-        const BookEntry e = finalEntry(p, key, l, nmToM(99));
+        const BookEntry e = finalEntry(p, key, l, nmToM(kPlannedNm));
         if (key == 0 || !slot(f, e, frontS(f, s.runway, &p))) return false;
         probe.followPath(scratch.path, 0, liftS, now);
         if (room(probe, &p, playerS) < kClear || !f.book.add(e)) return false;
@@ -2034,6 +2034,8 @@ struct AirportFlow::Impl {
     }
     void watch(Field& f) {
         f.intent.update(f.runways, player(), now);
+        // A9: the runway the tower has cleared the player to take off from.
+        f.book.setPromise(in->promise.airport == f.airport ? in->promise.runway : -1);
         f.book.setPlayer(f.intent.seen(), player(), now);
         if (f.closed >= 0) {
             const PlayerSeen& s = f.intent.seen();

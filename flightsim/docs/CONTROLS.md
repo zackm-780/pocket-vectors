@@ -94,6 +94,8 @@ first, the way TO/GA does, so the mode is selected on the FD; L1 + A then hands 
 | Release L2 | The view eases back to straight ahead in about 0.3 s |
 | L2 + L3 | Cockpit ↔ external chase view (V1, saved as `external_view`). In the chase view the right stick and the D-pad snaps orbit the camera around the aircraft instead. |
 | L2 + X | Time acceleration (U4): 1x → 2x → 4x → 8x → 1x. See below. |
+| L2 + A | The tower (A9): let go at once, the call that fits now; held, the list of the other calls. See below. |
+| L2 + A held, D-pad | Pick the call shown in that direction. The D-pad does not snap the view meanwhile. |
 
 While L2 is held, the right stick does **not** affect throttle or rudder, and the D-pad does not
 trim or move the flaps. The look layer is **L2**. R2 is the brakes, so R2 + D-pad is brakes plus
@@ -115,6 +117,27 @@ says why (`1X: NEAR KOTH`); it never speeds up by itself.
 
 A press that may not go higher goes back to 1x and says why (`1X: AP OFF`). The map does not change the
 speed. The rules are `src/app/TimeScale.*`.
+
+**The tower (A9).** L2 + A (Y on the keyboard) is the one button to the tower. It never talks to you
+before you have called.
+
+- **Let go within 0.4 s:** the call that fits now (ready for departure, inbound, going around, say
+  again). When nothing fits, a message says why: `NO TOWER HERE`, `TOWER CLOSED`, `TOWER TOO FAR`,
+  `TRAFFIC IS OFF`, `RADIO CHATTER IS OFF` or `CALL AT THE RUNWAY`.
+- **Held for 0.4 s:** a list opens in the shape of the D-pad: up SAY AGAIN, right FOR THE OPTION, down
+  LEAVING THE AREA, left INBOUND to the other open tower in reach. Only what can be said now is shown.
+  Press that direction (keys 1 to 4: up, right, down, left) while you hold; let go without a pick and
+  nothing is said.
+- **Letting go of L2 first** counts as letting go while the list is not open yet (the call that fits is
+  made); once it is open it closes the list and nothing is said. Either way A does not move the gear.
+- Either way time acceleration goes back to 1x (`1X: RADIO`). A call that has not had its turn after
+  a second is announced once: `CALL WAITS FOR ITS TURN`.
+- It works in the cockpit, the chase view and on the map page. While the list is open the D-pad does
+  nothing else.
+
+`RADIO: MY VOICE` in the settings (`radio_own_voice`) turns your own voice off; the tower is still
+heard. You are called by your aircraft and the end of a registration that is made once and kept as
+`registration` in `settings.ini`.
 
 **Resume (U5).** RESUME on the main menu puts you back where you were, paused, with
 `RESUMED: PRESS START` on the HUD: look around, then press Start. That Start only ends the pause; the
@@ -160,6 +183,7 @@ delete, Start = done, X = space, Y = cycle letters/digits).
 | C | cockpit / chase view | T | time acceleration (L2 + X) |
 | 9 / 0 | altitude bug −/+ | V + arrows | look |
 | Ctrl+Q | quit | Ctrl+Z | undo the last route change (R1 + Start) |
+| Y | the tower (L2 + A) | 1 2 3 4 | pick up / right / down / left in its list |
 
 Gamepads work on desktop with the same mapping as the device.
 

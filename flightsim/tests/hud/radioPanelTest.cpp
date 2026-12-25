@@ -7,6 +7,7 @@
 #include <cstring>
 #include <vector>
 
+#include "hud/RadioList.h"  // A9
 #include "hud/RadioPanel.h"
 
 using namespace fsim;
@@ -128,4 +129,102 @@ TEST_CASE("hud radio: empty rows draw nothing") {
     traffic::RadioText one;
     setRow(one.rows[0], "TOWER", 0, 5, false);
     for (const Renderer2D::Vertex& v : Drawn(one, 640, false).v) CHECK(v.y < 417);
+}
+
+// ---- A9: the tower's list --------------------------------------------------------------------
+
+namespace {
+
+struct DrawnList {
+    Renderer2D r{noGl, gfx::GlFlavor::Es2};
+    std::vector<Renderer2D::Vertex> v;
+    DrawnList(const traffic::PlayerCalls& calls, const char* station, int widthPx) {
+        r.begin(widthPx, 480);
+        r.setOutline(false);
+        drawRadioList(r, calls, station, colors::kHudGreen);
+        r.end();
+        v.assign(r.batchData(), r.batchData() + r.batchVertexCount());
+    }
+};
+
+// Every choice, with names as long as a station's can be.
+traffic::PlayerCalls fullList() {
+    traffic::PlayerCalls c;
+    c.fits = traffic::PlayerCall::Inbound;
+    c.no = traffic::RadioNo::None;
+    c.others = {traffic::PlayerCall::SayAgain, traffic::PlayerCall::Option,
+                traffic::PlayerCall::Leaving, traffic::PlayerCall::OtherTower};
+    std::snprintf(c.other, sizeof c.other, "WWWWWWWW WWWWWWW");
+    return c;
+}
+
+}  // namespace
+
+TEST_CASE("hud radio: the list's zone hides nothing that is read while flying") {
+    const HudRect z = hudzones::kRadioList;  // centred: the same at every width
+    CHECK(z.x + z.w * 0.5f == 320);
+    // Under the heading tape and its value box.
+    CHECK(z.y > hudzones::kHeadingTape.y + 20);
+    // Above the flight path marker's usual region (the boresight and below it), so above the
+    // warnings, the messages, the LOC scale and the radio's rows too.
+    CHECK(z.y + z.h < hudzones::kCenterY - 40);
+    CHECK(z.y + z.h < hudzones::kWarningBaselinePx - 40);
+    CHECK(z.y + z.h < hudzones::kMessageBaselinePx);
+    CHECK(z.y + z.h < hudzones::kLocScaleY);
+    CHECK_FALSE(overlaps(z, hudzones::kRadioPanel));
+    // Between the tapes, and clear of the GS scale (its label is 48 px above the middle).
+    CHECK(z.x > hudzones::kTapeMarginPx + hudzones::kTapeWidthPx);
+    CHECK(z.x + z.w < 640 - hudzones::kTapeMarginPx - hudzones::kTapeWidthPx);
+    CHECK(z.y + z.h < hudzones::kCenterY - 48 - 9);
+}
+
+TEST_CASE("hud radio: the longest list stays on its plate") {
+    for (int width : {640, 853}) {
+        CAPTURE(width);
+        const HudRect zone = hudzones::kRadioList;
+        const HudRect z{zone.x + (static_cast<float>(width) - 640) * 0.5f, zone.y, zone.w, zone.h};
+        const DrawnList full(fullList(), "WWWWWWWW WWWWWWW", width);
+        CHECK(full.v.size() > 500);
+        CHECK(outside(full.v, z, 0.0f) == 0);
+        for (const traffic::RadioNo no :
+             {traffic::RadioNo::TrafficOff, traffic::RadioNo::ChatterOff, traffic::RadioNo::NoTower,
+              traffic::RadioNo::TowerClosed, traffic::RadioNo::TooFar,
+              traffic::RadioNo::AtTheRunway}) {
+            traffic::PlayerCalls c;
+            c.no = no;
+            CHECK(outside(DrawnList(c, "", width).v, z, 0.0f) == 0);
+        }
+    }
+}
+
+TEST_CASE("hud radio: only what is offered is drawn, each on its own side of the title") {
+    traffic::PlayerCalls none = fullList();
+    none.others = {};
+    const std::size_t bare = DrawnList(none, "HILLSBORO", 640).v.size();
+    for (int i = 0; i < 4; ++i) {
+        CAPTURE(i);
+        traffic::PlayerCalls one = none;
+        one.others[static_cast<std::size_t>(i)] = fullList().others[static_cast<std::size_t>(i)];
+        const DrawnList d(one, "WWWWWWWW WWWWWWW", 640);
+        const DrawnList title(none, "WWWWWWWW WWWWWWW", 640);
+        CHECK(d.v.size() > title.v.size());
+        // What the choice adds, by its distance from the plate's middle.
+        std::vector<Renderer2D::Vertex> added = d.v;
+        for (const Renderer2D::Vertex& t : title.v) {
+            const auto same = std::find_if(added.begin(), added.end(), [&](const auto& v) {
+                return v.x == t.x && v.y == t.y && v.r == t.r && v.a == t.a;
+            });
+            if (same != added.end()) added.erase(same);
+        }
+        int wrongSide = 0;
+        for (const Renderer2D::Vertex& v : added) {
+            const bool ok = i == 0   ? v.y < 108
+                            : i == 2 ? v.y > 146
+                            : i == 1 ? v.x > 320 + 54
+                                     : v.x < 320 - 54;
+            if (!ok) ++wrongSide;
+        }
+        CHECK(wrongSide == 0);
+    }
+    CHECK(DrawnList(fullList(), "HILLSBORO", 640).v.size() > bare);
 }

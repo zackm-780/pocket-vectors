@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <string_view>
@@ -14,6 +15,8 @@
 
 #include "core/Ini.h"
 #include "core/Log.h"
+#include "traffic/Callsigns.h"      // A9
+#include "traffic/TrafficSystem.h"  // A9: TrafficRng
 
 namespace fsim {
 namespace {
@@ -110,7 +113,34 @@ bool parseBoolStrict(const std::string& s, bool& out) {
     return false;
 }
 
+// A9: a US registration as makeRegistration makes them: "N", a digit 1-9, then up to four
+// characters, digits first and at most two letters (never I or O) at the end.
+bool isUsRegistration(const std::string& s) {
+    if (s.size() < 4 || s.size() > 6 || s[0] != 'N' || s[1] < '1' || s[1] > '9') return false;
+    int letters = 0;
+    for (size_t i = 2; i < s.size(); ++i) {
+        const char c = s[i];
+        if (c >= '0' && c <= '9') {
+            if (letters > 0) return false;
+        } else if (c >= 'A' && c <= 'Z' && c != 'I' && c != 'O') {
+            ++letters;
+        } else {
+            return false;
+        }
+    }
+    return letters <= 2;
+}
+
 }  // namespace
+
+bool Settings::ensureRegistration(std::uint64_t seed) {
+    if (!registration.empty()) return false;
+    traffic::TrafficRng rng(seed);
+    char made[traffic::kRegistrationLen];
+    traffic::makeRegistration(rng, made);
+    registration = made;
+    return true;
+}
 
 void Settings::clampAll() {
     // NaN-safe: std::clamp of NaN would pass it through, so reset those first.
@@ -226,6 +256,15 @@ int Settings::applyText(const std::string& text) {
     choice("radio_chatter", kRadioChatter, radioChatter);  // A7
     flag("radio_voice", radioVoice);                       // A8
     choice("radio_volume", kRadioVolume, radioVolume);
+    flag("radio_own_voice", radioOwnVoice);  // A9
+    if (ini.has(kSection, "registration")) {
+        std::string v = ini.getString(kSection, "registration");
+        for (char& ch : v) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        if (v.empty() || isUsRegistration(v))
+            registration = v;
+        else
+            reject("registration", ini.getString(kSection, "registration"));
+    }
     flag("gpws_voice", gpwsVoice);                        // S2
     integer("audio_buffer_samples", audioBufferSamples);  // S2 part A
     flag("perf_gpu_sync", perfGpuSync);                   // X3
@@ -337,6 +376,8 @@ std::vector<std::pair<std::string, std::string>> settingsPairs(const Settings& s
         {"radio_chatter", enumText(kRadioChatter, s.radioChatter)},  // A7
         {"radio_voice", b(s.radioVoice)},                            // A8
         {"radio_volume", enumText(kRadioVolume, s.radioVolume)},
+        {"radio_own_voice", b(s.radioOwnVoice)},  // A9
+        {"registration", s.registration},
         {"gpws_voice", b(s.gpwsVoice)},                                  // S2
         {"audio_buffer_samples", std::to_string(s.audioBufferSamples)},  // S2 part A
         {"perf_gpu_sync", b(s.perfGpuSync)},                             // X3

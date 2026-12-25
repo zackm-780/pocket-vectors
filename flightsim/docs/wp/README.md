@@ -27,6 +27,9 @@ Seattle to San Francisco pack the release's only pack; the owner device-checks `
 `v1.4.0` (there is no `v1.3.0` tag yet either); N8 and H8 stay in
 phase 3 until the owner adds them. The phases below are the original plan; take the open cards in that order.
 
+**2026-12-25:** the owner said yes to OD8, so A9 (a tower that answers the player) is built in 1.6, before
+the device session T5.
+
 **2026-12-23:** the owner's next list, planned as phases 1.5 (quick wins), 1.6 (traffic, collisions
 and radio) and 1.7 (places and sounds). See **Next up** right below.
 
@@ -58,12 +61,13 @@ would collide.
 | 12 | [A6](A6.md) | Taxiing and parked aircraft |
 | 13 | [A7](A7.md) | Radio calls as text, each one checked against what is happening |
 | 14 | [A8](A8.md) | Radio voices |
-| 15 | [T5](T5.md) | **Owner:** traffic on the handheld, decide OD8, then tag `v1.6.0` |
+| 14b | [A9](A9.md) | A tower that sees you and answers when you call it (L2 + A) |
+| 15 | [T5](T5.md) | **Owner:** traffic on the handheld, then tag `v1.6.0` |
 | 16 | [W9a](W9a.md) | Obstacle data in the pack (FAA) |
 | 17 | [W9b](W9b.md) | Skylines, masts and wind turbines, lit at night |
 | 18 | [S3](S3.md) | Rolling, braking and rain sounds |
 | 19 | [W10](W10.md) | Rain you can see, and a landing light |
-| later | [A9](A9.md), [W9c](W9c.md) | Outlines: a tower that sees you (OD8), and city blocks |
+| later | [W9c](W9c.md) | Outline: city blocks |
 
 **The prompt for a session** (change the card):
 
@@ -108,7 +112,7 @@ session can be thrown away and a fresh one picks up from the board.
 | 3 | N8, N9, H8, W7, R3, U2, T3 (owner) | Same rule as phase 2. N9, H8 and W7 are outlines: a planner session refines them first. (H9 moved to 1.4) | T3 done | after 1.4 (1.3 went out early, 2026-11-08; 1.4 is the owner's list) |
 | 1.4 | F5, then H9; F8, F9, H10, F10, F11, N11a, N11b (owner's list, 2026-11-09), N10b (2026-11-10) | F5 first, H9 after it. N10b after N11b (the navigator). H10 and N11a can run beside F5 or H9. F8 waits for F5 (profiles, fleet tests), F9 for F8 (profiles), F10 for H9 and F9 (`HudLogic.*`, `PilotControls.*`), F11 for F9 (profiles, `FlightModel.cpp` with F5), N11b for N11a and H10 (settings rows in `FlightScreens.cpp`, `App.cpp`). Never N11a or N11b beside N8 or N10 | every 1.4 card merged, then the 1.4.0 release-prep PR | owner tags **v1.4.0** after device-checking `main` |
 | 1.5 | U3, U4, U5, U1, U6, then T4 (owner) (quick wins, owner 2026-12-23) | one at a time: they all change `App.cpp` or `SetupScreens.cpp` | T4 done | owner tags **v1.5.0** |
-| 1.6 | A1 to A8, then T5 (owner) (traffic, collisions, radio; [../TRAFFIC.md](../TRAFFIC.md)) | one at a time, except that A4 can run beside A2. A2's frame-rate check on the device before A5b | T5 done | owner tags **v1.6.0** with a rebuilt data pack |
+| 1.6 | A1 to A9, then T5 (owner) (traffic, collisions, radio; [../TRAFFIC.md](../TRAFFIC.md)) | one at a time, except that A4 can run beside A2. A2's frame-rate check on the device before A5b | T5 done | owner tags **v1.6.0** with a rebuilt data pack |
 | 1.7 | W9a, W9b, S3, W10 (places and sounds) | W9a can run beside anything; S3 after A8, then W10 | every card merged and device-checked | owner tags **v1.7.0** |
 | 4 | W8a, W8b, W8c (owner, 2026-11-08: taxiways; [../TAXIWAYS.md](../TAXIWAYS.md)) | one at a time: each needs the one before | W8c merged and device-checked | in **v1.3.0** (owner, 2026-11-08) |
 
@@ -160,8 +164,8 @@ session can be thrown away and a fresh one picks up from the board.
 | [A6](A6.md) | Taxiing and parked aircraft | 1.6 | A5b | high | builder | `src/traffic/`, `TrafficRenderer.*` |
 | [A7](A7.md) | Radio calls as text | 1.6 | A5b (board: after A6) | high | builder | `src/traffic/`, `App.cpp`, `Settings.*`, `FlightScreens.cpp` |
 | [A8](A8.md) | Radio voices | 1.6 | A7 | high | builder | `src/audio/`, `App.cpp`, `Settings.*` |
-| [T5](T5.md) | Device session, traffic and radio | 1.6 | A1 to A8 merged | | owner, then builder writes up | `docs/DEVICE.md` |
-| [A9](A9.md) | A tower that sees you (outline) | later | A8, OD8 | high | planner refines, then builder | `src/traffic/`, `core/Actions.h` |
+| [A9](A9.md) | A tower that sees you | 1.6 | A8, OD8 | high | builder | `src/traffic/`, `core/Actions.h`, `controls_default.ini`, `App.cpp`, `Settings.*`, `FlightScreens.cpp`, `src/audio/` |
+| [T5](T5.md) | Device session, traffic and radio | 1.6 | A1 to A9 merged | | owner, then builder writes up | `docs/DEVICE.md` |
 | [W9a](W9a.md) | Obstacle data: towers, buildings and wind turbines | 1.7 | none | medium | builder | `tools/nav/`, `tools/datapack/` |
 | [W9b](W9b.md) | Draw landmarks, with lights at night | 1.7 | W9a, T5 | high | builder | `App.cpp`, `RenderQuality.*` |
 | [W9c](W9c.md) | City blocks where the map says city (outline) | 1.7 | W9b measured | high | planner refines, then builder | terrain rendering |
@@ -203,7 +207,7 @@ exists. The builder sets `done` in its own pull request, so the merge marks it d
 | OD5 | Pin the GPU clock: the 1.2.1 device run read 420 MHz all session (the lowest of 420–648 MHz, `simple_ondemand` governor). The launch script runs as root and could set the devfreq governor to `performance` (or raise `min_freq`) while the game runs, at a battery and heat cost; it would likely lift the 30 fps cases under an overcast layer and in the chase orbit | a launch-script card, not yet written | Leave the governor alone |
 | OD6 | Where taxiway geometry comes from: OpenStreetMap (ODbL: attribution, the taxiway layer of the pack shared under ODbL), the X-Plane Scenery Gateway (GPL), or procedural stubs only | W8 | **Answered 2026-11-08: OpenStreetMap** (PLAN.md D23, [../TAXIWAYS.md](../TAXIWAYS.md)) |
 | OD7 | Airline call signs: real telephony names ("Alaska 452") with made-up flight numbers, or invented airlines | nothing (A4 ships a file that can be changed any time) | Real names, no liveries or logos |
-| OD8 | After hearing A7 and A8 on the device (T5): should the tower talk to you (A9)? | A9 | A9 waits |
+| OD8 | After hearing A7 and A8 on the device (T5): should the tower talk to you (A9)? | A9 | **Answered 2026-12-25: yes**, with an automatic read back (spoken or silent), no ground calls and no approach controller; built before T5 |
 | OD9 | Radio voices: Flite (already cleared, more robotic) or Piper voices listed as CC0 (more natural, licence to be confirmed at the source) | nothing (A8 starts with Flite and asks with samples if it sounds poor) | Flite |
 
 ## Not planned
@@ -212,5 +216,5 @@ exists. The builder sets `done` in its own pull request, so the merge marks it d
   without flaps).
 - External view with simple models: done in 1.2 (Wave 6 V1, PLAN D5a).
 - Photoreal scenery, 3D cockpits, multiplayer, failures, and a full ATC with vectors and enroute
-  control: PLAN §2 non-goals. (Traffic and its radio calls are planned since 2026-12-23, D24; a tower
-  that answers the player is A9 and waits for OD8.)
+  control: PLAN §2 non-goals. (Traffic and its radio calls are in since 2026-12-23, D24, and so is a
+  tower that answers the player, A9.)

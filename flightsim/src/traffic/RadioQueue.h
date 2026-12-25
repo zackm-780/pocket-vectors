@@ -124,6 +124,7 @@ public:
 
 class Radio {
 public:
+    Radio() { tower_.off(); }  // A9: the chatter is off until it is set
     // Off: no work and nothing on the screen; back on, it starts from what is so then. The log stays.
     void setChatter(RadioChatter chatter);
     RadioChatter chatter() const { return chatter_; }
@@ -148,7 +149,9 @@ public:
 
     // A9: the player and the tower.
     void setPlayerCallSign(std::string_view callSign) { tower_.setPlayerCallSign(callSign); }
-    void call(PlayerCall call) { tower_.call(call); }
+    void call(PlayerCall call) {
+        if (chatter_ != RadioChatter::Off) tower_.call(call);
+    }
     const PlayerCalls& playerCalls() const { return tower_.calls(); }
     const Tower& tower() const { return tower_; }
 
@@ -156,6 +159,8 @@ private:
     int nearestField(const AirportFlow& flow, const PlayerView& player) const;
     int priority(const RadioCall& call, const RadioScene& scene) const;
     bool silent(const RadioInputs& in);
+    void tune(const AirportFlow& flow, int field);  // another field drops what waits
+    void begin(const RadioCall& call, const RadioFacts& facts, double nowS);  // an exchange
 
     RadioChatter chatter_ = RadioChatter::Off;
     RadioTalkTime* talkTime_ = nullptr;  // A8

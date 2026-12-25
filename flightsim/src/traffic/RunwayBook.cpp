@@ -24,6 +24,10 @@ constexpr double kShortNm = 2;  // arrivals this close land before the first slo
 constexpr double kPatternNm = 3, kPatternSpareS = 30;
 constexpr double kBusyNm = 5;
 constexpr float kHeavySpanM = 40;  // (start)
+// A9: the player cleared by the tower.
+constexpr double kPromiseS = 75;    // no landing this close while it holds its takeoff clearance
+constexpr double kOffBeforeS = 10;  // off the runway before the player lands
+constexpr double kClearedArrivalNm = 2.5, kClearedS = 90;  // and no arrival this close to start
 // Runway in use.
 constexpr double kWindKt = 5, kTieKt = 1;
 constexpr double kShortFrac = 0.6;  // of the longest: long enough to be chosen
@@ -227,6 +231,8 @@ void RunwayBook::landing(const BookEntry& e, double etaS, double nowS, bool ahea
         if (etaS + frontS > player_.etaS && etaS < player_.etaS + behindS)
             v.no(BookReason::PlayerArriving, player_.etaS + behindS);
     }
+    if (conflicts(e.runway, promised_) && etaS < nowS + kPromiseS)
+        v.no(BookReason::PlayerWaiting, nowS + kPromiseS);
     double slotEndS = 0;
     const bool close = e.distNm > 0 && e.distNm <= kShortNm;
     if (slotRunway_ >= 0 && !close && conflicts(e.runway, slotRunway_) &&
@@ -253,6 +259,7 @@ void RunwayBook::takingOff(const BookEntry& e, double startS, double nowS, doubl
         v.no(player_.doing == PlayerDoing::Departing ? BookReason::PlayerDeparting
                                                      : BookReason::PlayerOnRunway,
              nowS + kOnNearS);
+    if (conflicts(e.runway, promised_)) v.no(BookReason::PlayerWaiting, nowS + kPromiseS);
     if (conflicts(e.runway, departRunway_)) {
         const double freeS = departS_ + takeoffGapS(playerHeavy_);
         if (startS < freeS) v.no(BookReason::PlayerDeparting, freeS);
@@ -331,12 +338,51 @@ int RunwayBook::number(std::uint32_t id) const {
     int n = 1;
     for (int i = 0; i < count_; ++i) {
         const BookEntry& o = entries_[static_cast<std::size_t>(i)];
+        // To the player a circuit that is only booked is not one more aircraft ahead.
         if (o.id != id && o.role == RunwayRole::Final && conflicts(runway, o.runway) &&
-            isAhead(o, etaS, player ? 0 : id))  // the player wins a tie
+            isAhead(o, etaS, player ? 0 : id) &&  // the player wins a tie
+            !(player && o.distNm >= kPlannedNm - 1))
             ++n;
     }
     if (!player && playerArrivingAt(runway) && player_.etaS <= etaS) ++n;
     return n;
+}
+
+// ---- A9: the tower's questions ------------------------------------------------------------------
+
+bool RunwayBook::isFinalAhead(const BookEntry& o, int runway, double etaS) const {
+    return o.role == RunwayRole::Final && o.distNm < kPlannedNm - 1 &&
+           conflicts(runway, o.runway) && isAhead(o, etaS, 0);  // the player wins a tie
+}
+
+const BookEntry* RunwayBook::landBlocker(int runway, double etaS) const {
+    const BookEntry *last = nullptr, *booked = nullptr;
+    for (int i = 0; i < count_; ++i) {
+        const BookEntry& o = entries_[static_cast<std::size_t>(i)];
+        const bool planned = o.role == RunwayRole::Final && o.distNm >= kPlannedNm - 1;
+        const bool stands = o.role == RunwayRole::OnRunway ||
+                            (o.role == RunwayRole::Departing && !gone(o)) ||
+                            (o.role == RunwayRole::Final && isAhead(o, etaS, 0));
+        if (!stands || !conflicts(runway, o.runway) || o.clearS + kOffBeforeS <= etaS) continue;
+        const BookEntry*& best = planned ? booked : last;
+        if (!best || o.clearS > best->clearS) best = &o;
+    }
+    return last ? last : booked;
+}
+
+const BookEntry* RunwayBook::takeoffBlocker(int runway, double nowS) const {
+    const BookEntry *on = nullptr, *coming = nullptr;
+    for (int i = 0; i < count_; ++i) {
+        const BookEntry& o = entries_[static_cast<std::size_t>(i)];
+        if (!conflicts(runway, o.runway)) continue;
+        if (onPavementRole(o.role) && !gone(o)) {
+            if (!on || o.clearS > on->clearS) on = &o;
+        } else if (o.role == RunwayRole::Final &&
+                   (o.distNm < kClearedArrivalNm || o.etaS < nowS + kClearedS)) {
+            if (!coming || o.distNm < coming->distNm) coming = &o;
+        }
+    }
+    return on ? on : coming;
 }
 
 bool RunwayBook::finalBusy() const {

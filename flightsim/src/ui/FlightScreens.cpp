@@ -146,6 +146,9 @@ const SettingDef kSettingDefs[] = {
     {"RADIO VOICE", false,  // A8: the calls spoken
      [](const Settings& s) -> std::string { return s.radioVoice ? "ON" : "OFF"; },
      [](Settings& s, int) { s.radioVoice = !s.radioVoice; }},
+    {"RADIO: MY VOICE", false,  // A9: the player's calls spoken (needs RADIO VOICE)
+     [](const Settings& s) -> std::string { return s.radioOwnVoice ? "ON" : "OFF"; },
+     [](Settings& s, int) { s.radioOwnVoice = !s.radioOwnVoice; }},
     {"RADIO VOLUME", false,
      [](const Settings& s) -> std::string {
          static const char* const kNames[] = {"LOW", "NORMAL", "HIGH"};
