@@ -18,6 +18,7 @@
 #include "core/FlatTerrain.h"
 #include "traffic/Legs.h"
 #include "traffic/RadioQueue.h"
+#include "traffic/TowerWords.h"
 #include "traffic/allocCounter.h"
 #include "traffic/trafficFixture.h"
 
@@ -1318,6 +1319,27 @@ TEST_CASE("tower: the other tower is called, and the frequency moves with the co
     w.run(60);
     CHECK(str(w.radio.watch().field(w.radio.station()).name) == "BRAVO");
     CHECK(w.radio.tower().field() == w.radio.station());
+}
+
+TEST_CASE("tower: the wind is written the same for the traffic and the player") {
+    for (const auto& [fromDeg, kt] : {std::pair{0, 0}, {5, 3}, {280, 8}, {360, 45}}) {
+        char words[kRadioWindChars];
+        radioWindWords(fromDeg, kt, words);
+        for (const K kind : {K::ClearedToLand, K::TowerLand, K::TowerTakeoff}) {
+            RadioFacts f;
+            f.kind = kind;
+            std::snprintf(f.station, sizeof f.station, "ALPHA");
+            std::snprintf(f.callSign, sizeof f.callSign, "N1");
+            std::snprintf(f.runway, sizeof f.runway, "9L");
+            f.windFromMagDeg = fromDeg;
+            f.windKt = kt;
+            RadioText text;
+            radioText(f, text);
+            const std::string all = str(text.rows[0].text) + " | " + text.rows[1].text;
+            CAPTURE(all);
+            CHECK(all.find(words) != std::string::npos);
+        }
+    }
 }
 
 TEST_CASE("tower: with the chatter off no call fits, and on again there is no contact") {
