@@ -1571,7 +1571,7 @@ public:
         first([this, told] {
             const bool say = rng.uniform() < 0.5;
             if (told) go(std::min(rw()[runway].endM / kNm, 1.0), 0.1, 800);
-            if (say) press(PlayerCall::GoingAround);
+            if (say) climbAndSay();
             circuit();
             approach(0.4);
             land();
@@ -1611,39 +1611,38 @@ public:
             return turned >= 360;
         });
     }
-    // Down the final 0.6 NM behind the next one to land, a little to the side of it until it
-    // is nearly down, so that it is still on the runway when the player gets there. Turns circles
-    // until there is such a one, but not for ever.
-    void shadow(double mostS = 300) {
-        add([this, mostS, id = std::uint32_t{0}, fromS = -1.0]() mutable {
+    // Has broken off: climbs ahead a few seconds, as a pilot would, before saying so.
+    void climbAndSay() {
+        add([this, fromS = -1.0]() mutable {
             if (view.onGround) return true;
             if (fromS < 0) fromS = cockpit.nowS;
-            const double mineNm = -pos().alongM / kNm;
-            double nm = -1, gsKt = 0;
+            follow(600);
+            speed(appKt(), 1.5);
+            climbTo(800, 700);
+            return cockpit.nowS - fromS >= 8;
+        });
+        press(PlayerCall::GoingAround);
+    }
+    // Turns circles until an arrival at this field is about to touch down, then is 0.3 NM behind it: it is too
+    // late to send that one away, and it will not be off the runway in time.
+    void joinBehind(double mostS = 420) {
+        add([this, mostS, fromS = -1.0]() mutable {
+            if (fromS < 0) fromS = cockpit.nowS;
             for (const truth::Craft& c : cockpit.state->craft) {
-                if (c.id == 0 || c.place != field || c.runway != runway || c.pose.onGround)
+                if (c.id == 0 || c.place != field || c.runway < 0 || c.pose.onGround ||
+                    (c.phase != FlowPhase::Approach && c.phase != FlowPhase::Landing))
                     continue;
-                const RunwayPos q = rw().position(runway, c.pose.latDeg, c.pose.lonDeg);
+                const RunwayPos q = rw().position(c.runway, c.pose.latDeg, c.pose.lonDeg);
                 const double outNm = -q.alongM / kNm;
-                if (std::fabs(q.rightM) > 400 || (id != 0 ? c.id != id : outNm > mineNm - 0.3))
-                    continue;
-                if (id == 0 && outNm < 1.2) continue;
-                id = c.id;
-                nm = outNm;
-                gsKt = c.pose.gsKt;
-                break;
+                if (outNm < 0.1 || outNm > 1.3 || std::fabs(q.rightM) > 100) continue;
+                runway = c.runway;
+                const double mineM = q.alongM - 0.3 * kNm;
+                place(mineM, 0, pathFt(mineM), c.pose.gsKt, 0);
+                return true;
             }
-            if (id == 0) {  // nobody yet: once round
-                view.trackTrueRad = static_cast<float>(
-                    wrap2Pi(view.trackTrueRad + degToRad(side * kTurnDegPerS * kTrafficTickS)));
-                return cockpit.nowS - fromS > mostS;
-            }
-            if (nm < 0.2) return true;  // down, or nearly
-            const double aside = nm > 0.7 ? side * 0.25 * kNm : 0;
-            steer(rw()[runway].courseTrueRad - std::atan2(pos().rightM - aside, 500.0));
-            speed(std::clamp(gsKt + 150 * (mineNm - nm - 0.6), 60.0, 130.0), 3);
-            climbTo(std::max(60.0, pathFt(pos().alongM)), 1200);
-            return false;
+            view.trackTrueRad = static_cast<float>(
+                wrap2Pi(view.trackTrueRad + degToRad(side * kTurnDegPerS * kTrafficTickS)));
+            return cockpit.nowS - fromS > mostS;
         });
     }
     void roll(double kt) {
@@ -1837,7 +1836,7 @@ Spec specOf(int number) {
         break;
     case 4:
         s.kind = three[v % 3];
-        s.minutes = 12;
+        s.minutes = 17;  // the tower's own go-arounds cost a circuit each
         break;
     case 5:
         s.kind = truth::kSites[v % 5];
@@ -2042,11 +2041,11 @@ void script(const Spec& s, Pilot& p, Masher& mash) {
         p.press(PlayerCall::Inbound);
         p.approach(0.6);
         p.land(150);
-        if (v < 5) p.press(PlayerCall::GoingAround);
+        if (v < 5) p.climbAndSay();
         p.circuit();
         p.approach(0.5);
         p.land(120);
-        if (v >= 5) p.press(PlayerCall::GoingAround);
+        if (v >= 5) p.climbAndSay();
         p.pattern(PlayerCall::None);
         p.vacate();
         p.wait(600);
@@ -2184,10 +2183,10 @@ void script(const Spec& s, Pilot& p, Masher& mash) {
             // Cuts in: right behind one that is landing, or from beside the final just in front
             // of one.
             if (v == 9) p.runway = p.runwayNamed("13R") >= 0 ? p.runwayNamed("13R") : p.runway;
-            if (v == 1 || v == 3) {
-                p.startAir(4, p.side * 0.3, p.pathFt(-4 * kNm));
-                p.press(PlayerCall::Inbound);
-                p.shadow();
+            if (v >= 1 && v <= 3) {
+                p.place(-2 * kNm, p.side * 2.5 * kNm, 2000, 100, 180);  // well out of the way
+                p.joinBehind();
+                p.press(PlayerCall::Inbound);  // close behind one: a number, and no clearance
             } else {
                 const double aside = p.side * 1.3;
                 p.place(-3 * kNm, aside * kNm, 700, p.jet() ? 160 : 90, 0);
@@ -2198,10 +2197,11 @@ void script(const Spec& s, Pilot& p, Masher& mash) {
                     p.view.trackTrueRad = static_cast<float>(wrap2Pi(
                         p.view.trackTrueRad + degToRad(p.side * kTurnDegPerS * kTrafficTickS)));
                     const double nm = p.arrivalNm();
-                    const bool behind = nm > -0.2 && nm < (v == 2 ? 2.0 : 0.6);
+                    const bool behind = nm > -0.2 && nm < 0.6;
                     return behind || p.taken() || p.cockpit.nowS - fromS > 240;
                 });
                 p.go(-1.0, 0, 350, p.jet() ? 140 : 75);
+                p.press(PlayerCall::Inbound);  // turned in: behind one, or in front of it
             }
             p.approach(0.5);
             p.land();
@@ -2244,7 +2244,7 @@ void script(const Spec& s, Pilot& p, Masher& mash) {
             p.press(PlayerCall::Inbound);
             p.approach(0.6);
             p.land(200);
-            p.press(PlayerCall::GoingAround);
+            p.climbAndSay();
             p.pattern(PlayerCall::Option);
             p.vacate();
             p.wait(10);
