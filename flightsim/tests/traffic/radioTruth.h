@@ -626,7 +626,9 @@ private:
     void station(const Words& w, const Place& place, int index, const State& s, const No& no) {
         if (!w.stations.empty() && w.stations[0] != place.name)
             no("the aircraft is at " + place.name + ", not " + w.stations[0]);
-        if (std::find(s.active.begin(), s.active.end(), index) == s.active.end())
+        // A9: "While it lasts, the frequency stays with that airport", also when the flow has
+        // since taken a nearer one instead.
+        if (index != s.held && std::find(s.active.begin(), s.active.end(), index) == s.active.end())
             no("the station is not an active airport");
         // The field the player lands at, leaves or is on or beside a runway of comes first, then
         // the one whose pattern it is in, then the nearest.

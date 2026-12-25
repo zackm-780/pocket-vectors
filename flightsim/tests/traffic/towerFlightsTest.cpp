@@ -460,7 +460,9 @@ public:
         ++presses_;
     }
     // Somebody else has the frequency.
-    void traffic(double startS, double talkS) {
+    // A traffic's GO AROUND goes before the player's call and its answer: that time is not theirs.
+    void traffic(double startS, double talkS, bool goAround = false) {
+        if (goAround && pending_.call != PlayerCall::None) pending_.takenS += talkS + 1;
         if (startS < busyS_ - 0.05) object(startS, "traffic call", "two exchanges overlap");
         busyS_ = std::max(busyS_, startS + talkS);
     }
@@ -531,6 +533,7 @@ private:
         PlayerCall call = PlayerCall::None;
         double atS = 0, lineS = -1, callEndS = -1;
         unsigned events = 0;
+        double takenS = 0;  // of the frequency since, by GO AROUND calls of the traffic
     };
     struct Promise {
         bool on = false;
@@ -902,7 +905,8 @@ private:
                 pending_.call != PlayerCall::Leaving)
                 ++figures.rogers;
             need(t >= pending_.callEndS + 1 - 0.05, "answers within 1 s of the call");
-            need(t <= pending_.callEndS + 15, "answers more than 15 s after the call");
+            need(t <= pending_.callEndS + 15 + pending_.takenS,
+                 "answers more than 15 s after the call");
             pending_ = {};
             answeredS_ = t;
         } else if (t <= staleS_) {
@@ -1242,8 +1246,9 @@ private:
         const double t = s.simTimeS;
         if (pending_.call == PlayerCall::None) return;
         // A press waits 20 s for its turn, and is rightly dropped when the frequency had none.
-        const bool unsaid = pending_.lineS < 0 && t - pending_.atS > 21;
-        if (!unsaid && !(pending_.lineS >= 0 && t - pending_.callEndS > 20)) return;
+        const bool unsaid = pending_.lineS < 0 && t - pending_.atS > 21 + pending_.takenS;
+        if (!unsaid && !(pending_.lineS >= 0 && t - pending_.callEndS > 20 + pending_.takenS))
+            return;
         if (quietS_ >= pending_.atS || events_ != pending_.events ||
             (unsaid && busyS_ + 1 >= pending_.atS + 20))
             ++figures.pressesExcused;
@@ -2523,7 +2528,11 @@ Result fly(const Spec& spec) {
     const bool trace = envInt("FSIM_TOWER_TRACE", 0) != 0;
     long gpwsTicks = 0, fastTicks = 0;
     double t = 0;
+    // FSIM_TOWER_QUIET=1: nobody presses, so the flow and the traffic's calls are as without a
+    // tower: what A5's and A7's checkers find then is theirs.
+    const bool quiet = envInt("FSIM_TOWER_QUIET", 0) != 0;
     cockpit.press = [&](PlayerCall call) {
+        if (quiet) return false;
         const PlayerCalls& calls = radio->playerCalls();
         if (calls.fits != call &&
             std::find(calls.others.begin(), calls.others.end(), call) == calls.others.end())
@@ -2660,7 +2669,7 @@ Result fly(const Spec& spec) {
                 others.heard(t, talkS);
             } else {
                 others.say(rows, s);
-                tower.traffic(t, talkS);
+                tower.traffic(t, talkS, rows[0].find("GO AROUND") != std::string::npos);
             }
             if (trace && ex.call.aircraftId == kPlayerId) dump(t);
         }
