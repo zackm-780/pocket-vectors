@@ -377,7 +377,7 @@ TEST_CASE("ui: RADIO CHATTER is the settings row after TRAFFIC (A7)") {
     CHECK(saved.radioChatter == traffic::RadioChatter::Off);
 }
 
-TEST_CASE("ui: RADIO VOICE and RADIO VOLUME are the rows after RADIO CHATTER (A8)") {
+TEST_CASE("ui: RADIO VOICE, MY VOICE and VOLUME are the rows after RADIO CHATTER (A8, A9)") {
     MenuFixture mf("radio_voice_setting");
     MenuSystem& m = *mf.menu;
     std::string err;
@@ -386,7 +386,12 @@ TEST_CASE("ui: RADIO VOICE and RADIO VOLUME are the rows after RADIO CHATTER (A8
     CHECK(mf.settings.radioVoice);
     tap(m, &MenuInput::right);
     CHECK_FALSE(mf.settings.radioVoice);
-    tap(m, &MenuInput::down);  // RADIO VOLUME
+    tap(m, &MenuInput::down);  // RADIO: MY VOICE (A9)
+    CHECK(mf.settings.radioOwnVoice);
+    tap(m, &MenuInput::accept);
+    CHECK_FALSE(mf.settings.radioOwnVoice);
+    CHECK_FALSE(mf.settings.radioVoice);  // the row above untouched
+    tap(m, &MenuInput::down);             // RADIO VOLUME
     CHECK(mf.settings.radioVolume == RadioVolume::Normal);
     tap(m, &MenuInput::right);
     CHECK(mf.settings.radioVolume == RadioVolume::High);
@@ -400,6 +405,7 @@ TEST_CASE("ui: RADIO VOICE and RADIO VOLUME are the rows after RADIO CHATTER (A8
     Settings saved;
     saved.load("", mf.env.settingsPath);
     CHECK_FALSE(saved.radioVoice);
+    CHECK_FALSE(saved.radioOwnVoice);
     CHECK(saved.radioVolume == RadioVolume::High);
 }
 
