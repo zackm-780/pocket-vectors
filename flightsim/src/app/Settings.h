@@ -6,6 +6,7 @@
 // Every value is clamped / validated on load, so a hand-edited file can never produce an invalid
 // Settings. Missing or corrupt files fall back to the defaults with a log line.
 
+#include <cstdint>
 #include <string>
 
 #include "app/Cli.h"
@@ -65,6 +66,10 @@ struct Settings {
     // A8: the radio calls spoken (off: text only), and how loud.
     bool radioVoice = true;
     RadioVolume radioVolume = RadioVolume::Normal;
+    // A9: the player's own calls spoken too (off: the tower only). And the US registration the
+    // player is called by, "N4152B": made once (ensureRegistration) and kept. Empty: none yet.
+    bool radioOwnVoice = true;
+    std::string registration;
     // S2: spoken GPWS callouts (off: the X2 tones).
     bool gpwsVoice = true;
     // S2 part A: audio buffer in samples, read at start. 0 = automatic (1024 under PortMaster,
@@ -97,6 +102,9 @@ struct Settings {
     // Writes the settings to `userPath`, preserving unknown keys, other sections and comment lines
     // of an existing file. Safe write. Returns false on IO failure.
     bool save(const std::string& userPath) const;
+
+    // A9: makes a registration from `seed` when there is none. True: the settings have changed.
+    bool ensureRegistration(std::uint64_t seed);
 
     // Clamps every numeric field into its legal range and normalises simHz.
     void clampAll();
