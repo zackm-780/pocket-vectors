@@ -347,6 +347,8 @@ TEST_CASE("radio: every call fits with the longest names") {
     const char* station = "SOUTHWEST OREGON";
     for (const char* sign : {"SOUTHERN AIRWAYS 999999", "FRONTIER FLIGHT 4999"}) {
         for (int k = 0; k < kRadioCallKinds; ++k) {
+            // A9's kinds have the player's call sign and fewer rows: towerWordsTest.cpp.
+            if (playerSays(kind(k)) || towerToPlayer(kind(k))) continue;
             for (const RadioPlayer player :
                  {RadioPlayer::NotSaid, RadioPlayer::OnFinal, RadioPlayer::OnRunway}) {
                 for (const bool option : {false, true}) {

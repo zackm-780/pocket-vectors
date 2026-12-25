@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the radio voice clips (A8) with CMU Flite.
+"""Generate the radio voice clips (A8, A9) with CMU Flite.
 
     python3 tools/audio/make_radio_clips.py [--voice tower] [--out assets/audio/radio] [--wav DIR]
     python3 tools/audio/make_radio_clips.py --selftest
@@ -42,6 +42,7 @@ MAGIC = b"PVRADIO1"
 KEY_BYTES = 24
 ENTRY_FORMAT = f"<{KEY_BYTES}sIHH"
 FLAG_GROUPS = 1
+PLAYER_VOICE = "pilot1"  # the one voice of the player: the only one with the [player] words
 MAX_TOTAL_BYTES = 3_000_000
 
 PASS_HZ = 3400.0       # the resampler is flat to here ...
@@ -96,12 +97,13 @@ class Word(NamedTuple):
     voice: str    # "" or the one voice this line is for
     tower: bool
     pilot: bool
+    player: bool  # of PLAYER_VOICE alone
     groups: bool
 
 
 def read_words(path: Path = WORDS_PATH) -> list[Word]:
     words: list[Word] = []
-    tower = pilot = groups = False
+    tower = pilot = player = groups = False
     for number, line in enumerate(path.read_text(encoding="ascii").splitlines(), 1):
         line = line.split("#", 1)[0].strip()
         if not line:
@@ -109,9 +111,10 @@ def read_words(path: Path = WORDS_PATH) -> list[Word]:
         where = f"{path.name}:{number}"
         if line.startswith("["):
             tags = line.strip("[]").split()
-            if not tags or tags[0] not in ("both", "tower", "pilot"):
+            if not tags or tags[0] not in ("both", "tower", "pilot", "player"):
                 raise SystemExit(f"{where}: unknown section {line}")
-            tower, pilot = tags[0] != "pilot", tags[0] != "tower"
+            tower, pilot = tags[0] in ("both", "tower"), tags[0] in ("both", "pilot")
+            player = tags[0] == "player"
             groups = "groups" in tags[1:]
             continue
         voice = ""
@@ -119,7 +122,7 @@ def read_words(path: Path = WORDS_PATH) -> list[Word]:
             voice, _, line = line[1:].partition(" ")
             if voice not in VOICES:
                 raise SystemExit(f"{where}: unknown voice {voice}")
-        elif not (tower or pilot):
+        elif not (tower or pilot or player):
             raise SystemExit(f"{where}: a word before the first section")
         hiss = " +hiss" in line
         line, _, carrier = (part.strip() for part in line.replace(" +hiss", "").partition("@"))
@@ -130,7 +133,8 @@ def read_words(path: Path = WORDS_PATH) -> list[Word]:
             raise SystemExit(f"{where}: key {key!r} is not upper case")
         if len(key) >= KEY_BYTES:
             raise SystemExit(f"{where}: key {key!r} is longer than {KEY_BYTES - 1} characters")
-        words.append(Word(key, say or key.lower(), carrier, hiss, voice, tower, pilot, groups))
+        words.append(Word(key, say or key.lower(), carrier, hiss, voice, tower, pilot, player,
+                          groups))
     for name in VOICES:
         keys = [w.key for w in words_for(name, words)]
         twice = sorted({k for k in keys if keys.count(k) > 1})
@@ -147,7 +151,8 @@ def words_for(name: str, words: list[Word]) -> list[Word]:
     fixes = {w.key: w for w in words if w.voice == name}
     result = []
     for word in words:
-        if word.voice or not (word.tower if name == "tower" else word.pilot):
+        said = word.tower if name == "tower" else word.pilot
+        if word.voice or not (said or (word.player and name == PLAYER_VOICE)):
             continue
         fix = fixes.get(word.key)
         if fix:

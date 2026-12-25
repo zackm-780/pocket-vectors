@@ -19,11 +19,15 @@ struct RadioMissing {
     void note(std::string_view word, int voice);
 };
 
+// A9: the voice of the player's own lines, whichever aircraft is flown.
+constexpr int kRadioPlayerVoice = 1;
+
 // What is said for a call. A tower call is the tower and then the aircraft's read back. False,
 // and nothing to say, when a voice or a word is missing: the call stays text. Allocates only for
 // a word that is missing for the first time.
+// A9: ownVoice false: the player's call is not spoken and the tower's ends before the read back.
 bool radioSpeech(const traffic::RadioFacts& facts, std::uint32_t aircraftId, const RadioBank& bank,
-                 RadioSpeech& out, RadioMissing& missing);
+                 RadioSpeech& out, RadioMissing& missing, bool ownVoice = true);
 
 class RadioTalker final : public traffic::RadioTalkTime {
 public:
