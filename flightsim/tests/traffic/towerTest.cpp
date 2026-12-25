@@ -1147,11 +1147,11 @@ TEST_CASE("tower: a press waits for its turn, is dropped, and is replaced by a n
     w.run(5);
     w.gpws = true;
     w.press(P::Inbound);
-    w.run(8);
+    w.run(18);  // longer than the longest exchange
     CHECK(w.radio.tower().waiting());
     CHECK(w.radio.tower().busy());
     CHECK(w.said.empty());
-    w.run(3);  // 10 s without a turn
+    w.run(3);  // 20 s without a turn
     CHECK_FALSE(w.radio.tower().waiting());
     w.gpws = false;
     CHECK(w.quietFor(10));
