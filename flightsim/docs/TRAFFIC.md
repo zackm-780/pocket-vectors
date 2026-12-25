@@ -455,6 +455,7 @@ works out what a tower would say now: the *standing decision*. Whether it says i
 - **Contact** begins with a call of the player to an open tower within 10 NM and ends without a word:
   stopped after a landing, airborne after a takeoff, 11 NM away, LEAVING, the tower closes. Meanwhile
   that airport keeps the frequency. A press waits up to 20 s for its turn.
+  The others wait for the player's exchange, except a GO AROUND of theirs, which goes first.
 - **An answer** is the standing decision, once it has stood for 2 s. If nothing stands that long within
   8 s, it is `ROGER`.
 - **Without being asked** the tower gives only the clearance that was not possible yet (to land, for the
