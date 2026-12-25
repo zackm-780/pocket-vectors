@@ -128,7 +128,8 @@ before you have called.
   LEAVING THE AREA, left INBOUND to the other open tower in reach. Only what can be said now is shown.
   Press that direction (keys 1 to 4: up, right, down, left) while you hold; let go without a pick and
   nothing is said.
-- **Letting go of L2 first** calls it off: nothing is said, and A does not move the gear.
+- **Letting go of L2 first** counts as letting go while the list is not open yet (the call that fits is
+  made); once it is open it closes the list and nothing is said. Either way A does not move the gear.
 - Either way time acceleration goes back to 1x (`1X: RADIO`). A call that has not had its turn after
   a second is announced once: `CALL WAITS FOR ITS TURN`.
 - It works in the cockpit, the chase view and on the map page. While the list is open the D-pad does

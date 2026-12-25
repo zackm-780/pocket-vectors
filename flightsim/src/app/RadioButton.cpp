@@ -43,18 +43,20 @@ RadioPress RadioButton::update(const ActionState& actions, const traffic::Player
         }
     } else if (state_ == State::Spent) {
         if (!down) state_ = State::Idle;
-    } else if (withL2_ && down && !l2) {
-        state_ = State::Spent;
     } else {
+        const bool l2Gone = withL2_ && !l2;
         if (state_ == State::Held) {
-            if (!down) {
+            // Both fingers come up at about the same time, so L2 first is a tap all the same.
+            if (!down || l2Gone) {
                 press.called = true;
                 press.call = calls.fits;
-                state_ = State::Idle;
+                state_ = down ? State::Spent : State::Idle;
             } else {
                 heldS_ += frameDtS;
                 if (heldS_ >= kRadioHoldS) state_ = State::Open;
             }
+        } else if (l2Gone && down) {
+            state_ = State::Spent;  // the list is open: closed without a call
         }
         if (state_ == State::Open) {
             for (std::size_t i = 0; i < calls.others.size(); ++i) {

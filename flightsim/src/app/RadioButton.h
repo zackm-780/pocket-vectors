@@ -1,6 +1,7 @@
 #pragma once
 // A9: the one button to the tower (L2 + A, Y). Let go at once, it makes the call that fits; held,
-// it lists the others and the D-pad picks one (docs/CONTROLS.md). Pure logic, no allocation: the
+// it lists the others and the D-pad picks one (docs/CONTROLS.md). Letting go of L2 counts as
+// letting go of the button until the list is open, and closes it without a call once it is. Pure logic, no allocation: the
 // app feeds it the frame's actions before anything else reads them.
 
 #include "core/Actions.h"
@@ -32,7 +33,7 @@ private:
     enum class State { Idle, Held, Open, Spent };  // Spent: done with it, still down
     State state_ = State::Idle;
     double heldS_ = 0;
-    bool withL2_ = false;  // L2 was down at the press: letting go of it first calls it off
+    bool withL2_ = false;  // L2 was down at the press, so letting go of it is watched
     bool wasDown_ = false;
     bool dpadTaken_ = false;
 };
