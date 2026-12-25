@@ -15,8 +15,9 @@ Other aircraft fly, land, take off, taxi and park around the player. They have c
 on the radio, and they stay out of the player's way. Hitting one is a crash. It all works offline
 and without any new button, because the player already has enough to do with two thumbs.
 
-It is not a full ATC. No call in cards A1 to A8 tells the player to do anything. A tower that
-answers the player is card A9, and section 12 holds the rules it has to meet first.
+It is not a full ATC. No call in cards A1 to A8 tells the player to do anything. One button more, for
+those who want it, calls the tower (A9, section 12); until the player presses it, the tower says
+nothing to them.
 
 ## 2. Rules that hold everywhere
 
@@ -56,6 +57,8 @@ New module `src/traffic/`: logic only, no GL, no SDL, no JSBSim. Drawing is in `
 | `AirportGround.*` | A6 | The ground side of `AirportFlow`: which runways the taxiways serve, who taxies where |
 | `ParkedMesh.*` in `src/world/` | A6 | The parked aircraft of an airport as one mesh |
 | `RadioCalls.*`, `RadioQueue.*` | A7, A8 | What is said and when (section 10), the voice clips |
+| `Tower.*`, `TowerWords.*` | A9 | The tower that answers the player (section 12), and its rows |
+| `Legs.h` | A7, A9 | Final, base and downwind, as seen from the runway |
 
 `Simulation` owns one `TrafficSystem` and calls it in `stepOnce()` after the flight model, every
 12th step (10 Hz of **sim** time). So traffic stops when the game is paused, stops when the player
@@ -283,6 +286,9 @@ not departing, and neither is taxiing off.
 - Player holding short: arrivals inside 2 NM land, the next one is delayed so that the player gets a
   gap of at least 90 s within 3 minutes. The gap starts when those inside 2 NM are down and off, and
   comes again 3 minutes after it ends while the player still waits.
+- Player cleared for takeoff (A9): the runway is theirs from that moment until they are airborne or
+  have taxied away, however long that takes. Nobody starts, and nobody lands within 75 s, an arrival
+  inside 2 NM included.
 - Player in the pattern: nobody starts a takeoff that would not be off the runway 30 s before the
   player could reach the nearest threshold.
 - A player landing the other way on the same runway: an arrival in front needs 120 s, not 75.
@@ -396,7 +402,9 @@ until the player has left it or been still for 60 s.
 - **Text:** two rows of small type at the bottom left (x 16–356, y 403–430 of 640 × 480), 50
   characters each, shown for as long as the call lasts plus 3 s. Off with the HUD at MIN. When a
   tower's row is too long it does without the airport's name, then the word TOWER, then the runway
-  (the read back has it), then the wind. The pause menu's RADIO LOG has the last 10 calls.
+  (the read back has it), then the wind. What the tower says to the player (A9) is never cut: a long
+  sentence takes both rows and its read back is only heard. The pause menu's RADIO LOG has the last 10
+  calls.
 - **Voice** (A8): recorded words put together, 8 kHz µ-law, made offline with Flite (PLAN D25, format
   in `tools/audio/README.md`). One voice for the tower, three for pilots, picked by the aircraft's
   id. Airline flight numbers are said in groups ("ALASKA FOUR FIFTY-TWO"), other call signs and
@@ -416,16 +424,17 @@ until the player has left it or been still for 60 s.
 - **Business jets:** a registration, or a made-up operator from the same file.
 - No liveries, logos or airline colors: aircraft are painted in three or four plain schemes.
 - Two aircraft in the pool never have call signs that end in the same two characters.
-- The player is the profile's type and a registration picked once and kept in `settings.ini` (A9
-  uses it).
+- The player is the profile's type and the last three of a registration that is picked once and kept as
+  `registration` in `settings.ini` (`N4152B`: `SKYHAWK 52B`, `BOEING 737 52B`). Change it there. No
+  traffic gets a call sign that ends like it.
 - Airline names are the owner's decision OD7. The file starts with real telephony names; made-up
   ones are a change to that file only.
 
-## 12. If the tower talks to the player (A9, not decided)
+## 12. The tower and the player (A9)
 
 The owner's worry is the right one: a controller that repeats itself or ignores what the aircraft is
-doing is worse than none. So A9 needs the owner's yes (OD8) after A7 and A8 have been on the device,
-and it must meet all of these, each with a test:
+doing is worse than none. The owner said yes to building it on 2026-12-25 (OD8), and it has to meet all
+of these. Each has a test of that name in `tests/traffic/towerTest.cpp`:
 
 1. Every sentence is true when it is spoken: position, runway, sequence, wind.
 2. It follows what the aircraft does. Turn to another runway and the tower works with that runway.
@@ -438,6 +447,32 @@ and it must meet all of these, each with a test:
    deviation".
 9. One button (L2 + A): a press makes the call that fits now, holding it lists the others.
 10. No vectors and no enroute control in the first version.
+
+**How it works.** `Tower` looks at the player, the runway book and the traffic at every traffic tick and
+works out what a tower would say now: the *standing decision*. Whether it says it is another question.
+
+- **Contact** begins with a call of the player to an open tower within 10 NM and ends without a word:
+  stopped after a landing, airborne after a takeoff, 11 NM away, LEAVING, the tower closes. Meanwhile
+  that airport keeps the frequency.
+- **An answer** is the standing decision, once it has stood for 2 s. If nothing stands that long within
+  8 s, it is `ROGER`.
+- **Without being asked** the tower gives only the clearance that was not possible yet (to land, for the
+  next option, for takeoff), one for another runway when the player lines up with that, and GO AROUND.
+- **A clearance to land** needs a player who is lined up, a descent of at most 6.5° (jets 4.5°) to the
+  runway with no terrain in the way, a runway long and hard enough for the type (`types.ini`), and a book
+  in which everybody ahead is off 10 s before the player is there. It stands until the approach is over: landed,
+  300 ft above its lowest point, or cleared for another runway. An orbit doesn't end it.
+- **A clearance for takeoff** needs the runway and those that conflict with it free, and nobody on final
+  within 2.5 NM or 90 s. From then on the book keeps the runway for the player (section 7).
+- **GO AROUND** needs somebody on the pavement who will not be off in time, with 45 s or less to the
+  threshold. It is the only sentence said below 200 ft on the landing, and never below 100 ft.
+- **The one to follow** uses the same runway, is ahead of the player, and is named with the leg it is on.
+- **The player's words** come from the same looking: the runway they are lined up with, the leg they are
+  on, or miles and a direction from the airport. The read back is made by itself, in the player's voice or
+  silent (RADIO: MY VOICE). There is no approach controller, no ground, and no taxi clearance.
+
+The sentences are in [the card](wp/A9.md), steps 3 and 4. The words are `TowerWords.cpp` (rows) and
+`RadioSpeech.cpp` (voices).
 
 ## 13. Scenarios, settings and tests
 
@@ -473,7 +508,8 @@ and logs it; a headless run uses 1.
 
 Settings (`settings.ini`): `traffic = off | light | normal` (default `light` until the device
 session T5 says otherwise), `radio_chatter = full | key | off` (default `key`),
-`radio_voice = true`, `radio_volume = low | normal | high` (default `normal`).
+`radio_voice = true`, `radio_volume = low | normal | high` (default `normal`), `radio_own_voice = true`
+(the player's lines to the tower are spoken too, A9), `registration` (section 11).
 
 Every card adds to one soak test, `tests/traffic/trafficSoakTest.cpp`: hours of sim time with
 several seeds and a scripted player, checking the rules in section 2 every tick. It must finish in
