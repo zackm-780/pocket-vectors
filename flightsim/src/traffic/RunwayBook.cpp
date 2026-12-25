@@ -212,6 +212,13 @@ bool RunwayBook::playerArrivingAt(int runway) const {
     return player_.doing == PlayerDoing::Arriving && conflicts(runway, player_.runway);
 }
 
+// A9: why the runway is kept for a cleared player, as it is true: on it, leaving it, or beside it.
+BookReason RunwayBook::promiseReason(int runway) const {
+    if (onSinceS_ < 0 || !conflicts(runway, player_.runway)) return BookReason::PlayerWaiting;
+    return player_.doing == PlayerDoing::Departing ? BookReason::PlayerDeparting
+                                                   : BookReason::PlayerOnRunway;
+}
+
 // What stands in the way of crossing the threshold at etaS.
 void RunwayBook::landing(const BookEntry& e, double etaS, double nowS, bool aheadOnly,
                          Verdict& v) const {
@@ -232,7 +239,7 @@ void RunwayBook::landing(const BookEntry& e, double etaS, double nowS, bool ahea
             v.no(BookReason::PlayerArriving, player_.etaS + behindS);
     }
     if (conflicts(e.runway, promised_) && etaS < nowS + kPromiseS)
-        v.no(BookReason::PlayerWaiting, nowS + kPromiseS);
+        v.no(promiseReason(e.runway), nowS + kPromiseS);
     double slotEndS = 0;
     const bool close = e.distNm > 0 && e.distNm <= kShortNm;
     if (slotRunway_ >= 0 && !close && conflicts(e.runway, slotRunway_) &&
@@ -259,7 +266,7 @@ void RunwayBook::takingOff(const BookEntry& e, double startS, double nowS, doubl
         v.no(player_.doing == PlayerDoing::Departing ? BookReason::PlayerDeparting
                                                      : BookReason::PlayerOnRunway,
              nowS + kOnNearS);
-    if (conflicts(e.runway, promised_)) v.no(BookReason::PlayerWaiting, nowS + kPromiseS);
+    if (conflicts(e.runway, promised_)) v.no(promiseReason(e.runway), nowS + kPromiseS);
     if (conflicts(e.runway, departRunway_)) {
         const double freeS = departS_ + takeoffGapS(playerHeavy_);
         if (startS < freeS) v.no(BookReason::PlayerDeparting, freeS);
@@ -338,10 +345,8 @@ int RunwayBook::number(std::uint32_t id) const {
     int n = 1;
     for (int i = 0; i < count_; ++i) {
         const BookEntry& o = entries_[static_cast<std::size_t>(i)];
-        // To the player a circuit that is only booked is not one more aircraft ahead.
         if (o.id != id && o.role == RunwayRole::Final && conflicts(runway, o.runway) &&
-            isAhead(o, etaS, player ? 0 : id) &&  // the player wins a tie
-            !(player && o.distNm >= kPlannedNm - 1))
+            isAhead(o, etaS, player ? 0 : id))  // the player wins a tie
             ++n;
     }
     if (!player && playerArrivingAt(runway) && player_.etaS <= etaS) ++n;

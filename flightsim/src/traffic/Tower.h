@@ -63,6 +63,7 @@ struct TowerFrequency {
     double freeS = -1e9;   // the last exchange has been said by then (sim time)
     bool quiet = false;    // the GPWS talks, or above 1x: nothing at all
     bool landing = false;  // low on the player's landing: only GO AROUND, and not below 100 ft
+    bool yield = false;    // a GO AROUND of the traffic waits: only the tower's own goes before it
 };
 
 class Tower {
@@ -89,6 +90,10 @@ public:
     // something to say.
     bool busy() const {
         return pending_ != PlayerCall::None || due_.to != PlayerCall::None || volunteers_;
+    }
+    // The tower has a GO AROUND for the player, said or about to be.
+    bool sendsRound() const {
+        return volunteers_ && decision_.kind == RadioCallKind::TowerGoAround;
     }
     int field() const { return contact_.field; }  // AirportFlow::field of the contact, -1: none
     // The takeoff clearance that stands, for FlowInputs.

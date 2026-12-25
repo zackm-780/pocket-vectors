@@ -107,6 +107,19 @@ public:
     const BookEntry* aheadOfPlayer(int runway, double etaS) const {
         return aheadOfPlayer(runway, etaS, [](const BookEntry&) { return false; });
     }
+    // Its number to that threshold: one more than are ahead by the same measure, so there is no
+    // somebody to follow without a number.
+    template <class Skip> int numberFor(int runway, double etaS, Skip skip) const {
+        int n = 1;
+        for (int i = 0; i < count_; ++i) {
+            const BookEntry& o = entries_[static_cast<std::size_t>(i)];
+            if (isFinalAhead(o, runway, etaS) && !skip(o)) ++n;
+        }
+        return n;
+    }
+    int numberFor(int runway, double etaS) const {
+        return numberFor(runway, etaS, [](const BookEntry&) { return false; });
+    }
     // Who is on a conflicting runway, or not yet airborne off it, and will not be off it by etaS:
     // the first that there() agrees is on the pavement.
     template <class There> const BookEntry* stillOn(int runway, double etaS, There there) const {
@@ -139,6 +152,7 @@ private:
     bool conflicts(int a, int b) const;
     bool isFinalAhead(const BookEntry& o, int runway, double etaS) const;  // of the player
     bool playerArrivingAt(int runway) const;
+    BookReason promiseReason(int runway) const;  // A9
     void landing(const BookEntry& e, double etaS, double nowS, bool aheadOnly, Verdict& v) const;
     void takingOff(const BookEntry& e, double startS, double nowS, double rollS, Verdict& v) const;
     bool inPlayersSlot(double fromS, double toS, double& endS) const;

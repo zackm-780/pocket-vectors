@@ -32,6 +32,7 @@ constexpr double kSteepRad = degToRad(6.5), kSteepJetRad = degToRad(4.5);
 constexpr double kAimFt = 1000;  // past the threshold
 constexpr double kTerrainGapFt = 100, kTerrainStepNm = 0.25, kTerrainFreeNm = 0.75;
 constexpr double kLookS = 1;
+constexpr double kNearerM = 30;  // another centerline this much nearer: lined up with that one
 
 std::uint32_t bit(int runway) {
     return 1u << runway;
@@ -145,11 +146,40 @@ struct Tower::Look {
         place = RadioPlace::NotSaid;
         return -1;
     }
-    // Lined up with a runway: seen arriving there, and on its final by geometry.
-    int linedUp(int field) const {
+    // Runway from, or one beside it the same way that conflicts with it: close parallels.
+    bool alongside(int field, int from, int runway) const {
+        const FieldRunways& r = this->field(field).runways;
+        return runway == from ||
+               (r.conflict(from, runway) &&
+                std::fabs(wrapPi(r[runway].courseTrueRad - r[from].courseTrueRad)) <= kFinalRad);
+    }
+    // Lined up in the air: seen arriving, and on the final of that runway or of one beside it, by
+    // geometry: the one with the nearest centerline. The watch keeps the old one of close parallels
+    // far too long. was: the one it was lined up with, which holds on until another is clearly
+    // nearer.
+    int linedUp(int field, int was) const {
         const PlayerSeen& s = this->field(field).player.seen();
         if (player.onGround || s.doing != PlayerDoing::Arriving) return -1;
-        return finalLeg(locate(this->field(field).runways, s.runway, player)) ? s.runway : -1;
+        const FieldRunways& runways = this->field(field).runways;
+        int best = -1;
+        double bestM = 0;
+        for (int i = 0; i < runways.count(); ++i) {
+            if (!alongside(field, s.runway, i)) continue;
+            const Where w = locate(runways, i, player);
+            const double offM = std::fabs(w.rightM) - (i == was ? kNearerM : 0);
+            if (finalLeg(w) && (best < 0 || offM < bestM)) best = i, bestM = offM;
+        }
+        return best;
+    }
+    // Over the threshold of this one: the watch's time is for the runway it saw, and the
+    // thresholds of parallels are staggered.
+    double etaS(int field, int runway) const {
+        const PlayerSeen& s = this->field(field).player.seen();
+        if (runway == s.runway) return s.etaS;
+        const FieldRunways& runways = this->field(field).runways;
+        const double fartherM = runways.position(s.runway, player.latDeg, player.lonDeg).alongM -
+                                runways.position(runway, player.latDeg, player.lonDeg).alongM;
+        return s.etaS + fartherM / ktToMps(std::max(static_cast<double>(player.gsKt), 30.0));
     }
     // On the pavement, along the runway and in its first third: about to take off on it.
     bool linedUpToGo(int field, int runway) const {
@@ -359,7 +389,7 @@ void Tower::followApproach(const Look& look) {
         a = Approach{};
         a.airport = airport;
     }
-    lined_ = fieldAt_ < 0 ? -1 : look.linedUp(fieldAt_);
+    lined_ = fieldAt_ < 0 ? -1 : look.linedUp(fieldAt_, a.runway);
     if (!airport) return;
     const PlayerView& p = look.player;
     if (p.onGround) {
@@ -383,7 +413,7 @@ void Tower::followApproach(const Look& look) {
             a.said = false;
         }
         a.close = true;
-        a.closeRunway = s.runway;
+        a.closeRunway = lined_ >= 0 ? lined_ : s.runway;
     }
     if (lined_ >= 0) a.runway = lined_;
     if (a.close || a.runway >= 0) a.lowestFt = std::min(a.lowestFt, p.altMslFt);
@@ -534,13 +564,15 @@ Tower::Decision Tower::land(const Look& look, int runway) const {
     d.kind = RadioCallKind::TowerLand;
     d.runway = runway;
     const PlayerSeen& s = look.field(contact_.field).player.seen();
-    if (s.doing != PlayerDoing::Arriving || s.runway != runway) return d;
+    if (s.doing != PlayerDoing::Arriving || !look.alongside(contact_.field, s.runway, runway))
+        return d;
     const FieldRunways& runways = look.field(contact_.field).runways;
     const RunwayBook& book = look.scene.flow.book(contact_.field);
-    const int number = book.number(kPlayerId);
+    const double etaS = look.etaS(contact_.field, runway);
+    const auto elsewhere = [&](const BookEntry& o) { return look.elsewhere(o.id, runways); };
+    const int number = book.numberFor(runway, etaS, elsewhere);
     d.number = number >= 2 ? number : 0;
-    const BookEntry* e = book.aheadOfPlayer(
-        runway, s.etaS, [&](const BookEntry& o) { return look.elsewhere(o.id, runways); });
+    const BookEntry* e = book.aheadOfPlayer(runway, etaS, elsewhere);
     if (!e) return d;
     d.ahead = e->id & ~kLapBit;
     d.theirs = e->runway;
@@ -557,7 +589,6 @@ Tower::Decision Tower::decideAir(const Look& look) {
     const RadioField& field = look.field(contact_.field);
     const FieldRunways& runways = field.runways;
     const RunwayBook& book = look.scene.flow.book(contact_.field);
-    const PlayerSeen& s = field.player.seen();
     const auto unable = [&](int runway) {
         const RunwayEnd& r = runways[runway];
         return type_ && ((type_->hardRunwayOnly && !r.hard) || mToFt(r.endM) < type_->minRunwayFt);
@@ -569,9 +600,10 @@ Tower::Decision Tower::decideAir(const Look& look) {
     RadioPlace leg = RadioPlace::NotSaid;
     if (r < 0) q = look.legRunway(contact_.field, leg);
 
-    if (r >= 0 && s.etaS - look.now <= kShortS) {
+    const double etaS = r >= 0 ? look.etaS(contact_.field, r) : 0;
+    if (r >= 0 && etaS - look.now <= kShortS) {
         const BookEntry* e = book.stillOn(
-            r, s.etaS, [&](const BookEntry& o) { return look.onPavement(o.id, runways, r); });
+            r, etaS, [&](const BookEntry& o) { return look.onPavement(o.id, runways, r); });
         if (e) {
             d.kind = RadioCallKind::TowerGoAround;
             d.runway = r;
@@ -608,7 +640,7 @@ Tower::Decision Tower::decideAir(const Look& look) {
     };
     if (r >= 0) {
         if (!flyable(look, r)) return inUse(look);
-        const BookEntry* e = book.landBlocker(r, s.etaS);
+        const BookEntry* e = book.landBlocker(r, etaS);
         if (!e) return land(look, r);
         if (e->role == RunwayRole::Final) {
             if (e->distNm >= kPlannedNm - 1 || look.elsewhere(e->id, runways)) return d;
@@ -812,7 +844,7 @@ void Tower::begin(const Look& look, PlayerCall call, RadioFacts& out) {
     if (call == PlayerCall::OtherTower) {
         fieldAt_ = other_;
         other_ = -1;  // it is the one called, not another, until the next tick finds one
-        lined_ = look.linedUp(fieldAt_);
+        lined_ = look.linedUp(fieldAt_, -1);
     }
     const Airport* airport = look.field(fieldAt_).airport;
     // A new one: another field, or ready again after a flight.
@@ -823,7 +855,10 @@ void Tower::begin(const Look& look, PlayerCall call, RadioFacts& out) {
     }
     switch (call) {
     case PlayerCall::Inbound:
-    case PlayerCall::OtherTower: out.kind = RadioCallKind::PlayerInbound; break;
+    case PlayerCall::OtherTower:
+        contact_.option = false;  // the words are the button's: this one takes the option back
+        out.kind = RadioCallKind::PlayerInbound;
+        break;
     case PlayerCall::Option:
         contact_.option = true;
         out.kind = RadioCallKind::PlayerInbound;
@@ -940,6 +975,7 @@ bool Tower::speak(const Look& look, const TowerFrequency& frequency, RadioCall& 
         stamp(look, d.runway, call, facts);
         return true;
     }
+    if (frequency.yield) return false;
     if (pending_ != PlayerCall::None && due_.to == PlayerCall::None) {
         if (!free || frequency.landing) return false;
         const PlayerCall said = pending_;
