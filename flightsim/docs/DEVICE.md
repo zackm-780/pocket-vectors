@@ -141,10 +141,11 @@ X3's tuning and for the budgets in PLAN section 3.
   time over the last second, and `CPU` (the frame minus the swap).
 - **Once a second in the log**, with SHOW FPS ON:
   `29.9 fps | frame 33.4 ms max 41.0 cpu 14.1 | update 2.1 terrain 6.3 airports 0.4 marks 0.2
-  clouds 0.0 model 0.0 overlay 0.1 hud 1.2 swap 19.3 | cockpit | gpu 648/648 MHz`, followed by the
-  terrain line (nodes, triangles, draws) and, from W9b, the landmarks line (cells, draws, triangles,
-  lights, the longest cell build). The `gpu` part (1.2.1) is the GPU's devfreq clock when the line is
-  written, current / maximum.
+  city 0.6 clouds 0.0 model 0.0 overlay 0.1 hud 1.2 swap 19.3 | cockpit | gpu 648/648 MHz`, followed
+  by the terrain line (nodes, triangles, draws), from W9b the landmarks line (cells, draws,
+  triangles, lights, the longest cell build) and from W9c the city line (tiles drawn and held,
+  boxes, draws, triangles, the longest tile build, in how many frames the limit left boxes out). The
+  `gpu` part (1.2.1) is the GPU's devfreq clock when the line is written, current / maximum.
 - **The GPU clock** (1.2.1, X3c): at start and under every session table,
   `gpu clock: <entry> <governor> cur 648 MHz (min 216 max 648; available 216 312 432 648)`, read from
   `/sys/class/devfreq/<entry>/` (the entry named `gpu` or `mali`, else the only one). A clock that
@@ -157,12 +158,13 @@ X3's tuning and for the budgets in PLAN section 3.
   "in cloud" inside one), with the frame count, fps, mean, 95th percentile and worst frame
   in ms, the CPU time, each pass's mean in ms, and mean terrain triangles and draw calls (from
 1.2.1 the draws include the airports' surfaces and light strips, about 40 at KPDX; from W9b both
-  include the landmarks). The table
+  include the landmarks, from W9c the city blocks too). The table
   is labelled with the quality preset: `perf session (MED): ...`. The first 10 frames after the window
   opens or a flight starts are left out (shader compiles, first tile uploads).
 
 **Passes.** `update` = input, menus, flight model, GPWS, audio and tile requests. `terrain` = clear,
-sky and terrain. Then `airports`, `marks` (W9b: loading and drawing landmarks), `clouds`, `model`
+sky and terrain. Then `airports`, `marks` (W9b: loading and drawing landmarks), `city` (W9c:
+building and drawing the city blocks; it runs before `airports`), `clouds`, `model`
 (the chase aircraft and, from A2, the traffic's models, dots and lights), `overlay` (W6), `hud`
 (HUD, map page and menus), and `swap`. A pass's time is when the CPU issued its GL calls. With
 vsync, `swap` holds the GPU work still queued and the wait for the next refresh. So `cpu` above
@@ -258,3 +260,17 @@ Most of LOW's saving at low altitude has to come from the shader, and the Mali's
 the open question. CPU per frame, unsynced: update 0.05 ms, terrain submit 2.8–5.3 ms (it scales
 with the draws), HUD 0.8–1.3 ms. The A53 is several times slower, so the device's `cpu` column
 matters as much as its fps.
+
+**The city run (W9c).** About 15 minutes, with a data pack. The result decides whether the city
+blocks need tuning: they do if the `city` pass costs more than 1.5 ms a frame, or the fps over the
+city is lower than above it. The first thing to lower then is `cityFullDetailM` (RenderQuality).
+1. Settings: SHOW FPS ON, GRAPHICS QUALITY MED, TRAFFIC OFF, CLOUDS OFF. New flight: C172, KPDX, IN
+   THE AIR at 1,500 ft, by day. Fly over downtown Portland and then the east side: 2 minutes. Pause
+   for a moment (this writes the session table), then the same flight at night.
+2. The same route at 3,200 ft, by day and at night, for the comparison: over ground below 200 ft no
+   city is drawn there (the `city:` line shows 0 boxes).
+3. Set `perf_gpu_sync = true` in `conf/settings.ini`, fly step 1 by day once more, and set it back.
+4. Quit from the pause menu and send `flightsim_launch_log.txt`. Compare the frame times of each
+   pair and look at the `city` pass, the `build max` and the `limit in` count of the `city:` lines.
+5. By eye: do the blocks help to judge height on final? Does anything flicker or pop? Does a box
+   stand on a runway, a taxiway or an apron?

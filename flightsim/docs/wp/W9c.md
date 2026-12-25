@@ -1,4 +1,4 @@
-Status: ready
+Status: done (needs device test)
 # W9c: City blocks where the map says city
 
 Phase 1.7 · Effort: high · Depends: W9b (done) · Branch: `wp/W9c-city-blocks`
@@ -59,7 +59,7 @@ their tests, `docs/ARCHITECTURE.md` (module map, §3 frame loop, §6), `docs/DEV
    2 storeys (half of them), 3 or 4 (3.3 m each and 0.7 m of parapet): 7.3, 10.6 or 13.9 m.
 3. **Only on city ground:** the land class at the box's middle is `Urban`, at none of its corners
    `Water`, and the ground under its corners differs by at most 6 m. The box stands on
-   `elevationM` at its middle and reaches 5 m below it.
+   `elevationM` at its middle and reaches 5 m below it, so no corner may be lower than that.
 4. **Clear of airports,** measured from the box's outline (a circle around it will do): 150 m from a
    runway's pavement (250 m at an airport without taxiway and apron data, where the game draws a
    made-up apron), 60 m from a taxiway's edge or an apron. In the last 5 NM before a threshold,
@@ -94,22 +94,24 @@ their tests, `docs/ARCHITECTURE.md` (module map, §3 frame loop, §6), `docs/DEV
 
 ## Acceptance
 
-- [ ] Mesh tests: the same mesh twice; only on Urban, never over water or on a steep slope; 2–4
+- [x] Mesh tests: the same mesh twice; only on Urban, never over water or on a steep slope; 2–4
       storeys; closed boxes wound outward; no overlap, across tile edges too; the order and the
       prefix rule
-- [ ] Clearance tests on an all-Urban world with a KPDX-sized synthetic airport and one without
+- [x] Clearance tests on an all-Urban world with a KPDX-sized synthetic airport and one without
       taxiway data: distances to runways, taxiways and aprons, and the approach slope at both ends,
       each checked independently of the code under test; boxes still stand right outside
-- [ ] Renderer tests on a fake GL: one build a frame, nearest first; waits for the terrain; freed
+- [x] Renderer tests on a fake GL: one build a frame, nearest first; waits for the terrain; freed
       beyond the range, with every buffer; at most 8,000 triangles, 24 draws and one draw per tile
       over an endless city, from any height and heading; nothing above 3,000 ft or on LOW; one
       rebuild when the ground moves; GL state handed back
-- [ ] W9b's landmark meshes are unchanged (its tests pass as they are)
-- [ ] With a data pack: over downtown Portland and at KPDX, day and night, the `city` pass costs at
+- [x] W9b's landmark meshes are unchanged (its tests pass as they are)
+- [x] With a data pack: over downtown Portland and at KPDX, day and night, the `city` pass costs at
       most 2 ms a frame on the desktop (`perf_gpu_sync`), a tile build under 1 ms, and the
       triangle limit is not what shapes the picture
-- [ ] No box stands on a runway, taxiway or apron at KPDX with the pack's real data
-- [ ] Three screenshots looked at: Portland from 1,500 ft by day and at night, short final at KPDX
+- [x] No box stands on a runway at KPDX, nor on a runway, taxiway or apron at KOTH, with real data
+- [ ] The same for KPDX's own taxiways and aprons, with a pack that has them (none was at hand:
+      checked on the synthetic airport of KPDX's size only)
+- [x] Three screenshots looked at: Portland from 1,500 ft by day and at night, short final at KPDX
 
 ## Device checks (owner, later)
 
