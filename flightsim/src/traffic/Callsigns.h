@@ -37,6 +37,11 @@ public:
     // many ids it does not know. Allocates.
     int bind(const std::vector<TrafficType>& types);
 
+    // A9: the player's call sign. No call sign made from here on ends in its last two characters,
+    // as if it were of the pool. Empty (or one character): nothing is reserved. Loading a file
+    // forgets it.
+    void reserve(std::string_view callSign);
+
     // A call sign for an aircraft, from the seed alone unless it clashes: never the same last two
     // characters as another one in the pool. `out` may be a call sign of the pool (the aircraft's
     // own). A type without a line, or nothing loaded: a registration. No allocation.
@@ -68,6 +73,7 @@ private:
     std::vector<Line> lines_;
     std::vector<std::vector<int>> choices_;  // per type index: indices into lines_
     std::bitset<10000> excluded_;
+    std::array<char, 2> reserved_{};  // A9: the last two of the player's, zeros: none
     int badLines_ = 0;
 };
 

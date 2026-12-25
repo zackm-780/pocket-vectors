@@ -148,7 +148,8 @@ private:
     bool initTraffic(std::string& error);
     bool loadTraffic(std::string& why);  // the type list, read on first need
     void fillTraffic();
-    void fillFlow();  // A5: the airports in use, after traffic_.reset
+    void namePlayer();  // A9
+    void fillFlow();    // A5: the airports in use, after traffic_.reset
     void tickTraffic();
     bool hitObstacle();  // W9b: true when this step's flight ended on one
     traffic::FlowInputs flowInputs(const traffic::PlayerView& player);
@@ -200,7 +201,8 @@ private:
     traffic::Radio radio_;                // A7
     bool radioQuiet_ = false;             // A7: the GPWS talks
     std::string registration_;            // A9
-    std::string flowDestIdent_;           // A5: the plan's destination, as looked up last
+    char playerCallSign_[traffic::kCallSignLen] = {0};  // A9: of this flight
+    std::string flowDestIdent_;  // A5: the plan's destination, as looked up last
     const Airport* flowDest_ = nullptr;
     unsigned trafficResets_ = 0;
     double trafficTickMaxUs_ = 0;

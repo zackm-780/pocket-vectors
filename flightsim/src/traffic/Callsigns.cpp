@@ -58,10 +58,12 @@ std::vector<std::string_view> words(std::string_view text) {
     return out;
 }
 
-// Whether another aircraft of the pool has a call sign ending in the same two characters.
+// Whether another aircraft of the pool, or the player (A9), has a call sign ending in the same two
+// characters.
 bool clashes(const char* callSign, const std::array<TrafficAircraft, kMaxTraffic>& pool,
-             const char* own) {
+             const char* own, const std::array<char, 2>& reserved) {
     const size_t len = std::strlen(callSign);
+    if (std::memcmp(reserved.data(), callSign + len - 2, 2) == 0) return true;
     for (const TrafficAircraft& a : pool) {
         if (!a.active() || a.callSign == own) continue;
         const size_t otherLen = std::strlen(a.callSign);
@@ -118,6 +120,11 @@ void Callsigns::parse(const Ini& ini) {
     read("excluded", [&](const std::string& k, const std::string& v) {
         return k == "numbers" && addExcluded(v);
     });
+}
+
+void Callsigns::reserve(std::string_view callSign) {
+    reserved_ = {};
+    if (callSign.size() >= 2) std::copy_n(callSign.end() - 2, 2, reserved_.begin());
 }
 
 bool Callsigns::addType(const std::string& key, std::string_view value) {
@@ -201,7 +208,7 @@ void Callsigns::make(int typeIndex, std::uint64_t seed,
         }
     }
     auto taken = [&] {
-        if (clashes(text, pool, out)) return false;
+        if (clashes(text, pool, out, reserved_)) return false;
         std::memcpy(out, text, sizeof text);
         return true;
     };

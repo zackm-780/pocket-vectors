@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <string_view>
 
 #include "app/TimeScale.h"  // U4
 #include "core/Log.h"
@@ -295,6 +297,7 @@ void Simulation::fillTraffic() {
     }
     weather_.meanWindAt(world::Weather::kProfileTopFtAgl, options.wind.fromTrueDeg,
                         options.wind.kt);
+    namePlayer();  // A9: before the traffic takes the call signs
     traffic_.configure(options, nav_, terrain_, trafficTypes_, callsigns_);
     lastPlayer_ = playerView();
     traffic_.reset(lastPlayer_, trafficSeed_, model_.state().simTimeS);
@@ -307,6 +310,19 @@ void Simulation::fillTraffic() {
     if (traffic_.enabled())
         LOG_INFO("traffic: %s, seed %u, %zu placed", traffic::trafficDensityName(options.density),
                  static_cast<unsigned>(trafficSeed_), options.placed.size());
+}
+
+// A9: "SKYHAWK 52B", the type and the last three of the registration, and no traffic call sign ends
+// like it. Without a registration "123": the radio always has a name.
+void Simulation::namePlayer() {
+    char type[traffic::kRadioTypeLen];
+    traffic::radioTypeName(profile_.id, type);
+    std::string_view last = registration_.empty() ? std::string_view("123") : registration_;
+    if (last.size() > 3) last.remove_prefix(last.size() - 3);
+    std::snprintf(playerCallSign_, sizeof playerCallSign_, "%s %.*s", type,
+                  static_cast<int>(last.size()), last.data());
+    callsigns_.reserve(playerCallSign_);
+    radio_.setPlayerCallSign(playerCallSign_);
 }
 
 // A5: the weather that decides the runway and the pattern, and the clock of tower and night.
@@ -331,8 +347,11 @@ void Simulation::fillFlow() {
     flow_.configure(density, c, request, nav_, terrain_);
     flowDestIdent_.clear();
     flowDest_ = nullptr;
+    // A7, and A9: before the flow, so that the new one has no clearance of the last.
+    const int type = traffic::findTrafficType(trafficTypes_, profile_.id);
+    radio_.reset({c.surface, c.startUtc, &nav_, profile_.id, &terrain_,
+                  type < 0 ? nullptr : &trafficTypes_[static_cast<std::size_t>(type)]});
     flow_.reset(traffic_, flowInputs(lastPlayer_), trafficSeed_);
-    radio_.reset({c.surface, c.startUtc, &nav_, profile_.id});  // A7
 }
 
 traffic::FlowInputs Simulation::flowInputs(const traffic::PlayerView& player) {
@@ -341,7 +360,8 @@ traffic::FlowInputs Simulation::flowInputs(const traffic::PlayerView& player) {
         flowDestIdent_ = ident;
         flowDest_ = ident.empty() ? nullptr : nav_.findAirport(ident);
     }
-    return {player, model_.state().simTimeS, timeScale_, flowDest_};
+    return {player, model_.state().simTimeS, timeScale_, flowDest_,
+            radio_.tower().promise()};  // A9
 }
 
 bool Simulation::setTrafficDensity(traffic::TrafficDensity density) {
