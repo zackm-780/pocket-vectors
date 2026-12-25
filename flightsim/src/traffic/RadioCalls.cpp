@@ -118,13 +118,9 @@ void playerPart(Line& line, const RadioFacts& f) {
 }
 
 void windPart(Line& line, const RadioFacts& f) {
-    if (f.windKt == 0) {
-        line.add(", WIND CALM");
-        return;
-    }
-    char text[24];
-    std::snprintf(text, sizeof text, ", WIND %03d/%d", f.windFromMagDeg, f.windKt);
-    line.add(text);
+    char words[kRadioWindChars];
+    radioWindWords(f.windFromMagDeg, f.windKt, words);  // as the tower's clearances have it
+    line.add(", ").add(words);
 }
 
 // What the tower's row may do without when it does not fit.

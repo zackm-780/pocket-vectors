@@ -186,11 +186,13 @@ void Tower::configure(const RadioConditions& conditions) {
     surface_ = conditions.surface;
     terrain_ = conditions.terrain;
     type_ = conditions.playerType;
+    trafficOff_ = conditions.trafficOff;
     forget();
 }
 
 void Tower::forget() {
     calls_ = {};
+    if (trafficOff_) calls_.no = RadioNo::TrafficOff;
     asked_ = pending_ = PlayerCall::None;
     endContact();
     approach_ = {};
@@ -202,7 +204,7 @@ void Tower::forget() {
 
 void Tower::off() {
     forget();
-    calls_.no = RadioNo::ChatterOff;
+    if (!trafficOff_) calls_.no = RadioNo::ChatterOff;
 }
 
 void Tower::setPlayerCallSign(std::string_view callSign) {
@@ -424,7 +426,7 @@ bool Tower::makesSense(PlayerCall call, const Look& look) const {
 
 void Tower::listCalls(const Look& look) {
     calls_ = {};
-    if (!look.scene.traffic.enabled()) {
+    if (trafficOff_ || !look.scene.traffic.enabled()) {
         calls_.no = RadioNo::TrafficOff;
         return;
     }
@@ -587,7 +589,10 @@ Tower::Decision Tower::decideAir(const Look& look) {
     // The clearance stands, wherever the player flies, until another runway is its own.
     if (contact_.cleared >= 0 && (q < 0 || q == contact_.cleared))
         return land(look, contact_.cleared);
-    if (approach_.ordered) return afterGoAround(look);
+    // Given up: no clearance while it is still flying away from it.
+    if (approach_.ordered ||
+        (approach_.said && approach_.brokeS >= 0 && look.now - approach_.brokeS <= kBrokenS))
+        return afterGoAround(look);
     if (q < 0) return inUse(look);
     d.runway = q;
     d.kind = RadioCallKind::TowerContinue;
@@ -806,6 +811,7 @@ void Tower::stamp(const Look& look, int runway, RadioCall& call, RadioFacts& fac
 void Tower::begin(const Look& look, PlayerCall call, RadioFacts& out) {
     if (call == PlayerCall::OtherTower) {
         fieldAt_ = other_;
+        other_ = -1;  // it is the one called, not another, until the next tick finds one
         lined_ = look.linedUp(fieldAt_);
     }
     const Airport* airport = look.field(fieldAt_).airport;
@@ -827,7 +833,10 @@ void Tower::begin(const Look& look, PlayerCall call, RadioFacts& out) {
         out.kind = RadioCallKind::PlayerReady;
         break;
     case PlayerCall::GoingAround:
+        // The landing clearance and what was told of this approach end here: the next one is new.
         approach_.said = true;
+        contact_.cleared = -1;
+        contact_.toldLand = contact_.numbered = contact_.follow = 0;
         out.kind = RadioCallKind::PlayerGoingAround;
         break;
     case PlayerCall::SayAgain: out.kind = RadioCallKind::PlayerSayAgain; break;

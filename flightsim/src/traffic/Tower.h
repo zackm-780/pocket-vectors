@@ -18,7 +18,7 @@ constexpr double kTowerReachNm = 10;  // the player may call from here in ...
 constexpr double kTowerLostNm = 11;   // ... and is out of contact from here out
 constexpr double kTowerSureS = 2;     // a decision has stood for this long before it is spoken
 constexpr double kTowerReplyS = 1;    // from the end of one to the next, for the player's exchanges
-constexpr double kPlayerCallAgeS = 10;  // the player's call, without a turn
+constexpr double kPlayerCallAgeS = 20;  // the player's call, without a turn: an exchange is shorter
 constexpr double kTowerAnswerS = 8;     // no decision has stood by then: "ROGER"
 constexpr double kTowerLateS = 20;      // an answer that could not be said by then is not wanted
 constexpr double kTowerGoAroundAglFt = 100;  // the lowest GO AROUND on the landing
@@ -73,7 +73,9 @@ public:
     void setPlayerCallSign(std::string_view callSign);  // "SKYHAWK 52B"
 
     // The player's press. It is taken up at the next update, if it still fits then.
-    void call(PlayerCall call) { asked_ = call; }
+    void call(PlayerCall call) {
+        if (!trafficOff_) asked_ = call;
+    }
     const PlayerCalls& calls() const { return calls_; }  // at the last tick
     // A call of the player has not had its turn yet.
     bool waiting() const { return asked_ != PlayerCall::None || pending_ != PlayerCall::None; }
@@ -170,6 +172,7 @@ private:
     TrafficWind surface_;
     const TerrainQuery* terrain_ = nullptr;
     const TrafficType* type_ = nullptr;  // of the player, nullptr: any
+    bool trafficOff_ = false;
     char callSign_[kCallSignLen] = {0};
 
     PlayerCalls calls_;
