@@ -9,7 +9,6 @@
 namespace fsim::traffic {
 namespace {
 
-constexpr double kEpsS = 1e-6;
 constexpr double kSwitchNm = 2;  // another field must be this much nearer
 constexpr float kRolledOutKt = 30;
 constexpr float kClimbsAwayFpm = 300;
@@ -76,27 +75,34 @@ void RadioQueue::dropAll(RadioDrop why) {
 
 void RadioQueue::dropOld(double nowS, bool silent) {
     for (int i = count_ - 1; i >= 0; --i) {
-        if (nowS - waiting_[static_cast<std::size_t>(i)].sinceS <= kRadioMaxAgeS + kEpsS) continue;
+        if (!old(waiting_[static_cast<std::size_t>(i)], nowS)) continue;
         ++counts_.dropped[index(silent ? RadioDrop::Silenced : RadioDrop::Old)];
         take(i);
     }
 }
 
-bool RadioQueue::mayTalk(double nowS) const {
-    // said_[begun_ % n] is the oldest of the last n.
-    return nowS >= freeS_ - kEpsS && (begun_ < kRadioPerMinute ||
-                                      nowS - said_[begun_ % kRadioPerMinute].startS >= 60 - kEpsS);
+bool RadioQueue::old(const Waiting& w, double nowS) {
+    return nowS - w.sinceS > kRadioMaxAgeS + kRadioEpsS;
 }
 
-int RadioQueue::pick(double nowS) const {
+bool RadioQueue::lately(const Waiting& w, double nowS) const {
+    return std::any_of(said_.begin(), said_.end(), [&](const Said& s) {
+        return s.aircraftId == w.call.aircraftId &&
+               nowS - s.startS < kRadioAircraftGapS - kRadioEpsS;
+    });
+}
+
+bool RadioQueue::underLimit(double nowS) const {
+    // said_[begun_ % n] is the oldest of the last n.
+    return begun_ < kRadioPerMinute ||
+           nowS - said_[begun_ % kRadioPerMinute].startS >= 60 - kRadioEpsS;
+}
+
+int RadioQueue::pick(double nowS, const RadioCallKind* only) const {
     int best = -1;
     for (int i = 0; i < count_; ++i) {
         const Waiting& w = waiting_[static_cast<std::size_t>(i)];
-        const bool lately = std::any_of(said_.begin(), said_.end(), [&](const Said& s) {
-            return s.aircraftId == w.call.aircraftId &&
-                   nowS - s.startS < kRadioAircraftGapS - kEpsS;
-        });
-        if (lately) continue;
+        if ((only && w.call.kind != *only) || lately(w, nowS)) continue;
         const Waiting* b = best < 0 ? nullptr : &waiting_[static_cast<std::size_t>(best)];
         if (!b || w.priority < b->priority || (w.priority == b->priority && w.sinceS < b->sinceS))
             best = i;
@@ -113,6 +119,7 @@ void RadioQueue::begin(const RadioCall& call, double nowS, double talkS) {
     ++counts_.said;
     said_[begun_++ % kRadioPerMinute] = {call.aircraftId, nowS};
     freeS_ = nowS + talkS + kRadioGapS;
+    goAroundFreeS_ = playerSays(call.kind) || towerToPlayer(call.kind) ? nowS + talkS : freeS_;
 }
 
 // ---- the radio ----------------------------------------------------------------------------------
@@ -233,15 +240,20 @@ void Radio::tick(TrafficSystem& traffic, const AirportFlow& flow, const RadioInp
     if (logged_ > 0) frequency.freeS = log(0).startS + log(0).talkS;
     frequency.quiet = in.gpwsTalks || in.timeScale > 1;
     frequency.landing = landing_;
+    const auto stillTrue = [&](const RadioCall& c) { return watch_.stillTrue(c, scene); };
+    // But a GO AROUND of the traffic is not to grow old behind them: it goes before everything
+    // they say to each other, but for the tower's GO AROUND to the player.
+    static constexpr RadioCallKind kGoAround = RadioCallKind::GoAround;
+    frequency.yield =
+        !quiet && !tower_.sendsRound() && queue_.holds(kGoAround, in.simTimeS, stillTrue);
     RadioCall call;
     RadioFacts facts;
     if (tower_.next(scene, watch_, frequency, call, facts)) {
         if (call.field != station_) tune(flow, call.field);  // another tower is called
         begin(call, facts, in.simTimeS);
-    } else if (!tower_.busy() &&
-               queue_.next(
-                   in.simTimeS, quiet,
-                   [&](const RadioCall& c) { return watch_.stillTrue(c, scene); }, call)) {
+    } else if ((!tower_.busy() || frequency.yield) &&
+               queue_.next(in.simTimeS, quiet, stillTrue, call,
+                           tower_.busy() ? &kGoAround : nullptr)) {
         watch_.facts(call, scene, facts);
         begin(call, facts, in.simTimeS);
         watch_.said(call);

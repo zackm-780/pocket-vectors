@@ -975,6 +975,7 @@ bool Tower::speak(const Look& look, const TowerFrequency& frequency, RadioCall& 
         stamp(look, d.runway, call, facts);
         return true;
     }
+    if (frequency.yield) return false;
     if (pending_ != PlayerCall::None && due_.to == PlayerCall::None) {
         if (!free || frequency.landing) return false;
         const PlayerCall said = pending_;
