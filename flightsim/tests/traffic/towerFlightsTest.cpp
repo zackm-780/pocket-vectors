@@ -378,7 +378,8 @@ struct Figures {
     unsigned takeoffPromises = 0, takeoffKept = 0, takeoffVoid = 0;
     unsigned landPromises = 0, landKept = 0, landVoid = 0, tooLate = 0;
     unsigned numberAllowed = 0;  // NUMBER one off, with two arriving within 20 s of each other
-    unsigned rogers = 0;         // ROGER alone to a press other than GOING AROUND
+    unsigned answers = 0;
+    unsigned rogers = 0;  // ROGER alone because nothing stood within 8 s
     std::vector<std::string> objections;
 
     void add(const Figures& f) {
@@ -394,6 +395,7 @@ struct Figures {
         landVoid += f.landVoid;
         tooLate += f.tooLate;
         numberAllowed += f.numberAllowed;
+        answers += f.answers;
         rogers += f.rogers;
         objections.insert(objections.end(), f.objections.begin(), f.objections.end());
     }
@@ -441,7 +443,10 @@ public:
     Figures figures;
 
     int contact() const { return contact_; }
-    bool contactSure() const { return contact_ >= 0 && endingS_ < 0; }
+    bool contactSure() const {
+        return contact_ >= 0 && endingS_ < 0 &&
+               airportNm(contact_, state_.player.latDeg, state_.player.lonDeg) <= 10.9;
+    }
     bool answerDue() const { return pending_.call != PlayerCall::None; }
 
     // The player's press, at the tick it is made.
@@ -465,6 +470,7 @@ public:
         state_ = s;
         const double t = s.simTimeS;
         const PlayerView& p = s.player;
+        noteNearest(t);
         lookAtLanding(s);
         if (s.gpws || s.timeScale > 1) noisyS_ = t;
         if (s.gpws || s.timeScale > 1 || landing_) quietS_ = t;
@@ -603,6 +609,23 @@ private:
             if (field(place).conflict(r, j) && onRunway(place, j, p, marginM)) return true;
         return false;
     }
+    // On a pavement that conflicts with this runway, and not merely crossing it on the way along a
+    // runway that doesn't (card: "nobody's way").
+    bool inTheWay(int place, int r) const {
+        for (const truth::Craft& c : state_.craft) {
+            if (c.id == 0 || !c.pose.onGround || !onConflicting(place, r, c.pose, 0)) continue;
+            bool along = false;
+            for (int k = 0; k < field(place).rw.count(); ++k) {
+                const double off = std::fabs(
+                    wrap180(radToDeg(c.pose.trackTrueRad - field(place).rw[k].courseTrueRad)));
+                along = along || (!field(place).conflict(r, k) && onRunway(place, k, c.pose, 0) &&
+                                  (off < 20 || off > 160) &&
+                                  (c.pose.gsKt > 5 || c.phase == FlowPhase::Landing));
+            }
+            if (!along) return true;
+        }
+        return false;
+    }
     // How far outside the pavement, 0 on it.
     double outsideM(int place, int r, const TrafficPose& p) const {
         const RunwayEnd& e = field(place).rw[r];
@@ -623,21 +646,32 @@ private:
         }
         return true;
     }
-    // Enough to be given a clearance: the final the radio and the tower share (card: Legs.h). Of
-    // two parallels the nearer, unless by less than the 300 m the book keeps a runway for
-    // (PlayerIntent.cpp). linedUp is the narrower one, under which a clearance is owed.
-    bool onItsFinal(int place, int r) const {
-        const auto on = [](const Rel& o) {
-            return o.air && o.x <= 300 && std::fabs(o.offDeg) <= 15.5 &&
-                   std::fabs(o.y) <= 61 + 0.1 * std::max(0.0, -o.x);
-        };
-        const Rel o = rel(place, r, me());
-        if (!on(o)) return false;
-        for (int j = 0; j < field(place).rw.count(); ++j) {
-            const Rel q = rel(place, j, me());
-            if (j != r && on(q) && std::fabs(q.y) + 300 < std::fabs(o.y)) return false;
+    // Enough to be given a clearance: the final the radio and the tower share (card: Legs.h), of
+    // parallel runways the one whose centerline is nearest, or was within the 3 s of the intent
+    // and the 2 s of certainty. linedUp is the narrower one, under which a clearance is owed.
+    bool onFinalOf(const Rel& o) const {
+        return o.air && o.x <= 300 && std::fabs(o.offDeg) <= 15.5 &&
+               std::fabs(o.y) <= 61 + 0.1 * std::max(0.0, -o.x);
+    }
+    void noteNearest(double t) {
+        nearestS_.resize(places_.size());
+        for (size_t place = 0; place < places_.size(); ++place) {
+            const int at = static_cast<int>(place);
+            int best = -1;
+            double bestM = 0;
+            for (int j = 0; j < field(at).rw.count(); ++j) {
+                const Rel o = rel(at, j, me());
+                if (onFinalOf(o) && (best < 0 || std::fabs(o.y) < bestM)) {
+                    best = j;
+                    bestM = std::fabs(o.y);
+                }
+            }
+            if (best >= 0) nearestS_[place][static_cast<size_t>(best)] = t + 1;
         }
-        return true;
+    }
+    bool onItsFinal(int place, int r) const {
+        const double atS = nearestS_[static_cast<size_t>(place)][static_cast<size_t>(r)];
+        return onFinalOf(rel(place, r, me())) && atS > 0 && state_.simTimeS + 1 - atS <= 5.05;
     }
     int linedRunway(int place) const {
         for (int r = 0; r < field(place).rw.count(); ++r)
@@ -647,6 +681,13 @@ private:
     bool suits(int place, int r) const {
         const Runway& way = airport(place).runways[static_cast<size_t>(r)];
         return way.lengthFt >= type_.minRunwayFt && (way.hard || !type_.hardRunwayOnly);
+    }
+    // Feet of runway ahead of the player, for a takeoff from where it stands.
+    double aheadFt(int place, int r) const {
+        const RunwayEnd& way = field(place).rw[r];
+        const double alongM = rel(place, r, me()).x;
+        return std::min<double>(airport(place).runways[static_cast<size_t>(r)].lengthFt,
+                                mToFt(std::max(0.0, way.endM - alongM)));
     }
     double steepDeg(const Rel& o) const {
         return radToDeg(std::atan2(ftToM(o.upFt), std::max(1.0, -o.x)));
@@ -700,6 +741,14 @@ private:
                    (o.dNm() < nm || o.dNm() * 3600 / std::max(o.gsKt, 40.0) < secs);
         });
     }
+    // ... or still turning onto one, with that much left to fly by the book.
+    bool bookedWithin(int place, int r, double nm, double secs) const {
+        return anyCraft(place, [&](const truth::Craft& c) {
+            return field(place).conflict(r, c.runway) && c.phase == FlowPhase::Approach &&
+                   !c.pose.onGround && c.bookNm > 0 &&
+                   (c.bookNm < nm || c.bookNm * 3600 / std::max(c.pose.gsKt * 1.0, 40.0) < secs);
+        });
+    }
     // Traffic ahead of the player to the threshold, on runways that conflict: surely, at most, and
     // by the nearest estimate.
     struct Ahead {
@@ -718,6 +767,10 @@ private:
                 continue;
             }
             if (c.phase != FlowPhase::Approach && c.phase != FlowPhase::Landing) continue;
+            if (c.phase == FlowPhase::Landing && o.x > 0) {  // over the runway: in no sequence
+                ++n.most;
+                continue;
+            }
             const bool lined = o.final();
             const double toGoNm = lined ? std::max(0.0, o.dNm()) : c.bookNm;
             if (toGoNm < 0) {
@@ -788,7 +841,10 @@ private:
         const PlayerView& p = state_.player;
         const double nm = airportNm(place, p.latDeg, p.lonDeg);
         if (w.said != Said::Leaving && w.said != Said::SayAgain) need(nm <= 10.2, "beyond 10 NM");
-        if (contact_ != place) {
+        // A call after the contact's end, a takeoff or a stop, begins a new one.
+        const bool over = endingS_ >= 0 || (tookOff_ && !p.onGround) ||
+                          (landedS_ >= 0 && p.onGround && (!option_ || p.gsKt < 1));
+        if (contact_ != place || over) {
             endContact();
             contact_ = place;
             newApproach();
@@ -800,7 +856,9 @@ private:
         if (w.said == Said::Ready) {
             need(p.onGround && outsideM(place, r, me()) <= 100, "not at that runway");
             readyRunway_ = r;
+            landedS_ = -1;  // this call begins a departure: a stop no longer ends the contact
         }
+        if (w.said == Said::GoingAround) newApproach();  // ends the clearance and what was told
         if (w.said == Said::Option) option_ = true;
         if (w.said == Said::Leaving) leavingS_ = t;
         if (w.at.where == Where::Miles) {
@@ -837,7 +895,12 @@ private:
         bool answer = false;
         if (pending_.call != PlayerCall::None && pending_.lineS >= 0) {
             answer = true;
-            if (w.said == Said::Roger && pending_.call != PlayerCall::GoingAround) ++figures.rogers;
+            ++figures.answers;
+            // Nothing else stood within 8 s of these calls; LEAVING and GOING AROUND are
+            // answered so anyway.
+            if (w.said == Said::Roger && pending_.call != PlayerCall::GoingAround &&
+                pending_.call != PlayerCall::Leaving)
+                ++figures.rogers;
             need(t >= pending_.callEndS + 1 - 0.05, "answers within 1 s of the call");
             need(t <= pending_.callEndS + 15, "answers more than 15 s after the call");
             pending_ = {};
@@ -937,10 +1000,12 @@ private:
             need(state_.player.onGround && outsideM(place, r, me()) <= 100,
                  "cleared for takeoff, and not at the runway");
             need(state_.player.gsKt < 10, "cleared for takeoff while moving");
-            need(!occupied(place, r, 0), "cleared for takeoff, somebody is on the runway");
+            need(!inTheWay(place, r), "cleared for takeoff, somebody is on the runway");
             need(!starting(place, r), "cleared for takeoff, somebody is rolling");
             need(!onFinalWithin(place, r, 2.5, 80), "cleared for takeoff, somebody on final");
             need(suits(place, r), "cleared from a runway the type cannot use");
+            need(aheadFt(place, r) >= type_.minRunwayFt - 10,
+                 "cleared with too little runway ahead");
             cleared_ = {true, ident};
             takeoff_ = {};
             takeoff_.on = true;
@@ -971,7 +1036,8 @@ private:
             break;
         case Said::Unable: {
             const Runway& way = airport(place).runways[static_cast<size_t>(r)];
-            need(w.notPaved ? type_.hardRunwayOnly && !way.hard : way.lengthFt < type_.minRunwayFt,
+            const double leftFt = state_.player.onGround ? aheadFt(place, r) : way.lengthFt;
+            need(w.notPaved ? type_.hardRunwayOnly && !way.hard : leftFt < type_.minRunwayFt,
                  w.notPaved ? "NOT PAVED is not so" : "TOO SHORT is not so");
             break;
         }
@@ -1021,7 +1087,7 @@ private:
         wentAround_ = false;
         lined_ = -1;
         freeLandS_ = freeTakeoffS_ = 0;
-        owedLand_ = owedTakeoff_ = false;
+        owedLand_ = owedTakeoff_ = sideStep_ = false;
         if (land_.on) ++figures.landVoid;
         land_.on = false;
     }
@@ -1069,7 +1135,10 @@ private:
             lining_ = r;
             liningS_ = t;
         } else if (t - liningS_ >= 2 && r != lined_) {
+            // A side-step of a cleared player: the other clearance is owed at once.
+            const bool stepped = lined_ >= 0 && cleared_.on && r >= 0;
             if (lined_ >= 0) newApproach();
+            sideStep_ = stepped;
             lined_ = r;
         }
         bool near = !p.onGround;
@@ -1172,13 +1241,15 @@ private:
     void lookAtPress(const truth::State& s) {
         const double t = s.simTimeS;
         if (pending_.call == PlayerCall::None) return;
-        const bool unsaid = pending_.lineS < 0 && t - pending_.atS > 11;
-        if (!unsaid && t - pending_.atS <= 25) return;
-        if (quietS_ >= pending_.atS || events_ != pending_.events)
+        // A press waits 20 s for its turn, and is rightly dropped when the frequency had none.
+        const bool unsaid = pending_.lineS < 0 && t - pending_.atS > 21;
+        if (!unsaid && !(pending_.lineS >= 0 && t - pending_.callEndS > 20)) return;
+        if (quietS_ >= pending_.atS || events_ != pending_.events ||
+            (unsaid && busyS_ + 1 >= pending_.atS + 20))
             ++figures.pressesExcused;
         else
             object(t, "press at t=" + std::to_string(pending_.atS),
-                   unsaid ? "the call was never made" : "no answer within 25 s");
+                   unsaid ? "the call was never made" : "no answer within 20 s");
         pending_ = {};
     }
 
@@ -1205,15 +1276,17 @@ private:
                    !onFinalWithin(place, r, o.dNm() + 1, 0);
         }
         freeLandS_ = !free ? 0 : talk ? freeLandS_ : freeLandS_ + kTrafficTickS;
-        if (freeLandS_ >= 15 && !owedLand_) {
+        // 3 s of the intent and 2 of certainty, 2 of which the side-step has had.
+        if (freeLandS_ >= (sideStep_ ? 3.5 : 15) && !owedLand_) {
             owedLand_ = true;
             object(t, "lined up and the runway free", "the clearance to land is owed");
         }
         // For takeoff, after READY.
         const int w = readyRunway_;
         free = w >= 0 && !cleared_.on && p.onGround && p.gsKt < 1 && suits(place, w) &&
-               outsideM(place, w, me()) <= 90 && !occupied(place, w, 15) && !starting(place, w) &&
-               !onFinalWithin(place, w, 4, 150) && !departing(place, w);
+               aheadFt(place, w) >= type_.minRunwayFt + 50 && outsideM(place, w, me()) <= 90 &&
+               !occupied(place, w, 15) && !starting(place, w) && !onFinalWithin(place, w, 4, 150) &&
+               !bookedWithin(place, w, 4, 150) && !departing(place, w);
         freeTakeoffS_ = !free ? 0 : talk ? freeTakeoffS_ : freeTakeoffS_ + kTrafficTickS;
         if (freeTakeoffS_ >= 15 && !owedTakeoff_) {
             owedTakeoff_ = true;
@@ -1230,6 +1303,9 @@ private:
     std::array<truth::Craft, kMaxTraffic> before_{};
     std::vector<int> inUseBefore_;
     std::map<std::pair<std::uint32_t, int>, double> leftS_;  // an aircraft off a runway, when
+    // By place and runway: when it was last the nearest of the finals, plus 1; 0: never.
+    std::vector<std::array<double, kMaxRunwayEnds>> nearestS_;
+    bool sideStep_ = false;
     std::map<std::string, unsigned> told_;  // what was said in this approach: calls by then
 
     Press pending_;
@@ -2863,7 +2939,7 @@ TEST_CASE("tower flights: the checker accepts true rows") {
         m.say(kMe + "ROGER");
         m.run(2);
         CHECK_FINE(m);
-        CHECK(m.checker->figures.rogers == 1);
+        CHECK(m.checker->figures.rogers == 0);  // LEAVING is answered so anyway
         CHECK(m.checker->contact() < 0);
     }
     {
@@ -2999,9 +3075,60 @@ TEST_CASE("tower flights: the checker objects to impossible rows") {
     goAround("not on final", 600, 200, true);
     goAround("below 100 ft", -100, 70, true);
     goAround("not on final", -5 * kNm, 1600, true);
+
+    // Card: for takeoff "what is left of it ahead" counts.
+    wrong("too little runway ahead", takeoff, "", [](Moment& m) { m.playerAt("28R", 2500, 0, 0); });
+    Moment shortOf;
+    shortOf.playerAt("28R", 2500, 0, 0);
+    shortOf.call(PlayerCall::Ready, "PORTLAND TOWER, SKYHAWK 52B, READY FOR DEPARTURE 28R");
+    shortOf.say(kMe + "UNABLE 28R, TOO SHORT", "ROGER, SKYHAWK 52B");
+    CHECK_FINE(shortOf);
+
+    // Card: rolling along a runway that does not conflict is in nobody's way where it crosses one
+    // that does; standing there is.
+    const auto crossing = [](double gsKt) {
+        auto m = std::make_unique<Moment>();
+        m->playerAt("28R", 60, 0, 0);
+        const int other = m->runway("28L"), crossed = m->runway("03");
+        double atM = 0;
+        for (double x = 0; x < 2700; x += 5) {
+            const LatLon q = m->f.rw.at(other, x, 0);
+            const RunwayPos on = m->f.rw.position(crossed, q.latDeg, q.lonDeg);
+            if (std::fabs(on.rightM) < 5) atM = x;
+        }
+        REQUIRE(atM > 0);
+        m->put(0, "SKYHAWK", "28L", atM, 0, gsKt, FlowPhase::Rolling);
+        m->call(PlayerCall::Ready, "PORTLAND TOWER, SKYHAWK 52B, READY FOR DEPARTURE 28R");
+        m->say(kMe + "28R CLEARED FOR TAKEOFF, WIND 280/10",
+               "CLEARED FOR TAKEOFF 28R, SKYHAWK 52B");
+        return m;
+    };
+    CHECK_FALSE(crossing(60)->objects("on the runway"));
+    CHECK(crossing(0)->objects("on the runway"));
 }
 
 TEST_CASE("tower flights: the checker objects to repeats, the unasked and bad timing") {
+    {
+        Moment m;  // nothing to say for 8 s: ROGER, and counted
+        m.call();
+        m.say(kMe + "ROGER");
+        CHECK_FINE(m);
+        CHECK(m.checker->figures.answers == 1);
+        CHECK(m.checker->figures.rogers == 1);
+    }
+    {
+        // Card: "Of parallel runways the player is lined up with the one whose centerline is
+        // nearest": after a side-step the other clearance is owed within 3 s and 2 s more.
+        Moment m;
+        m.call();
+        m.land();
+        m.run(5);
+        m.playerAt("28L", -4 * kNm, Moment::pathFt(-4 * kNm), 90);
+        m.run(4);
+        CHECK_FINE(m);
+        m.run(4);
+        CHECK_OBJECTS(m, "clearance to land is owed");
+    }
     {
         Moment m;
         m.call();
@@ -3176,6 +3303,8 @@ TEST_CASE("tower flights: the checker watches the promises and asks for what is 
         Moment m;
         m.press(PlayerCall::Inbound);
         m.run(12);
+        CHECK_FINE(m);  // it may wait 20 s for its turn
+        m.run(10);
         CHECK_OBJECTS(m, "never made");
         Moment quiet;
         quiet.press(PlayerCall::Inbound);
@@ -3188,7 +3317,7 @@ TEST_CASE("tower flights: the checker watches the promises and asks for what is 
         Moment unanswered;
         unanswered.call();
         unanswered.run(25);
-        CHECK_OBJECTS(unanswered, "no answer within 25 s");
+        CHECK_OBJECTS(unanswered, "no answer within 20 s");
     }
     {
         Moment m;  // lined up with a free runway and nothing is said
@@ -3269,17 +3398,19 @@ TEST_CASE("tower flights: 100 flights that do the unexpected") {
     const auto n = [&](Said said) { return all.said[static_cast<size_t>(said)]; };
     std::printf(
         "tower flights: %d flights, %.0f min, %u presses of %u meant; said:%s unread %u; "
-        "clearances %u, go-arounds %u, holds %u, ROGER alone %u; takeoff promises %u (kept %u, "
+        "clearances %u, go-arounds %u, holds %u, %u answers, %u of them ROGER after 8 s "
+        "(%.1f %%); takeoff promises %u (kept %u, "
         "taxied off %u), "
         "landing %u (kept %u, left %u); near excuses: too late for GO AROUND %u, press %u, "
         "superseded %u, NUMBER one off %u; flew %u landings, %u takeoffs, %u go-arounds, %u "
         "orbits, %u other runways, %u times left, %u short finals with the runway taken; %.1f s\n",
         only > 0 ? 1 : 100, minutes, all.presses, done.wanted, kinds.c_str(), n(Said::Unread),
         n(Said::Land) + n(Said::LandOption) + n(Said::Takeoff), n(Said::GoAround), n(Said::Hold),
-        all.rogers, all.takeoffPromises, all.takeoffKept, all.takeoffVoid, all.landPromises,
-        all.landKept, all.landVoid, all.tooLate, all.pressesExcused, all.superseded,
-        all.numberAllowed, done.landings, done.takeoffs, done.goArounds, done.orbits,
-        done.otherRunway, done.left, done.blocked, secs);
+        all.answers, all.rogers, 100.0 * all.rogers / std::max(1u, all.answers),
+        all.takeoffPromises, all.takeoffKept, all.takeoffVoid, all.landPromises, all.landKept,
+        all.landVoid, all.tooLate, all.pressesExcused, all.superseded, all.numberAllowed,
+        done.landings, done.takeoffs, done.goArounds, done.orbits, done.otherRunway, done.left,
+        done.blocked, secs);
     if (envInt("FSIM_TOWER_TRACE", 0) != 0) {
         for (const auto* found : {&all.objections, &truthFound, &rulesFound})
             for (const std::string& o : *found) std::printf("OBJECTION %s\n", o.c_str());
