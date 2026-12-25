@@ -105,7 +105,7 @@ struct Pattern {
     std::regex re;
     int rwA, rwB, side, number;  // capture groups, 0: none
 };
-const std::vector<Pattern>& patterns() {
+inline const std::vector<Pattern>& patterns() {
     static const std::vector<Pattern> all = [] {
         const std::string r = "(\\d{1,2}[LCR]?)", rw = "(?:RUNWAY )?" + r,
                           around = "(?:(?:RUNWAY )?" + r + " )?", after = "(?: " + rw + ")?",
@@ -129,14 +129,16 @@ const std::vector<Pattern>& patterns() {
             {Phrase::GoingAround, re("GOING AROUND" + after), 1, 0, 0, 0},
             {Phrase::Exit, re("EXIT " + rw + "(?: WHEN ABLE)?"), 1, 0, 0, 0},
             {Phrase::ClearOf, re("CLEAR OF " + rw), 1, 0, 0, 0},
-            {Phrase::PlayerFinal, re("([A-Z][A-Z ]*) ON FINAL"), 0, 0, 0, 0},
-            {Phrase::PlayerRunway, re("([A-Z][A-Z ]*) ON RUNWAY"), 0, 0, 0, 0}};
+            // A9: the type may end in its number, "BOEING 737".
+            {Phrase::PlayerFinal, re("([A-Z][A-Z ]*(?: \\d{3})?) ON FINAL"), 0, 0, 0, 0},
+            {Phrase::PlayerRunway, re("([A-Z][A-Z ]*(?: \\d{3})?) ON RUNWAY"), 0, 0, 0, 0}};
     }();
     return all;
 }
 
 // Every part between commas has to be understood: what isn't read can't be checked.
-Words readWords(const std::array<std::string, 2>& rows, const std::vector<std::string>& names) {
+inline Words readWords(const std::array<std::string, 2>& rows,
+                       const std::vector<std::string>& names) {
     static const std::regex station("(.+) (TOWER|TRAFFIC)"), runway("RUNWAY (\\d{1,2}[LCR]?)"),
         exiting("EXITING (\\d{1,2}[LCR]?)"), option("CLEARED OPTION (\\d{1,2}[LCR]?)"),
         callSign("[A-Z0-9 -]*\\d[A-Z0-9 -]*");
@@ -256,7 +258,7 @@ struct Place {
     bool tower = false;
 };
 
-TrafficPose poseOf(const PlayerView& p) {
+inline TrafficPose poseOf(const PlayerView& p) {
     TrafficPose q;
     q.latDeg = p.latDeg;
     q.lonDeg = p.lonDeg;
@@ -1166,8 +1168,8 @@ struct Site {
     double minutes = 0;
 };
 
-Airport& addAirport(VectorNavDb& db, const char* ident, const LatLon& where, AirportType type,
-                    const char* name) {
+inline Airport& addAirport(VectorNavDb& db, const char* ident, const LatLon& where,
+                           AirportType type, const char* name) {
     db.add(ident, where, type);
     Airport& a = db.airports.back();
     a.name = name;
@@ -1175,13 +1177,13 @@ Airport& addAirport(VectorNavDb& db, const char* ident, const LatLon& where, Air
     return a;
 }
 
-void addStrip(VectorNavDb& db, const LatLon& where) {
+inline void addStrip(VectorNavDb& db, const LatLon& where) {
     Airport& a = addAirport(db, "STRP", where, AirportType::Small, "North Bend Municipal");
     addRunwayAt(a, 0, 0, 130, 4500, "13", "31");
     a.ops.rightTraffic = {"31"};
 }
 
-void addPartTime(VectorNavDb& db, const LatLon& where) {
+inline void addPartTime(VectorNavDb& db, const LatLon& where) {
     Airport& a = addAirport(db, "PART", where, AirportType::Medium, "Portland-Hillsboro Airport");
     addRunwayAt(a, 0, 0, 130, 6600, "13R", "31L");
     addRunwayAt(a, 305 * std::cos(degToRad(40)), 305 * std::sin(degToRad(40)), 130, 4000, "13L",
@@ -1190,7 +1192,7 @@ void addPartTime(VectorNavDb& db, const LatLon& where) {
 }
 
 // Tower hours "HHMM-HHMM" from minutes after local midnight; the sim begins at local noon.
-void setHours(Place& p, Airport& a, int openMin, int closeMin) {
+inline void setHours(Place& p, Airport& a, int openMin, int closeMin) {
     char text[32];
     std::snprintf(text, sizeof text, "%02d%02d-%02d%02d", openMin / 60, openMin % 60, closeMin / 60,
                   closeMin % 60);
@@ -1204,7 +1206,7 @@ enum class SiteKind { Strip, Large, PartTime, Two, Taxi };
 constexpr SiteKind kSites[] = {SiteKind::Strip, SiteKind::Large, SiteKind::PartTime, SiteKind::Two,
                                SiteKind::Taxi};
 
-std::unique_ptr<Site> makeSite(SiteKind kind, std::uint32_t seed) {
+inline std::unique_ptr<Site> makeSite(SiteKind kind, std::uint32_t seed) {
     auto site = std::make_unique<Site>();
     VectorNavDb& db = site->db;
     const bool odd = seed % 2 != 0;
