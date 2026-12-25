@@ -6,6 +6,7 @@
 
 #include "core/Log.h"
 #include "core/Units.h"
+#include "world/PositionHash.h"
 
 namespace fsim::world {
 namespace {
@@ -29,28 +30,12 @@ constexpr Rgb kOtherRgb{0.55f, 0.55f, 0.55f};
 
 // ---- hash --------------------------------------------------------------------------------------
 
-std::uint64_t mix64(std::uint64_t z) {  // splitmix64's finalizer
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-    return z ^ (z >> 31);
+// The obstacle's sequence, from its position to 1e-6 degrees.
+PositionHash hashOf(const Obstacle& o, std::uint64_t salt) {
+    const auto lat = static_cast<std::uint64_t>(std::llround(o.latDeg * 1e6));
+    const auto lon = static_cast<std::uint64_t>(std::llround(o.lonDeg * 1e6));
+    return {lat, lon, salt};
 }
-
-// Values 0..1 from the position, to 1e-6 degrees. Integers only, so every platform agrees.
-class PositionHash {
-public:
-    PositionHash(const Obstacle& o, std::uint64_t salt) {
-        const auto lat = static_cast<std::uint64_t>(std::llround(o.latDeg * 1e6));
-        const auto lon = static_cast<std::uint64_t>(std::llround(o.lonDeg * 1e6));
-        state_ = mix64(mix64(lat + salt) + lon);
-    }
-    double next() {
-        state_ += 0x9E3779B97F4A7C15ULL;
-        return static_cast<double>(mix64(state_) >> 11) * 0x1p-53;
-    }
-
-private:
-    std::uint64_t state_ = 0;
-};
 
 // ---- vectors: x east, y north, z up ------------------------------------------------------------
 
@@ -526,7 +511,7 @@ bool partTouched(const LandmarkPart& p, const traffic::Capsule& c) {
 }  // namespace
 
 LandmarkShape landmarkShape(const Obstacle& o) {
-    PositionHash hash(o, 0);
+    PositionHash hash = hashOf(o, 0);
     const double h = std::max(ftToM(o.heightAglFt), kMinHeightM);
     LandmarkShape s;
     s.heightM = static_cast<float>(h);
@@ -632,7 +617,7 @@ LandmarkLighting landmarkLighting(const Obstacle& o, const LandmarkShape& shape)
     // FAA practice: a structure over 200 ft is lit; over 350 ft, a mast or stack halfway up too.
     constexpr float kLitHeightM = 61, kMidLightHeightM = 107;
     LandmarkLighting out;
-    PositionHash hash(o, 1);
+    PositionHash hash = hashOf(o, 1);
     const auto phase = static_cast<float>(hash.next());
     const bool tall = shape.heightM >= kLitHeightM;
     const LandmarkLightMode red = tall ? LandmarkLightMode::RedBlink : LandmarkLightMode::RedSteady;
