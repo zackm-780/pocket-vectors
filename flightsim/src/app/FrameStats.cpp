@@ -11,6 +11,7 @@ const char* perfPassName(PerfPass p) {
     case PerfPass::Terrain: return "terrain";
     case PerfPass::Airports: return "airports";
     case PerfPass::Landmarks: return "marks";  // short, for the table's columns
+    case PerfPass::City: return "city";
     case PerfPass::Clouds: return "clouds";
     case PerfPass::Model: return "model";
     case PerfPass::Overlay: return "overlay";

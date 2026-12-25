@@ -12,6 +12,7 @@ RenderQuality renderQualityFor(GraphicsQuality quality) {
         rq.landmarkRangeM = 10000;
         rq.landmarkKinds = world::kBasicLandmarks;
         rq.precipDrops = 0;  // W10
+        rq.cityRangeM = 0;   // W9c
         break;
     case GraphicsQuality::Med: break;
     case GraphicsQuality::High:
