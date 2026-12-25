@@ -1255,11 +1255,9 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
             // A9: the list while the button is held, at every declutter level, in the chase view
             // and over the map. Its own batch, so its plate covers the HUD strokes beneath.
             if (radioButton.listOpen() && !menu.active() && !opt.glyphSheet) {
-                const int field = sim.radio().station();
-                const char* station = field >= 0 ? sim.radio().watch().field(field).name : "";
                 hud2d.begin(w, h);
-                drawRadioList(hud2d, sim.radio().playerCalls(), station,
-                              hudBaseColor(hudOptions.color));
+                const traffic::PlayerCalls& calls = sim.radio().playerCalls();
+                drawRadioList(hud2d, calls, calls.station, hudBaseColor(hudOptions.color));
                 hud2d.end();
                 hudDraws += hud2d.stats().drawCalls;
             }
