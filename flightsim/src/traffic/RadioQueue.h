@@ -4,6 +4,7 @@
 // keeps quiet when it should, and has the exchange on the screen and the last ten. Simulation owns
 // one Radio and ticks it after the traffic.
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string_view>
@@ -64,7 +65,7 @@ public:
               const RadioCallKind* only = nullptr) {
         dropOld(nowS, silent);
         static constexpr RadioCallKind kGoAround = RadioCallKind::GoAround;
-        if (silent || !underLimit(nowS)) return false;
+        if (silent || nowS < minuteFreeS() - kRadioEpsS) return false;
         if (nowS < freeS_ - kRadioEpsS) {  // the gap
             if (nowS < goAroundFreeS_ - kRadioEpsS) return false;
             only = &kGoAround;
@@ -78,14 +79,13 @@ public:
         }
         return false;
     }
-    // A9: a call of this kind waits that could be said, but for the gap after the last one: not
-    // too old, its aircraft not talked about lately, the minute's limit not reached, and true.
+    // A9: a call of this kind waits that is still true and whose turn can come before it is too
+    // old: the limits for its aircraft and for a minute end in time (the gap is not counted).
     template <class StillTrue>
     bool holds(RadioCallKind kind, double nowS, StillTrue&& stillTrue) const {
-        if (!underLimit(nowS)) return false;
         for (int i = 0; i < count_; ++i) {
             const Waiting& w = waiting_[static_cast<std::size_t>(i)];
-            if (w.call.kind == kind && !old(w, nowS) && !lately(w, nowS) && stillTrue(w.call))
+            if (w.call.kind == kind && !old(w, std::max(nowS, allowedS(w))) && stillTrue(w.call))
                 return true;
         }
         return false;
@@ -107,8 +107,10 @@ private:
     };
     void dropOld(double nowS, bool silent);
     static bool old(const Waiting& w, double nowS);
-    bool lately(const Waiting& w, double nowS) const;  // its aircraft was talked about
-    bool underLimit(double nowS) const;                // of exchanges in a minute
+    // From when the limits let it be said: for its aircraft, and of exchanges in a minute.
+    double aircraftFreeS(const Waiting& w) const;
+    double minuteFreeS() const;
+    double allowedS(const Waiting& w) const { return std::max(aircraftFreeS(w), minuteFreeS()); }
     // The first whose aircraft may be talked about, -1: none.
     int pick(double nowS, const RadioCallKind* only) const;
     void take(int i);

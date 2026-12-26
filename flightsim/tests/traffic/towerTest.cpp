@@ -1636,6 +1636,18 @@ TEST_CASE("tower: a go-around of the traffic goes before an unasked clearance") 
     }
 }
 
+// The arrival was talked about a moment ago, so its go-around has to wait for that too.
+TEST_CASE("tower: a go-around waiting for its aircraft's turn goes before an unasked clearance") {
+    const std::vector<Line> said = breakOff(3.9, 3);
+    const Line* go = firstOf(said, K::GoAround);
+    const Line* land = firstOf(said, K::TowerLand);
+    REQUIRE(go != nullptr);
+    REQUIRE(land != nullptr);
+    CHECK(go->t > go->call.eventS + 3);  // it did wait
+    CHECK(go->t < land->t);
+    goesFirst(said);
+}
+
 TEST_CASE("tower: its own GO AROUND to the player goes before the traffic's") {
     for (const double arrivalNm : {1.9, 1.5}) {
         for (const double onRunwayS : {0.0, 1.0, 2.0}) {
@@ -1675,13 +1687,45 @@ TEST_CASE("tower: only a go-around that could be said holds anything back") {
     RadioCall out;
     CHECK_FALSE(q.next(106, false, yes, out));  // after a traffic call the gap holds for it too
     CHECK(q.next(107, false, yes, out));
-    // Its aircraft was talked about lately, or the minute is full: it cannot be said.
+    // Its aircraft was talked about lately, or the minute is full, until it is too old.
     q.begin(out, 107, 3);
     q.add(call(K::GoAround, 2), 0, 110);
     CHECK_FALSE(q.holds(K::GoAround, 111, yes));
     for (std::uint32_t id = 3; id < 6; ++id) q.begin(call(K::Final, id), 111, 1);
     q.add(call(K::GoAround, 9), 0, 112);
     CHECK_FALSE(q.holds(K::GoAround, 113, yes));
+}
+
+TEST_CASE("tower: a go-around waiting for a limit holds when the limit ends in time") {
+    const auto yes = [](const RadioCall&) { return true; };
+    const auto call = [](K kind, std::uint32_t id) {
+        RadioCall c;
+        c.kind = kind;
+        c.aircraftId = id;
+        return c;
+    };
+    // Cleared at 33.5, breaking off at 47.6: it may be talked about again from 53.5.
+    for (const double clearedS : {33.5, 38.0}) {
+        CAPTURE(clearedS);
+        const bool inTime = clearedS < 37;
+        RadioQueue q;
+        q.begin(call(K::ClearedToLand, 2), clearedS, 3);
+        q.add(call(K::GoAround, 2), 0, 47.6);
+        CHECK(q.holds(K::GoAround, 47.6, yes) == inTime);
+        CHECK(q.holds(K::GoAround, 52.4, yes) == inTime);
+        RadioCall out;
+        CHECK_FALSE(q.next(53.4, false, yes, out));
+        CHECK(q.next(53.5, false, yes, out) == inTime);
+    }
+    // The limit for a minute in the same way: it ends at 60.
+    for (const double aroundS : {52.0, 45.0}) {
+        CAPTURE(aroundS);
+        RadioQueue q;
+        for (std::uint32_t id = 1; id <= kRadioPerMinute; ++id)
+            q.begin(call(K::Final, id), 10.0 * (id - 1), 1);
+        q.add(call(K::GoAround, 9), 0, aroundS);
+        CHECK(q.holds(K::GoAround, aroundS, yes) == (aroundS > 50));
+    }
 }
 
 // ---- inside the simulation ----------------------------------------------------------------------

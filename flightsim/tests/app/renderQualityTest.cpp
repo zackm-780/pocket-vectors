@@ -51,6 +51,15 @@ TEST_CASE("render quality: LOW draws only buildings and masts, within 10 km") {
     }
 }
 
+TEST_CASE("render quality: LOW has no city blocks, MED and HIGH to 4 km") {
+    CHECK(renderQualityFor(GraphicsQuality::Low).cityRangeM == 0);
+    for (const GraphicsQuality q : {GraphicsQuality::Med, GraphicsQuality::High}) {
+        const RenderQuality rq = renderQualityFor(q);
+        CHECK(rq.cityRangeM == 4000);
+        CHECK(rq.cityFullDetailM == 600);
+    }
+}
+
 TEST_CASE("render quality: applying keeps the other terrain fields") {
     world::TerrainRenderConfig tc;
     tc.seaDisc = false;

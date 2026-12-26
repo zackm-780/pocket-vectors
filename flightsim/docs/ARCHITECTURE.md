@@ -42,7 +42,7 @@ flightsim/
     sim/                            FlightModel (JSBSim), profiles, ground callback F1, F3
     world/terrain/                  tile IO, cache, TerrainService                  W1
     world/                          TerrainRenderer, SkyRenderer, AirportRenderer,  W2, W4, W5, W9a,
-                                    ObstacleDb, Landmarks                           W9b
+                                    ObstacleDb, Landmarks, CityBlocks               W9b, W9c
     nav/                            NavDatabase, FlightPlan, FMS IO, procedures,    N2, N3, N4, N5
                                     Navigator, ApproachBuilder, MagVar
     autopilot/                      Autopilot, FlightDirector, AutoThrottle         N6
@@ -82,7 +82,7 @@ loop:
           accumulatorS -= kSimDtS
       navState = navigator.update(aircraftState, dtS)
   terrain.update(cameraGeo)                               // schedule loads, publish finished tiles
-  render: sky → terrain → airports → landmarks → HUD → UI/map overlays → swap
+  render: sky → terrain → city blocks → airports → landmarks → HUD → UI/map overlays → swap
 ```
 
 - **Main thread:** input, sim, nav, autopilot and **all GL calls**.
@@ -93,9 +93,9 @@ loop:
   may set `sim_hz = 60` (validate ground handling first).
 - Pause stops the accumulator. Menus and the map can open while paused.
 - **Frame timing (X3):** `app/FrameStats` gets one record per frame: the CPU time of each pass
-  (update, terrain, airports, landmarks, clouds, model, overlay, HUD, swap; SDL's performance
-  counter), the view and the cloud state. It writes the log lines and session tables described in
-  DEVICE.md §6.
+  (update, terrain, airports, landmarks, city, clouds, model, overlay, HUD, swap; SDL's
+  performance counter), the view and the cloud state. It writes the log lines and session tables
+  described in DEVICE.md §6.
   `perf_gpu_sync` adds a `glFinish` after each pass. `graphics_quality` (`app/RenderQuality`) sets
   the terrain LOD, the uploads per frame and the terrain detail noise, live from the settings menu.
 
@@ -463,12 +463,12 @@ struct ActionState {
   (`#version 100` + `precision mediump float;` on ES, `#version 120` + empty precision macros on
   desktop). Optional extensions (MSAA, 32-bit indices, anisotropy) are queried at runtime and
   must have fallbacks. Use 16-bit indices for meshes ≤ 65,535 vertices.
-- **Pass order:** sky (full-screen gradient using the inverse view-projection) → terrain → airports
-  (runway surface, then markings with polygon offset, then lights as point sprites) → landmarks
-  (W9b, below) → traffic (A2) → cloud layers (W7, blended, no depth writes, at most three draws
-  including the in-cloud fade) →
-  external aircraft model in the chase view (V1, one draw, depth tested, back faces culled) → world
-  overlays (W6, so they show through clouds) → HUD (2D, depth off) → UI and map overlays.
+- **Pass order:** sky (full-screen gradient using the inverse view-projection) → terrain → city
+  blocks (W9c, below) → airports (runway surface, then markings with polygon offset, then lights as
+  point sprites) → landmarks (W9b, below) → traffic (A2) → cloud layers (W7, blended, no depth
+  writes, at most three draws including the in-cloud fade) → external aircraft model in the chase
+  view (V1, one draw, depth tested, back faces culled) → world overlays (W6, so they show through
+  clouds) → HUD (2D, depth off) → UI and map overlays.
 - **Landmarks (W9b):** towers, buildings and wind turbines from `obstacles.csv` (DATA §5.12).
   `world/LandmarkMesh` (pure) turns an obstacle into a few prisms and bars; the meshes and the
   collision test both use them, so what is drawn is what is solid. `world/Landmarks` keeps one static
@@ -477,6 +477,14 @@ struct ActionState {
   12,000 triangles, nearest first; a landmark less than 3 px high sinks into the ground in the vertex
   shader, so nothing pops. All lights are one point draw that blinks in the shader. LOW: buildings and
   masts within 10 km, and only those are solid.
+- **City blocks (W9c):** low boxes of 2 to 4 storeys on the ground that the land cover calls Urban,
+  made up from a hash of the position. `world/CityMesh` (pure) places them, clear of runways,
+  taxiways, aprons and approaches; `world/CityBlocks` keeps one static mesh per level-13 terrain
+  tile (built within 4 km, one a frame at most, below 3,500 ft AGL) and draws at most 8,000
+  triangles and 24 tiles, nearest first, each a prefix of its boxes, so there are fewer far away. A
+  box sinks into the ground in the vertex shader at the end of its distance, and all of them from
+  2,500 to 3,000 ft AGL. Drawn before the airports, whose lights write no depth, so that a box
+  behind a light cannot paint over it. The boxes are not solid. LOW: none.
 - **Textures:** one, the W7 cloud coverage map (128 x 128 luminance, mip chain built on the CPU).
   Everything else is untextured.
 - **Projection:** vertical FOV setting (default 55°), near 0.5 m, far = max(40 km, horizon distance

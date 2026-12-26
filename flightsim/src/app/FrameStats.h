@@ -18,9 +18,21 @@ namespace fsim {
 
 // "update" is everything before the 3D view: input, menus, the flight model, GPWS, audio and the
 // terrain tile requests. "terrain" is the clear, the sky and the terrain. "marks" (Landmarks) is
-// the landmarks, W9b: building their cells and drawing them.
-enum class PerfPass { Update, Terrain, Airports, Landmarks, Clouds, Model, Overlay, Hud, Swap };
-constexpr int kPerfPassCount = 9;
+// the landmarks, W9b: building their cells and drawing them. "city" is W9c: building and drawing
+// the city blocks.
+enum class PerfPass {
+    Update,
+    Terrain,
+    Airports,
+    Landmarks,
+    City,
+    Clouds,
+    Model,
+    Overlay,
+    Hud,
+    Swap
+};
+constexpr int kPerfPassCount = 10;
 const char* perfPassName(PerfPass p);
 
 enum class PerfScene { Cockpit, Chase, Map, Menu };
@@ -36,7 +48,8 @@ struct PerfFrame {
     PerfScene scene = PerfScene::Cockpit;
     PerfSky sky = PerfSky::Clear;
     int terrainTriangles = 0;
-    int drawCalls = 0;  // terrain, airports (X3c), landmarks, clouds, the model, overlays, the HUD
+    // terrain, airports (X3c), landmarks, city, clouds, the model, overlays, the HUD
+    int drawCalls = 0;
     void setPass(PerfPass p, double ms) { passMs[static_cast<int>(p)] = ms; }
 };
 

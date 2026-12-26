@@ -66,6 +66,7 @@
 #include "world/AirportGeometry.h"         // W5
 #include "world/AirportRenderer.h"         // W5
 #include "world/Atmosphere.h"              // W4
+#include "world/CityBlocks.h"              // W9c
 #include "world/Clouds.h"                  // W7
 #include "world/ExternalView.h"            // V1
 #include "world/Landmarks.h"               // W9b
@@ -368,6 +369,15 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         LOG_WARN("landmarks: shader failed; none are drawn or solid");
         sim.setObstacles(nullptr);
     }
+    // W9c: low made-up boxes on built-up ground; drawn only, not solid.
+    world::CityBlocks city(window.gl(), window.flavor());
+    const bool cityOk = city.init();
+    if (cityOk) {
+        city.setTerrain(&sim.terrain());
+        city.setNavDatabase(&sim.navDb());
+    } else {
+        LOG_WARN("city: shader failed; no city blocks are drawn");
+    }
     // X3: the graphics_quality preset (the FSIM_W2_PX_PER_CELL hook still wins for the LOD).
     GraphicsQuality appliedQuality = settings.graphicsQuality;
     auto applyGraphicsQuality = [&]() {
@@ -376,6 +386,11 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         if (landmarksOk) {  // W9b: what is not drawn is not solid
             landmarks.setConfig({rq.landmarkRangeM, rq.landmarkKinds});
             sim.setObstacles(&obstacles, rq.landmarkKinds);
+        }
+        if (cityOk) {  // W9c
+            world::CityConfig cc;
+            cc.detail = {rq.cityRangeM, rq.cityFullDetailM};
+            city.setConfig(cc);
         }
         if (!terrainRenderer) return;
         world::TerrainRenderConfig tc = terrainRenderer->config();
@@ -1108,9 +1123,14 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
         passEnd(PerfPass::Update);  // X3
         renderer.render(camera, w, h);
         passEnd(PerfPass::Terrain);
+        const bool cloudsOn = state != AppState::Menu && !mapShown;
+        if (cityOk && cloudsOn)  // W9c: before the airports, whose lights write no depth
+            city.render(camera, atmosphere);
+        else
+            city.clearFrame();
+        passEnd(PerfPass::City);
         airports.render(camera, w, h, lightClockS);  // W5: after the ground; U4: flashers at 1x
         passEnd(PerfPass::Airports);
-        const bool cloudsOn = state != AppState::Menu && !mapShown;
         if (cloudsOn)  // W9b: before the traffic and the clouds, which cover them
             landmarks.render(camera, h, atmosphere, lightClockS);
         else
@@ -1278,6 +1298,8 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
             printSummary(sim, sim.aircraft().simTimeS);
             if (terrainRenderer) LOG_INFO("%s", terrainRenderer->stats().summary().c_str());  // W2
             if (!obstacles.empty()) LOG_INFO("%s", landmarks.stats().summary().c_str());      // W9b
+            if (city.stats().tilesHeld > 0 || city.stats().drawnFrames > 0)                   // W9c
+                LOG_INFO("%s", city.stats().summary().c_str());
             break;
         }
         window.swap();
@@ -1304,6 +1326,8 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
             perf.terrainTriangles += trafficRenderer.stats().triangles;
             perf.drawCalls += landmarks.stats().drawCalls;  // W9b
             perf.terrainTriangles += landmarks.stats().triangles;
+            perf.drawCalls += city.stats().drawCalls;  // W9c
+            perf.terrainTriangles += city.stats().triangles;
             if (perfSkipFrames > 0) {
                 --perfSkipFrames;
             } else {
@@ -1334,6 +1358,8 @@ int runWindowed(Simulation& sim, const CliOptions& opt, const Paths& paths,
                 if (terrainRenderer)
                     LOG_INFO("%s", terrainRenderer->stats().summary().c_str());               // W2
                 if (!obstacles.empty()) LOG_INFO("%s", landmarks.stats().summary().c_str());  // W9b
+                if (city.stats().tilesHeld > 0 || city.stats().drawnFrames > 0)               // W9c
+                    LOG_INFO("%s", city.stats().summary().c_str());
             }
             shownPerf = frameStats.window();  // X3: the on-screen readout shows the last second
             frameStats.resetWindow();
