@@ -1024,6 +1024,7 @@ private:
         need(told == told_.end() || (answer && told->second != calls_),
              "the same again, and not asked for");
         told_[key] = calls_;
+        if (clearance) otherEnded(w.said, r, ident);
         if (cleared_.on && cleared_.runway == ident && !mayUnasked && !answer &&
             w.said != Said::Pattern && w.said != Said::Roger)
             no("takes the clearance back");
@@ -1071,7 +1072,6 @@ private:
                 need(ahead(place, r, std::max(0.0, o.dNm()), o.gsKt).sure == 0,
                      "no number, but somebody is ahead");
             cleared_ = {true, ident};
-            landSaid_ |= 1u << r;
             option_ = w.said == Said::LandOption;
             land_ = {};
             land_.on = true;
@@ -1171,12 +1171,32 @@ private:
             }
     }
 
+    // Card: "A clearance for another runway ends the one before: back on the first, the player is
+    // given it anew, without asking." So saying that one again is no repeat.
+    void otherEnded(Said said, int r, const std::string& ident) {
+        for (auto it = told_.begin(); it != told_.end();) {
+            const auto kind = static_cast<Said>(std::stoi(it->first));
+            const bool clearance =
+                kind == Said::Land || kind == Said::LandOption || kind == Said::Takeoff;
+            if (clearance && it->first.substr(it->first.find(' ') + 1) != ident)
+                it = told_.erase(it);
+            else
+                ++it;
+        }
+        if (takeoffFor_ >= 0 && takeoffFor_ != r) {
+            endedTakeoff_ |= 1u << takeoffFor_;
+            takeoffFor_ = -1;
+        }
+        endedTakeoff_ &= ~(1u << r);
+        if (said == Said::Takeoff) takeoffFor_ = r;
+    }
     void newApproach() {
         told_.clear();
         cleared_ = {};
         wentAround_ = false;
         lined_ = -1;
-        landSaid_ = 0;
+        takeoffFor_ = -1;
+        endedTakeoff_ = 0;
         freeLandS_ = freeTakeoffS_ = 0;
         owedLand_ = owedTakeoff_ = sideStep_ = false;
         if (land_.on) ++figures.landVoid;
@@ -1228,11 +1248,7 @@ private:
         } else if (t - liningS_ >= 2 && r != lined_) {
             // A side-step of a cleared player: the other clearance is owed at once.
             const bool stepped = lined_ >= 0 && cleared_.on && r >= 0;
-            if (lined_ >= 0) {
-                const unsigned said = landSaid_;  // the approach goes on
-                newApproach();
-                landSaid_ = said;
-            }
+            if (lined_ >= 0) newApproach();
             sideStep_ = stepped;
             lined_ = r;
         }
@@ -1362,10 +1378,7 @@ private:
         const int place = contact_;
         // To land.
         const int r = linedRunway(place);
-        // Card: "Said once for each approach or departure unless the player asks": back on a
-        // parallel it has been cleared for, nothing is owed.
-        bool free =
-            r >= 0 && !cleared_.on && !wentAround_ && suits(place, r) && (landSaid_ >> r & 1u) == 0;
+        bool free = r >= 0 && !cleared_.on && !wentAround_ && suits(place, r);
         if (free) {
             const Rel o = rel(place, r, me());
             free = o.dNm() >= 2 && o.dNm() <= 6 && std::fabs(o.offDeg) < 6 &&
@@ -1380,9 +1393,13 @@ private:
             owedLand_ = true;
             object(t, "lined up and the runway free", "the clearance to land is owed");
         }
-        // For takeoff, after READY.
-        const int w = readyRunway_;
-        free = w >= 0 && !cleared_.on && p.onGround && p.gsKt < 1 && suits(place, w) &&
+        // For takeoff, after READY; or back on a runway whose clearance another has ended.
+        int w = readyRunway_;
+        for (int j = 0; j < field(place).rw.count(); ++j)
+            if ((endedTakeoff_ >> j & 1u) != 0 && outsideM(place, j, me()) <= 90) w = j;
+        const bool has = w >= 0 && cleared_.on &&
+                         cleared_.runway == airport(place).runways[static_cast<size_t>(w)].ident;
+        free = w >= 0 && !has && p.onGround && p.gsKt < 1 && suits(place, w) &&
                aheadFt(place, w) >= type_.minRunwayFt + 50 && outsideM(place, w, me()) <= 90 &&
                !occupied(place, w, 15) && !starting(place, w) && !onFinalWithin(place, w, 4, 150) &&
                !bookedWithin(place, w, 4, 150) && !departing(place, w);
@@ -1411,7 +1428,8 @@ private:
     Press pending_;
     Promise takeoff_, land_;
     Cleared cleared_;
-    unsigned landSaid_ = 0;  // the runways cleared for landing in this approach, a bit each
+    int takeoffFor_ = -1;        // the runway of the takeoff clearance that stands
+    unsigned endedTakeoff_ = 0;  // those another clearance has ended, a bit each
     unsigned calls_ = 0, events_ = 0;
     int contact_ = -1, readyRunway_ = -1, lined_ = -1, lining_ = -1;
     double endingS_ = -1, landedS_ = -1, airborneS_ = -1, leavingS_ = -1;
@@ -3391,8 +3409,9 @@ TEST_CASE("tower flights: the checker objects to repeats, the unasked and bad ti
         m.run(4);
         CHECK_OBJECTS(m, "clearance to land is owed");
     }
-    {
-        // ... but not a second time, back on the first.
+    // Card: "A clearance for another runway ends the one before: back on the first, the player is
+    // given it anew, without asking."
+    for (const bool saysIt : {false, true}) {
         Moment m;
         m.call();
         m.land();
@@ -3401,10 +3420,40 @@ TEST_CASE("tower flights: the checker objects to repeats, the unasked and bad ti
         m.run(4);
         m.say("PORTLAND TOWER: SKYHAWK 52B, 28L CLEARED TO LAND, WIND 280/10",
               "CLEARED TO LAND 28L, SKYHAWK 52B");
-        m.run(5);
+        m.run(12);
         m.playerAt("28R", -4 * kNm, Moment::pathFt(-4 * kNm), 90);
+        m.run(4);
+        if (saysIt) m.land();  // no repeat
         m.run(20);
-        CHECK_FINE(m);
+        if (saysIt)
+            CHECK_FINE(m);
+        else
+            CHECK_OBJECTS(m, "clearance to land is owed");  // owed again
+    }
+    for (const bool saysIt : {false, true}) {
+        // The same for takeoff.
+        Moment m;
+        const auto holding = [&m](const char* ident) {
+            m.playerAt(ident, 60, 0, 0, 70);
+            m.run(1);
+        };
+        const auto cleared = [&m](const std::string& ident) {
+            m.say(kMe + ident + " CLEARED FOR TAKEOFF, WIND 280/10");
+            m.run(12);
+        };
+        for (const char* ident : {"28R", "28L"}) {
+            holding(ident);
+            m.call(PlayerCall::Ready,
+                   std::string("PORTLAND TOWER, SKYHAWK 52B, READY FOR DEPARTURE ") + ident);
+            cleared(ident);
+        }
+        holding("28R");
+        if (saysIt) cleared("28R");  // no repeat, and not asked for
+        m.run(20);
+        if (saysIt)
+            CHECK_FINE(m);
+        else
+            CHECK_OBJECTS(m, "takeoff clearance is owed");
     }
     {
         Moment m;
