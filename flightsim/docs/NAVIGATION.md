@@ -46,12 +46,14 @@ All geometry is **true** internally. Magnetic is used only for display and user 
   marks the first approach leg. Plans are built on a PC and copied to the SD card.
 
 ### 2.2 In-game planning (H5 UI, N3 logic)
-- **Quick plan:** origin airport and runway (current position by default) → destination airport,
-  cruise altitude (default from the profile), approach selection (§3.1). The route is direct (great
-  circle), with an optional "via navaids" mode that inserts VORs within 15 NM of the great circle
-  every ≤ 120 NM.
-- **Edit:** insert a waypoint (ident search with the on-screen keyboard; ambiguous idents are listed
-  with distance), delete, set an altitude constraint, **direct-to** any plan waypoint or any ident.
+- **Quick plan:** origin airport and runway (from the flight setup) → destination airport and
+  runway, approach selection (§3.1). The cruise altitude is the profile's (no screen changes it). The
+  route is direct (great circle). The planner also has a "via navaids" mode (VORs within 15 NM of the
+  great circle every ≤ 120 NM), but no screen turns it on.
+- **Edit** (in flight: pause menu, FLIGHT PLAN; §2.4): delete or activate a leg, or **direct-to** a
+  plan waypoint or a typed ident (airport, navaid or fix, with the on-screen keyboard; ambiguous
+  idents are listed with distance). `insertWaypoint` and `setAltConstraint` exist, but no screen
+  calls them.
 - **Approach selection:** list of available approaches for the destination runway: real (CIFP, US),
   then synthesized ILS / RNAV / visual. Choosing one replaces the plan tail after the last enroute
   waypoint with transition + final + missed legs. **N8:** then its transition: AUTO (the IAF
@@ -192,7 +194,8 @@ that appears twice (a missed approach back to the IAF) goes to the copy that was
 - When the MAP is passed airborne (AGL > 50 ft, or climbing), the navigator sequences into the missed
   legs, `NavState.phase = Missed`, and the HUD shows `MISSED APPR`. The AP lateral NAV follows if
   engaged. Vertical stays pilot or AP mode.
-- Re-entry: direct-to IF (L1+Select) to fly the approach again.
+- Re-entry: ACTIVATE APPROACH (pause menu, FLIGHT PLAN) goes direct to the IF to fly the approach
+  again.
 
 ### 3.5 Real procedures (N4, CIFP, US only)
 - Parsed offline into `procedures/{ICAO}.proc` (DATA §7). Runtime legs follow `fsim::LegType`.
@@ -227,11 +230,12 @@ that appears twice (a missed approach back to the IAF) goes to the copy that was
     switch GPS → LOC** when on the final approach course inbound and the LOC is valid (intercept
     angle < 45°), as GPS navigators do on ILS approaches.
   - `Vor` (v1: optional): direct to a VOR along a course with angular deviation (±10° full scale), radial
-    and DME. Plan waypoints that are VORs are still flown as GPS.
+    and DME. Plan waypoints that are VORs are still flown as GPS. No screen tunes a VOR yet
+    (`Navigator::tuneVor` is called only by tests), so the game never uses this source.
 - **Phases:** Departure → Enroute → Terminal → Approach → Missed, as in §2.3 and §3.4.
 - **Advisory VNAV:** for the next altitude constraint (or destination threshold + 50 ft), compute
-  the 3° path. `targetAltFt`, `requiredVsFpm = −gsKt × 101.27 × tan(3°)` (fpm), TOD distance in the
-  nav box, hollow VNAV diamond on the GS scale (scale ±250 ft).
+  the 3° path. `targetAltFt`, `requiredVsFpm = −gsKt × 101.27 × tan(3°)` (fpm), TOD distance
+  (`todDistNm`, computed but not drawn), hollow VNAV diamond on the GS scale (scale ±250 ft).
 - **Minimums:** from the active approach (§3.1). `distToThresholdNm` is used for RA/minimums callouts (X2).
 
 ### 4.1 Implementation notes (N5: `src/nav/Navigator*`, `src/nav/ApproachBuilder*`)
@@ -262,7 +266,7 @@ in each profile's `[autopilot]` section, with sane category defaults (piston / t
 
 | Layer | Modes | Law (sketch) |
 |---|---|---|
-| Lateral outer | ROL (hold bank, ≤ 6° → wings level), HDG, NAV (GPS), LOC | HDG: bankCmd = k·headingError, clamp ±25° (jet) / ±20° (light). NAV/LOC: intercept guidance = desired track + correction(xtk or angular deviation), max 45° intercept; LOC gains scale with distance to avoid S-turns near the threshold. |
+| Lateral outer | ROL (hold bank, ≤ 6° → wings level), HDG, NAV (GPS), LOC | HDG: bankCmd = k·headingError, clamp ±25° (jet) / ±20° (light). NAV/LOC: intercept guidance = desired track + correction(xtk or angular deviation), max intercept 45° NAV, 30° LOC; LOC gains scale with distance to avoid S-turns near the threshold. |
 | Lateral inner | n/a | Roll attitude PD → aileron. Turn coordination: rudder from yaw rate / lateral acceleration (or the auto-rudder assist). |
 | Vertical outer | PIT, ALT, ALT* (capture), VS, GS, FLC, GA (N7) | ALT capture starts when \|altErr\| < \|VS\|/6 (min 100 ft) and blends to hold. VS: pitch to hit the target VS. GS: pitch to track the glidepath (deviation → target VS = path VS + k·dev). |
 | Vertical inner | n/a | Pitch attitude PI → elevator. **AP-managed pitch trim** offloads sustained elevator into `elevTrimNorm` (rate-limited) so disconnects don't jolt. |

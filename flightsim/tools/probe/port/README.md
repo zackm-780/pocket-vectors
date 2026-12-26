@@ -16,5 +16,5 @@ Do what the screen says. **Do not press Select and Start together** during the i
 ## Compile
 
     git clone <this repository>
-    cd flightsim
+    cd pocket-vectors/flightsim
     tools/build_device.sh        # writes dist/flightsim-probe-portmaster.zip

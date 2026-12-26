@@ -41,7 +41,7 @@ INSTALL.md.
 | R2 | Brakes (hold), the same as B. Lets you keep a thumb on the right stick for steering. |
 | Select | Map page toggle |
 | Start | Pause menu |
-| L3 | Cycle world overlays (off, route, route + path, airports, all). Each layer starts off. |
+| L3 | Cycle the world overlay presets AUTO, ROUTE+PATH, AIRPORTS, ALL, OFF. AUTO, the default, shows route and vertical path at the FULL HUD only; airports and runway outlines are off. |
 | Select + Start | **Quit** (PortMaster gptokeyb hotkey) |
 
 ### Map page (Select opens it; the sim keeps running)
@@ -80,7 +80,7 @@ first, the way TO/GA does, so the mode is selected on the FD; L1 + A then hands 
 | R1 + A | Thrust reversers toggle (only on ground with throttle at idle) |
 | R1 + B | Flight director on/off |
 | R1 + X | Sync bugs (heading bug = current heading, altitude bug = current altitude rounded to 100) |
-| R1 + Y | Nav source cycle GPS → LOC (ILS or LOC approach loaded) → VOR (when tuned) → GPS. Leaving LOC stays on GPS until the next press; `NO LOC OR VOR TUNED` when there is nothing to switch to. |
+| R1 + Y | Nav source cycle GPS → LOC (ILS or LOC approach loaded) → VOR (when tuned; no screen tunes a VOR yet) → GPS. Leaving LOC stays on GPS until the next press; `NO LOC OR VOR TUNED` when there is nothing to switch to. |
 | R1 + D-pad ↑ / ↓ | Altimeter setting +/− 0.01 inHg or 1 hPa (per the pressure-units setting; hold repeats) |
 | R1 + Select | Altimeter to standard (STD, 1013.25 hPa) |
 | R1 + Start | Undo the last route change (`ROUTE REPLACED`, `PLAN CLEARED`, `SID REMOVED`, a removed STAR or approach) for 10 s of flight (N11b): `ROUTE REPLACED UNDONE`, or `NOTHING TO UNDO` |
@@ -161,6 +161,8 @@ CONDITIONS (NEW FLIGHT, U3): left / right change the time, weather, wind and whe
 SURPRISE ME, which picks all four.
 FLIGHT LOG (main menu, U2) uses the standard list keys: D-pad up and down to move, A for a
 flight's details, B back. No new buttons.
+CHALLENGES (main menu, U6): D-pad up and down choose, A flies the challenge at once, B back.
+RADIO LOG (pause menu, A7) shows the last 10 radio calls on one page: B back, Start resumes the flight.
 Help, on the main menu and the pause menu, lists the live bindings, tests a button, and holds the
 how-to pages. D-pad navigates, A accepts, B goes back, Start closes the pause menu, X and Y are context actions shown
 in the footer. The on-screen keyboard (airport/fix search) uses a character grid (D-pad + A, B =
@@ -169,13 +171,13 @@ delete, Start = done, X = space, Y = cycle letters/digits).
 ## 4. Desktop keyboard (default; ignored on device, see BUILD_AND_DEPLOY §6)
 | Key | Action | Key | Action |
 |---|---|---|---|
-| ↑ ↓ ← → | pitch / roll (keyboard ramp) | Q / E | rudder left / right |
+| ↑ ↓ ← → | pitch / roll (keyboard ramp); in menus, move | Q / E | rudder left / right |
 | W / S, PgUp / PgDn | throttle up / down | Home / End | trim nose-down / nose-up |
 | [ / ] | flaps up / down | G | gear |
 | B (hold) | brakes | Shift+B | parking brake |
 | / | speedbrake cycle | R | reversers |
 | Tab | declutter | M | map |
-| Esc / P | pause menu | F12 | screenshot |
+| Esc / P | pause menu | F12 | bound to screenshot, does nothing yet (use `--screenshot`) |
 | F1 | AP | F2 | A/T |
 | F3 | HDG | F4 | NAV/APR |
 | F5 | FD | - / = | heading bug |
@@ -184,6 +186,8 @@ delete, Start = done, X = space, Y = cycle letters/digits).
 | 9 / 0 | altitude bug −/+ | V + arrows | look |
 | Ctrl+Q | quit | Ctrl+Z | undo the last route change (R1 + Start) |
 | Y | the tower (L2 + A) | 1 2 3 4 | pick up / right / down / left in its list |
+| O | world overlay presets (L3) | 8 / 7 / 6 | altimeter up / down / standard |
+| Return / Backspace | menu accept / back | | |
 
 Gamepads work on desktop with the same mapping as the device.
 

@@ -17,7 +17,7 @@ altitudes, flaps, gear, trim, throttle and engines, brakes, nav, autopilot) must
   and time acceleration goes back to 1x. It is quiet on the ground and below 400 ft on final.
 - **Declutter levels** (Y button / Tab): `FULL` (everything), `STD` (no ladder numbers below ±10°, nav
   box reduced to one line), `MIN` (attitude, speed, altitude, FPV and warnings only).
-- **Feedback for every button:** a transient message (1.5 s, bottom center), e.g. `FLAPS 15`,
+- **Feedback for every button:** a transient message (2 s, bottom center), e.g. `FLAPS 15`,
   `GEAR DOWN`, `PARK BRK SET`, `AP ON`, `HDG 270`.
 - **Landing line (U1):** at touchdown the score, the sink rate and the offset from the centerline,
   e.g. `B 84  -180 FPM  4 M LEFT` (or `BOUNCED`, `OFF RUNWAY`), in the message area for 8 s. A
@@ -56,8 +56,8 @@ altitudes, flaps, gear, trim, throttle and engines, brakes, nav, autopilot) must
    │ GS 128  M.21                                                      VS +700    │
    │ ↑ trend                     [ warnings y≈300 ]                    RA  450    │
    │                                                     ┌ nav box (x 440–636) ┐  │
-   │                                                     │ ILS 28R 111.70 CRS 297│ │ (y 368–428)
-   │ radio: two rows of S (x 16–356, y 403–430)          │ DME 8.4  DA 213       │ │
+   │                                                     │ LOC ILS 28R CRS 297 │  │ (y 368–428)
+   │ radio: two rows of S (x 16–356, y 403–430)          │ DME 8.4  DA 213     │  │
 430├──────────────────────────────────────────────────────────────────────────────┤
    │ THR 72% │ N1 84.2 84.0      │ FLAP 15 ▮▮▯▯ │ GEAR ●●● DN │ TRIM ↑ +0.12        │ status row 1 (y 434–450)
    │ SPDBRK 50% │ REV │ BRK │ PARK │ FUEL 9 840 LB │ WIND 270/15 │ T+00:42:10      │ status row 2 (y 456–472)
@@ -69,7 +69,7 @@ altitudes, flaps, gear, trim, throttle and engines, brakes, nav, autopilot) must
 | FMA row | 0, 0, 640, 22 | Autothrottle mode · lateral active (armed in parentheses, smaller) · vertical active (armed) · AP/FD status · nav source + active waypoint + distance + ETE (right-aligned) |
 | Heading tape | 170, 26, 300, 30 | ±35° visible, ticks every 5°, labels every 10° (`27` style), current heading box (3 digits, **magnetic**), heading bug ▲▼, DTK/CRS mark, bearing-to-waypoint ◆, ground track tick |
 | Bank scale | arc radius 150 around (320,240), top | Ticks 10/20/30/45/60, pointer, slip/skid bar under pointer |
-| Pitch ladder | 120..520 × 70..400, clipped | Lines every 5°, labels every 10°. Negative pitch lines dashed. Rotates with bank. Horizon line full width. |
+| Pitch ladder | 120..520 × 100..400, clipped | Lines every 5°, labels every 10°. Negative pitch lines dashed. Rotates with bank. Horizon line full width. |
 | Boresight / waterline | center (320,240) | `─W─` fixed aircraft reference |
 | FPV | conformal | Circle + wings + tail at the velocity vector. Clamped (and dimmed) at the clip edge. |
 | Speed tape | 16, 70, 80, 300 | IAS kt, ticks every 10, labels every 20, current box at center, speed bug, bands (red below Vs0/Vs1, white flap band Vs0..Vfe, red above Vne/Vmo), 10 s trend arrow |
@@ -79,14 +79,14 @@ altitudes, flaps, gear, trim, throttle and engines, brakes, nav, autopilot) must
 | Below altitude tape | 544, 374 | `VS +700` (fpm, rounded to 50) and `RA 450` (radio altitude when AGL < 2,500 ft). Below 1,000 ft AGL, RA also shows as large text under the FPV. The altimeter setting (X1) is the third line: `STD`, `29.92` (inHg) or `1013` (hPa) per the pressure-units setting. |
 | LOC scale | horizontal, centered (320, 392), ±2 dots | Diamond = deviation. Shown when NavState.locValid, or GPS/CDI in approach phase. |
 | GS scale | vertical, (500, 240), ±2 dots | Diamond = glidepath. Shown when gsValid. Hollow when only advisory VNAV. |
-| Nav box | 440, 368, 196, 60 | GPS: `GPS → CEPIN 12.4NM` / `DTK 281 XTK 0.2R ETE 6:12` / `NEXT ARCHI 3000A`. ILS: `ILS 28R 111.70 CRS 297` / `DME 8.4 DA 213`. VOR: radial and DME. |
+| Nav box | 440, 368, 196, 60 | GPS: `GPS → CEPIN 12.4NM` / `DTK 281 XTK 0.2R ETE 6:12` / `NEXT ARCHI 3000` (on an approach, its name and minimums; `MISSED APPR` on the missed approach). LOC (also an ILS): `LOC ILS 28R CRS 297` / `DME 8.4  DA 213`. VOR: `VOR UBG TO` / `CRS 297 DME 8.4`. |
 | Radio (A7) | 16, 403, 340, 27 | Two rows of S, 50 characters each, left anchored, baselines 414 and 427, under the LOC scale and left of the nav box (`hudzones::kRadioPanel`, §1). Nothing without a call. |
 | Tower list (A9) | 116, 72, 408, 108, centred | While L2 + A is held (CONTROLS.md): a dark plate with the airport's name and TOWER (or why nothing can be said) and up to four calls in the shape of the D-pad, labels in M (S when a name is long). In the sky between the heading tape and the flight path marker, as the messages, the LOC scale and the radio's rows leave no room low down; it hides the bank scale meanwhile. In every declutter level, the chase view and over the map page (`hudzones::kRadioList`). |
 | Status row 1 | 0, 434, 640, 18 | Throttle and engines, flaps, gear, trim (see §4) |
 | Status row 2 | 0, 456, 640, 18 | Speedbrake, reversers, brakes and parking brake, fuel, wind, flight time |
 | Time scale (U4) | `rightX() − 105`, 457, 18 × 12 | `2X`, `4X` or `8X` in amber, left of the flight time, while time acceleration is on; nothing at 1x. The same place in every declutter level (alone in STD and MIN), in the chase view and over the map page (`timeScaleRect`). |
 | Warnings | centered, y 300 | Highest priority first: `CRASH: <reason>`, `PULL UP`, `STALL`, `TERRAIN`, `SINK RATE`, `OVERSPEED`, `GEAR` (amber), `AP OFF` (amber flash), `PARK BRK` (amber while throttle > 50% and parking brake set), `PAUSED`, `TRAFFIC …` (amber, A3, §1) |
-| Messages | centered, y 330 | Transient feedback (§1) |
+| Messages | centered, baseline y 348 | Transient feedback (§1) |
 | FPS readout | 16, 27, 140, 26 | Only with SHOW FPS (X3): `30 FPS 33.3 MS` and `CPU 14.1 MS` over the last second, white. Also over the map page and the chase view (`hudzones::kFpsReadout`). |
 | Mini nav | 118, 214, 140, 140 | Track-up route inset (H7), off unless `hud_mini_nav` is on (or in a QUICK FLIGHT). Aircraft symbol, magenta active leg, other legs white, next-waypoint distance, ETE, cross-track and a range ring. Hidden in MIN declutter and while the map page is open. Warnings and messages are drawn over it, warnings on a dark plate. |
 
@@ -109,8 +109,8 @@ Every field is visible in **FULL** declutter. In STD, row 2 hides FUEL and fligh
 | Flight time | sim time since start | `T+00:42:10`; `4X 00:42:10` with time acceleration (U4), the `4X` in amber. A resumed flight (U5) goes on counting. It runs with the simulation, so it runs faster too. |
 
 ## 5. FMA (flight mode annunciator), H3
-- Columns: A/T (`SPD`, `RETARD`, blank) · lateral (`ROL`, `HDG`, `NAV`, `LOC`, plus armed `(LOC)` in
-  white small text) · vertical (`PIT`, `ALT`, `ALT*`, `VS +700`, `G/S`, `FLC`, plus armed `(G/S)`,
+- Columns: A/T (`SPD`, `RETARD`, `THR CLB`, `THR IDLE`, `TOGA`, blank) · lateral (`ROL`, `HDG`, `NAV`, `LOC`, plus armed `(LOC)` in
+  white small text) · vertical (`PIT`, `ALT`, `ALT*`, `VS +700`, `G/S`, `FLC`, `GA`, plus armed `(G/S)`,
   `(ALT)`) · `AP` / `FD` / `A/T`.
 - A mode change draws a box around the new mode for 5 s.
 - AP disconnect: amber flashing `AP OFF` in the warnings area plus a tone (S1) until acknowledged by
@@ -122,7 +122,7 @@ Every field is visible in **FULL** declutter. In STD, row 2 hides FUEL and fligh
 - **GS / VNAV:** vertical scale on the right of center. ILS GS = filled diamond. Advisory VNAV = hollow.
 - **Heading tape marks:** DTK/CRS as a hollow bar, bearing to the active waypoint as ◆, heading bug
   as ▲▼ (AP target). Off-scale marks park at the tape end with the value printed.
-- **Flight director:** a guidance cue (small circle) placed relative to the FPV, so flying the FPV
+- **Flight director:** a guidance cue (small diamond with a centre dot) placed relative to the FPV, so flying the FPV
   onto the cue satisfies both pitch and bank commands. Shown when `fdOn && fdValid`.
 - **Minimums:** `DA 213` / `MDA 560` in the nav box, a bug on the altitude tape, and `MINIMUMS` (amber, 3 s)
   plus a tone when crossing.
@@ -135,7 +135,8 @@ Full screen, toggled with Select (or M). Opaque background. Pauses nothing.
 - Route legs (magenta active leg, white others, dashed missed approach), waypoint idents and
   constraints, airports (runway lines for big ones), navaids, the aircraft symbol with a 1-minute track
   vector, and range rings.
-- Optional terrain shading from coarse terrain tiles (colors by height relative to the aircraft).
+- Terrain shading from coarse terrain tiles (colors by height relative to the aircraft) is not built
+  yet (card H8).
 - Info panel: next waypoints with DTK, distance, ETE, and altitude constraint. Direct-to with A on
   a selected waypoint.
 - Traffic (A2, TRAFFIC.md section 9): the 8 nearest aircraft within 10 NM as small white diamonds,

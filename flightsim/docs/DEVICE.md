@@ -186,7 +186,7 @@ texture). What it answers: the `hud` pass in the cockpit (1.2.0: 8.0 ms at MED),
 fps (1.2.0: 30), the chase orbit (1.2.0: dips to 20), and the `gpu` clock inside the OVC layer
 (1.2.0: 30 ↔ 60 fps).
 
-**The device run X3 needs.** About 6 minutes:
+**The frame timing run (X3).** About 6 minutes:
 1. Settings: SHOW FPS ON, GRAPHICS QUALITY MED.
 2. New flight: any aircraft at KPDX, start IN THE AIR at 3,000 ft. Fly 1 minute in the cockpit
    view, toward Mt Hood (east) if you can.
@@ -201,8 +201,9 @@ fps (1.2.0: 30), the chase orbit (1.2.0: dips to 20), and the `gpu` clock inside
 
 A second run with `perf_gpu_sync = true` shows which pass costs the GPU the most.
 
-**The traffic run (A2).** About 7 minutes. The result decides whether the limits in TRAFFIC.md
-section 4 need tuning before card A5b: they do if traffic costs more than 2 ms a frame.
+**The traffic run (A2).** About 7 minutes. Card A5b is built and this run is still open. The result
+decides whether the limits in TRAFFIC.md section 4 need tuning: they do if traffic costs more than
+2 ms a frame.
 1. On the card, copy `flightsim/assets/scenarios/traffic_stress_xtst.ini` over
    `flightsim/conf/last_flight.ini`. Delete `flightsim/conf/resume.ini` if it is there, or the main
    menu offers that flight instead.
@@ -221,7 +222,8 @@ section 4 need tuning before card A5b: they do if traffic costs more than 2 ms a
 
 **The landmarks run (W9b).** About 20 minutes, with a data pack that has `obstacles.csv`. The result
 decides whether the limits in ARCHITECTURE section 6 need tuning: they do if landmarks cost more than
-2 ms a frame. T5 was skipped, so the numbers without landmarks come from the same run:
+2 ms a frame. W9b was built before T5 was flown, so there are no numbers without landmarks yet;
+they come from the same run:
 1. Settings: SHOW FPS ON, GRAPHICS QUALITY MED, TRAFFIC OFF, CLOUDS OFF. New flight: C172, KPDX, IN
    THE AIR at 2,000 ft, by day. Turn southwest and fly to downtown Portland, then toward the masts on
    the west hills: 2 minutes. Pause for a moment (this writes the session table), then the same flight

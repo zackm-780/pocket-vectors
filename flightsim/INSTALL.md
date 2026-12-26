@@ -5,34 +5,39 @@ is optional; the launch script works with or without it.
 
 The ports folder on the card is `Roms/PORTS` (the stock OS shows it as `/mnt/sdcard/Roms/PORTS`).
 
-## 1. One zip (start here)
+## 1. New install (start here)
 
-Download **`pocket-vectors-1.0.0-Roms-PORTS.zip`** from the GitHub release
-[Pocket Vectors 1.0](https://github.com/zackm-780/pocket-vectors/releases/tag/v1.0.0).
+Download these two files from the newest release,
+[v1.2.1](https://github.com/zackm-780/pocket-vectors/releases/tag/v1.2.1):
 
-That zip is the game and the Pacific Northwest data pack (`pdx_oth`) together. It is about 125 MB.
-Unzip it **into** `Roms/PORTS`. The zip has no extra folder around the game: its contents are
-
-- `FlightSim.sh` (`PocketVectors.sh` from 1.2.2)
-- `flightsim/` (the binary, libraries, and `flightsim/data/` with terrain and nav)
-
-so after a correct unzip you have `Roms/PORTS/FlightSim.sh` next to `Roms/PORTS/flightsim/`.
+- `pocket-vectors-v1.2.1-game.zip`: unzip it **into** `Roms/PORTS`, so that `FlightSim.sh` and
+  `flightsim/` sit directly in that folder.
+- `pocket-vectors-v1.2.1-data-pdx_oth.zip`: the Pacific Northwest data pack (`pdx_oth`). Unzip it
+  and copy the `data/` folder inside it into `Roms/PORTS/flightsim/`.
 
 Some unzip tools (Windows "Extract All", macOS Archive Utility) create a folder named after the
-zip. If that happens, open that folder and move the script and `flightsim/` into `Roms/PORTS`.
-Do not put them in a folder under `Roms/PORTS`.
+zip. If that happens, open that folder and move what is inside it to the right place. Do not put
+the script and `flightsim/` in a folder under `Roms/PORTS`.
 
-In Ports, launch **Pocket Vectors**. Exit with **Select + Start**.
+For a single zip, take **`pocket-vectors-1.0.0-Roms-PORTS.zip`** (about 125 MB, the game and the
+pack together) from the
+[1.0 release](https://github.com/zackm-780/pocket-vectors/releases/tag/v1.0.0), unzip it into
+`Roms/PORTS`, then update the game as in section 2. Its data pack has no SIDs or STARs.
+
+In Ports, launch `FlightSim` (Pocket Vectors; the launch script is `PocketVectors.sh` from 1.2.2).
+Exit with **Select + Start**.
 
 `flightsim/libs.aarch64/libJSBSim.so.1` must stay a normal file (about 4.3 MB), not a shortcut.
-The zip is built that way because FAT/exFAT cards cannot store symlinks.
+The zips are built that way because FAT/exFAT cards cannot store symlinks.
 
 ## 2. Updating later
 
 **From 1.0 to 1.1 or later:** download `pocket-vectors-vX.Y.Z-game.zip` from the newest release,
 unzip it into `Roms/PORTS` and merge the folders (your `conf/` and `data/` stay). **1.2.2 renames the
-launch script** to `PocketVectors.sh`, so the Ports menu shows "PocketVectors" with box art: delete the
-old `FlightSim.sh` from `Roms/PORTS` after that update, or the game is listed twice. On the stock OS
+launch script** to `PocketVectors.sh`, so the Ports menu shows "PocketVectors" with box art. 1.2.2 is
+on `main` only, not in a release. Once `PocketVectors.sh` is in `Roms/PORTS`, delete the old
+`FlightSim.sh`, or the game is listed twice. Do not delete it before that: it is then the only
+launcher. On the stock OS
 the box art goes into `Roms/PORTS/Imgs/PocketVectors.png` the first time the game starts. If you created
 `flightsim/conf/controls.ini` for the 1.0 A/B workaround, delete it: from 1.1 the defaults match
 the printed labels. Changes per version are in [CHANGELOG.md](../CHANGELOG.md).
@@ -47,28 +52,27 @@ The 1.0 release also carries two smaller zips, for when you do not want to copy 
   inside it to `Roms/PORTS/flightsim/`, so you get `Roms/PORTS/flightsim/data/terrain/` and
   `Roms/PORTS/flightsim/data/nav/`.
 
-From 1.2 the release also attaches `pocket-vectors-vX.Y.Z-data-pdx_oth.zip`, a pack built with
+v1.2.0 and v1.2.1 also attach `pocket-vectors-vX.Y.Z-data-pdx_oth.zip`, a pack built with
 SIDs and STARs. To get them on an existing install, copy its `data/nav/` folder over
 `flightsim/data/nav/` (the SIDs and STARs are there), or replace the whole `data/` folder.
 
-From 1.3 the release also attaches the **Seattle to San Francisco** pack: `pocket-vectors-vX.Y.Z-data-sea_sfo.zip`
-(about 1.3 GB unpacked) and `pocket-vectors-vX.Y.Z-Roms-PORTS-sea_sfo.zip` (the game with that pack, for a new
-install). It covers KSEA, KPDX, KEUG, KOTH, KSFO and the fields between, including all of the Pacific Northwest
-pack, so put one or the other in `flightsim/data/` (or keep both and switch with `data_dir`). Each pack's
-`REGION.txt` names its box and main airports.
-
-From 1.4 the Seattle to San Francisco pack is the release's only pack: `pocket-vectors-vX.Y.Z-data-sea_sfo.zip`
-and `pocket-vectors-vX.Y.Z-Roms-PORTS.zip` (the game with it). A Pacific Northwest pack from 1.2 or 1.3 keeps
-working; to move to the bigger pack, copy its whole `data/` folder over `flightsim/data/`.
+The next release is planned to attach one pack, **Seattle to San Francisco**:
+`pocket-vectors-vX.Y.Z-data-sea_sfo.zip` (about 1.3 GB unpacked), and
+`pocket-vectors-vX.Y.Z-Roms-PORTS.zip` (the game with it, for a new install). It covers KSEA, KPDX,
+KEUG, KOTH, KSFO and the fields between, including all of the Pacific Northwest pack. A `pdx_oth`
+pack keeps working; to move to the bigger pack, copy its whole `data/` folder over
+`flightsim/data/`. The pack's `REGION.txt` names its box and main airports.
 
 To keep the pack somewhere else on the card, set `data_dir` in `flightsim/conf/settings.ini`
 (created on first launch).
 
 ## 3. Assembling a ports zip
 
-Tagged releases after 1.0 attach a **game-only** zip: `PocketVectors.sh` and `flightsim/`, no probe
-and no terrain. `flightsim/tools/sdcard/make_sdcard_zip.py` (Python 3.8 or newer, standard
-library only) merges that zip with one or more data packs and optional `.fms` files:
+v1.2.0 and v1.2.1 attach a **game-only** zip (`FlightSim.sh` and `flightsim/`, no probe and no
+terrain) and a `pdx_oth` data zip. v1.1.0 is a tag without a release. From the next tag the release
+workflow is set to attach the game zip (with `PocketVectors.sh`), the `sea_sfo` data zip and one zip
+of both. `flightsim/tools/sdcard/make_sdcard_zip.py` (Python 3.8 or newer, standard
+library only) merges a game zip with one or more data packs and optional `.fms` files:
 
 ```bash
 python3 flightsim/tools/sdcard/make_sdcard_zip.py \
@@ -93,12 +97,13 @@ An approach uses the ARINC name without `RW`, for example `I28L` for the ILS to 
 plans in the game: `assets/plans/KPDX-KOTH.fms`, `KOTH-KPDX.fms`, and `XTST-pattern.fms`.
 
 In the game, New flight then Flight plan loads a file or builds a quick plan from the departure
-airport to a destination runway (direct, or via navaids along the great circle) and can attach
+airport to a destination runway (direct only) and can attach
 an approach. Format notes: `src/nav/README_FMS.md`.
 
 ## 5. More regions
 
-A tagged release does not include terrain or the nav database. Build a pack and keep its
+A release's game zip has no terrain or nav database, and its data pack covers one region. For
+another region, build a pack and keep its
 `ATTRIBUTION.txt`. Copernicus DEM is free for worldwide use with the notice in that file. ESA
 WorldCover is CC BY 4.0.
 
@@ -112,7 +117,8 @@ WorldCover is CC BY 4.0.
 
 ## 6. If something goes wrong
 
-Read `flightsim_launch_log.txt` next to `PocketVectors.sh`. Its `candidate` lines list every folder
+Read `flightsim_launch_log.txt` next to the launch script (`PocketVectors.sh`, or `FlightSim.sh`
+on v1.2.1). Its `candidate` lines list every folder
 the script checked for `flightsim.aarch64`, and `GAMEDIR=` shows the folder it used. The game
 also writes `flightsim/conf/log.txt`.
 
@@ -120,9 +126,10 @@ also writes `flightsim/conf/log.txt`.
 
 On the RG40XXH the defaults match the printed labels: A is gear, B is brakes (double-tap for the
 parking brake), X cycles the speedbrake, Y cycles the HUD, Select opens the map, Start pauses, and
-Select+Start quits. The Menu key also acts as Select. L3 cycles world overlays (route, vertical
-path, nearby airports, runway outlines). Every layer starts off; the pause menu and Settings turn
-them on one at a time. R3 is not used in flight (the click jolts
+Select+Start quits. The Menu key also acts as Select. L3 cycles the world overlay presets AUTO,
+ROUTE+PATH, AIRPORTS, ALL and OFF. AUTO, the default (1.4, on `main`), shows the route and vertical
+path at the FULL HUD level only, with airports and runway outlines off; in v1.2.1 every layer starts
+off. The pause menu and Settings turn them on too. R3 is not used in flight (the click jolts
 the rudder).
 
 **Other devices:** if A and B (or X and Y) come out swapped, or Select does nothing, create
@@ -142,16 +149,17 @@ select = back, guide
 You can also rebind one action, for example a `[pad.base]` section with `GearToggle = a`. See the
 comments in `flightsim/assets/controls_default.ini` and `docs/CONTROLS.md`.
 
-Frame rate on the device has not been measured yet. To see it, turn on Settings → SHOW FPS (or
-set `show_fps = true` under `[settings]` in `flightsim/conf/settings.ini`). The frame rate then
-shows at the top left, and `flightsim_launch_log.txt` gets a line every second. The log also gets a
+The frame rate was measured on the handheld: 1.2.1 at MED gave about 59 fps in the cockpit, and
+30 to 40 under an overcast layer (docs/DEVICE.md section 3). To see it, turn on Settings → SHOW
+FPS (or set `show_fps = true` under `[settings]` in `flightsim/conf/settings.ini`). The frame rate
+then shows at the top left, and `flightsim_launch_log.txt` gets a line every second. The log also gets a
 timing table per view whether SHOW FPS is on or not (docs/DEVICE.md section 6). If the game feels
 slow, try Settings → GRAPHICS QUALITY LOW (coarser terrain, no terrain detail noise).
 
 ## Linux / SD-card notes
 
 - The card is usually FAT32 or exFAT. The release zips contain only real files (no symlinks) and
-  `PocketVectors.sh` uses LF line endings. Do not edit that script in Notepad (CRLF breaks
+  the launch script uses LF line endings. Do not edit that script in Notepad (CRLF breaks
   `#!/bin/bash`).
 - FAT often drops the executable bit. The launcher starts the binary via
   `/lib/ld-linux-aarch64.so.1` when needed.

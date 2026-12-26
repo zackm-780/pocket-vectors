@@ -11,7 +11,8 @@ builds on desktop Linux, macOS and Windows for development.
   flaps, gear, trim, throttle and engines, brakes, nav, autopilot modes and warnings.
 - **World:** real elevation data (Copernicus DEM), land cover, real airports and runways (OurAirports).
 - **Navigation:** flight plans (in-game or imported X-Plane `.fms` files), synthesized ILS approaches
-  at any runway, real US instrument approaches (FAA CIFP), autopilot and flight director.
+  at hard runways of 3,000 ft or more, real US instrument approaches (FAA CIFP), autopilot and
+  flight director.
 
 ## Install (handheld)
 
@@ -21,11 +22,12 @@ On-device steps for the RG40XXH: **[INSTALL.md](INSTALL.md)**.
 
 | Doc | Purpose |
 |---|---|
-| [INSTALL.md](INSTALL.md) | Sideload on the RG40XXH: one release zip into `Roms/PORTS` |
+| [INSTALL.md](INSTALL.md) | Sideload on the RG40XXH: the release zips into `Roms/PORTS` |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | Fork, pull request, CI (including the device workflow), owner review |
 | [docs/PLAN.md](docs/PLAN.md) | Vision, scope, target budgets, decision log, milestones, open questions |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Modules, frame loop, coordinate frames, shared contracts |
-| [docs/WORK_PACKAGES.md](docs/WORK_PACKAGES.md) | Work packages for parallel agents, with dependencies, waves and acceptance criteria |
+| [docs/wp/README.md](docs/wp/README.md) | The work board: one card per work package after 1.0, with status and owner decisions |
+| [docs/WORK_PACKAGES.md](docs/WORK_PACKAGES.md) | History: the work packages up to 1.2, with dependencies, waves and acceptance criteria |
 | [docs/AGENTS.md](docs/AGENTS.md) | How a contributor or an AI coding tool takes one work package |
 | [docs/CONVENTIONS.md](docs/CONVENTIONS.md) | Code style, units rule, git/PR workflow, definition of done |
 | [docs/HUD.md](docs/HUD.md) | HUD layout and every data element it must show |
@@ -33,4 +35,4 @@ On-device steps for the RG40XXH: **[INSTALL.md](INSTALL.md)**.
 | [docs/NAVIGATION.md](docs/NAVIGATION.md) | Flight plans, approaches, navigator, autopilot |
 | [docs/DATA.md](docs/DATA.md) | Data sources, licenses, offline pipeline, on-disk formats |
 | [docs/BUILD_AND_DEPLOY.md](docs/BUILD_AND_DEPLOY.md) | Desktop builds, headless testing, aarch64 build, PortMaster packaging |
-| [docs/DEVICE.md](docs/DEVICE.md) | RG40XXH facts: known specs and values still to be measured on the device |
+| [docs/DEVICE.md](docs/DEVICE.md) | RG40XXH facts: specs, measured values, frame timing runs and field notes |

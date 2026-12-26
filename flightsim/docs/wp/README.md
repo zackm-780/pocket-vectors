@@ -18,14 +18,17 @@ adds box art. **1.3** (2026-11-08, on `main`, the owner tags `v1.3.0` once `main
 owner's flight director, plan-screen and runway-intersection bugs, W1b (#15, extended to smooth
 crossings), U2 (#16, the flight log) and N10 (#19, fly-by arcs); planned as 1.2.3 and 1.2.4.
 **Taxiways** (W8a #23, W8b #24, W8c #25; owner, 2026-11-08) are in **1.3.0** too, with a data
-pack that carries them on the release; the owner device-checks `main` and tags it. **v1.3.0** is
-released and device-checked (2026-11-09). **1.4** (2026-11-09) is the owner's handling, HUD and
+pack that carries them on the release; the owner device-checks `main` and tags it. There is no
+`v1.3.0` tag or GitHub Release. **1.4** (2026-11-09) is the owner's handling, HUD and
 flight-plan list: F5, H9, F8, F9, H10, F10, N11a and N11b, plus F11 (nose-wheel steering, added the
 same day) and N10b (arcs at every fly-by turn, from the owner's 2026-11-10 device feedback) (phase
 1.4 below). **2026-11-10:** every 1.4 card is merged (#31–#42), and the 1.4.0 release prep makes the
 Seattle to San Francisco pack the release's only pack; the owner device-checks `main` and tags
 `v1.4.0` (there is no `v1.3.0` tag yet either); N8 and H8 stay in
 phase 3 until the owner adds them. The phases below are the original plan; take the open cards in that order.
+
+**2026-12-26:** every build card of 1.5, 1.6 and 1.7 is merged (#45–#64) and on `main`, not
+tagged. Open are the device sessions [T4](T4.md) and [T5](T5.md). The newest release is `v1.2.1`.
 
 **2026-12-25:** the owner said yes to OD8, so A9 (a tower that answers the player) is built in 1.6, before
 the device session T5.
@@ -35,7 +38,7 @@ and radio) and 1.7 (places and sounds). See **Next up** right below.
 
 - **Builders** read [BUILDER.md](BUILDER.md) and their card. Nothing else up front.
 - **The orchestrator** runs `/wp-orchestrate` ([../../../.claude/skills/wp-orchestrate/SKILL.md](../../../.claude/skills/wp-orchestrate/SKILL.md)).
-- **The owner** runs the device sessions (T1, T2, T3) on `main`, answers the decisions below, and
+- **The owner** runs the device sessions (T1, T2, T3, T4, T5) on `main`, answers the decisions below, and
   tags releases once `main` is stable. Pull requests merge once their checks are green (owner,
   2026-11-08).
 
@@ -45,34 +48,37 @@ Owner, 2026-12-23: quick wins first, then make the world feel alive; one new ses
 feature. Start the next one when the one before is merged. The cards share files, so two at a time
 would collide.
 
-| # | Card | What the player gets |
-|---|---|---|
-| 1 | [U3](U3.md) | Choose the time of day, weather and wind; the sun moves |
-| 2 | [U4](U4.md) | Fast-forward with L2 + X, back to normal speed by itself before it matters |
-| 3 | [U5](U5.md) | Resume in the air where you stopped, even after Select + Start |
-| 4 | [U1](U1.md) | Quick Flight, a landing score, and "fly it again" |
-| 5 | [U6](U6.md) | Ten short challenges with medals, and a random landing |
-| 6 | [T4](T4.md) | **Owner:** try it on the handheld, then tag `v1.5.0` |
-| 7 | [A1](A1.md) | Traffic exists: a fixed pool that appears and leaves out of sight (not drawn yet) |
-| 8 | [A2](A2.md) | See traffic: aircraft, distant dots, lights, map symbols. **Owner:** a short frame-rate check |
-| 9 | [A3](A3.md) | Hitting an aircraft is a crash; a traffic alert; traffic that gives way |
-| 10 | [A4](A4.md) | Real towers, hours, frequencies and pattern sides; call signs |
-| 11 | [A5a](A5a.md), [A5b](A5b.md) | Arrivals, departures and pattern traffic that make room for you |
-| 12 | [A6](A6.md) | Taxiing and parked aircraft |
-| 13 | [A7](A7.md) | Radio calls as text, each one checked against what is happening |
-| 14 | [A8](A8.md) | Radio voices |
-| 14b | [A9](A9.md) | A tower that sees you and answers when you call it (L2 + A) |
-| 15 | [T5](T5.md) | **Owner:** traffic on the handheld, then tag `v1.6.0` |
-| 16 | [W9a](W9a.md) | Obstacle data in the pack (FAA) |
-| 17 | [W9b](W9b.md) | Skylines, masts and wind turbines, lit at night |
-| 18 | [S3](S3.md) | Rolling, braking and rain sounds |
-| 19 | [W10](W10.md) | Rain you can see, and a landing light |
-| 20 | [W9c](W9c.md) | City blocks where the map says city |
+2026-12-26: every build card in the table is merged. Only T4 and T5 are open, and A2's frame-rate
+check on the handheld.
+
+| # | Card | What the player gets | State |
+|---|---|---|---|
+| 1 | [U3](U3.md) | Choose the time of day, weather and wind; the sun moves | merged |
+| 2 | [U4](U4.md) | Fast-forward with L2 + X, back to normal speed by itself before it matters | merged |
+| 3 | [U5](U5.md) | Resume in the air where you stopped, even after Select + Start | merged |
+| 4 | [U1](U1.md) | Quick Flight, a landing score, and "fly it again" | merged |
+| 5 | [U6](U6.md) | Ten short challenges with medals, and a random landing | merged |
+| 6 | [T4](T4.md) | **Owner:** try it on the handheld (the tag is the owner's call) | open |
+| 7 | [A1](A1.md) | Traffic exists: a fixed pool that appears and leaves out of sight (not drawn yet) | merged |
+| 8 | [A2](A2.md) | See traffic: aircraft, distant dots, lights, map symbols. **Owner:** a short frame-rate check | merged; check open |
+| 9 | [A3](A3.md) | Hitting an aircraft is a crash; a traffic alert; traffic that gives way | merged |
+| 10 | [A4](A4.md) | Real towers, hours, frequencies and pattern sides; call signs | merged |
+| 11 | [A5a](A5a.md), [A5b](A5b.md) | Arrivals, departures and pattern traffic that make room for you | merged |
+| 12 | [A6](A6.md) | Taxiing and parked aircraft | merged |
+| 13 | [A7](A7.md) | Radio calls as text, each one checked against what is happening | merged |
+| 14 | [A8](A8.md) | Radio voices | merged |
+| 14b | [A9](A9.md) | A tower that sees you and answers when you call it (L2 + A) | merged |
+| 15 | [T5](T5.md) | **Owner:** traffic on the handheld (the tag is the owner's call) | open |
+| 16 | [W9a](W9a.md) | Obstacle data in the pack (FAA) | merged |
+| 17 | [W9b](W9b.md) | Skylines, masts and wind turbines, lit at night | merged |
+| 18 | [S3](S3.md) | Rolling, braking and rain sounds | merged |
+| 19 | [W10](W10.md) | Rain you can see, and a landing light | merged |
+| 20 | [W9c](W9c.md) | City blocks where the map says city | merged |
 
 **The prompt for a session** (change the card):
 
 ```text
-Build card flightsim/docs/wp/U3.md, following flightsim/docs/wp/BUILDER.md. When its acceptance list
+Build card flightsim/docs/wp/<ID>.md, following flightsim/docs/wp/BUILDER.md. When its acceptance list
 is met, open the pull request, and merge it once every check is green.
 ```
 
@@ -105,15 +111,15 @@ session can be thrown away and a fresh one picks up from the board.
 
 | Phase | Cards | Runs in parallel | Gate to leave the phase | Release |
 |---|---|---|---|---|
-| 1 | T1 (owner), R2, P1b, X3a | P1b and X3a together; T1 any time | T1 done (tests the v1.1.0 release) | **v1.1.0** published from R2; a fix release if T1 finds a bug |
+| 1 | T1 (owner), R2, P1b, X3a | P1b and X3a together; T1 any time | T1 done (there is no v1.1.0 release to test; see the card) | `v1.1.0` tagged from R2; no GitHub Release (the build failed) |
 | 2 | X3b, N7, S2, X5, F5, W1b, U1 | At most 3 builders; never two cards that share a hot file (below) | Every phase-2 card merged | none |
 | 2b | T2 (owner, done 2026-11-05), then X3c (refined 2026-11-07: parts A–E, one pull request) | | v1.2.0 ships first (owner, 2026-11-06); X3c meets the 30 fps floor, moves MED toward 60 and shows the flight data in the chase view | owner tags **v1.2.0**, then **v1.2.1** for X3c |
 | 2c | N10 (owner, 2026-11-08: arcs between GPS legs) | alone: it shares `Autopilot.cpp` and the navigator with the 1.3 fixes | N10 merged | in **v1.3.0** |
-| 3 | N8, N9, H8, W7, R3, U2, T3 (owner) | Same rule as phase 2. N9, H8 and W7 are outlines: a planner session refines them first. (H9 moved to 1.4) | T3 done | after 1.4 (1.3 went out early, 2026-11-08; 1.4 is the owner's list) |
-| 1.4 | F5, then H9; F8, F9, H10, F10, F11, N11a, N11b (owner's list, 2026-11-09), N10b (2026-11-10) | F5 first, H9 after it. N10b after N11b (the navigator). H10 and N11a can run beside F5 or H9. F8 waits for F5 (profiles, fleet tests), F9 for F8 (profiles), F10 for H9 and F9 (`HudLogic.*`, `PilotControls.*`), F11 for F9 (profiles, `FlightModel.cpp` with F5), N11b for N11a and H10 (settings rows in `FlightScreens.cpp`, `App.cpp`). Never N11a or N11b beside N8 or N10 | every 1.4 card merged, then the 1.4.0 release-prep PR | owner tags **v1.4.0** after device-checking `main` |
-| 1.5 | U3, U4, U5, U1, U6, then T4 (owner) (quick wins, owner 2026-12-23) | one at a time: they all change `App.cpp` or `SetupScreens.cpp` | T4 done | owner tags **v1.5.0** |
-| 1.6 | A1 to A9, then T5 (owner) (traffic, collisions, radio; [../TRAFFIC.md](../TRAFFIC.md)) | one at a time, except that A4 can run beside A2. A2's frame-rate check on the device before A5b | T5 done | owner tags **v1.6.0** with a rebuilt data pack |
-| 1.7 | W9a, W9b, S3, W10, W9c (places and sounds) | W9a can run beside anything; S3 after A8, then W10; W9c last (`App.cpp`; owner, 2026-12-25: it no longer waits for W9b's device numbers) | every card merged and device-checked | owner tags **v1.7.0** |
+| 3 | N8, N9, H8, W7, R3, U2, T3 (owner) | Same rule as phase 2. H8 is an outline: a planner session refines it first. (H9 moved to 1.4) | T3 done | after 1.4 (1.3 went onto `main` early, 2026-11-08; 1.4 is the owner's list) |
+| 1.4 | F5, then H9; F8, F9, H10, F10, F11, N11a, N11b (owner's list, 2026-11-09), N10b (2026-11-10) | F5 first, H9 after it. N10b after N11b (the navigator). H10 and N11a can run beside F5 or H9. F8 waits for F5 (profiles, fleet tests), F9 for F8 (profiles), F10 for H9 and F9 (`HudLogic.*`, `PilotControls.*`), F11 for F9 (profiles, `FlightModel.cpp` with F5), N11b for N11a and H10 (settings rows in `FlightScreens.cpp`, `App.cpp`). Never N11a or N11b beside N8 or N10 | every 1.4 card merged, then the 1.4.0 release-prep PR (both done) | not tagged; the owner decides the tag |
+| 1.5 | U3, U4, U5, U1, U6, then T4 (owner) (quick wins, owner 2026-12-23) | one at a time: they all change `App.cpp` or `SetupScreens.cpp` | T4 done (open; the cards are merged) | not tagged; the owner decides the tag |
+| 1.6 | A1 to A9, then T5 (owner) (traffic, collisions, radio; [../TRAFFIC.md](../TRAFFIC.md)) | one at a time, except that A4 can run beside A2. A2's frame-rate check on the device before A5b | T5 done (open; the cards are merged) | not tagged; the owner decides the tag; needs a rebuilt data pack |
+| 1.7 | W9a, W9b, S3, W10, W9c (places and sounds) | W9a can run beside anything; S3 after A8, then W10; W9c last (`App.cpp`; owner, 2026-12-25: it no longer waits for W9b's device numbers) | every card merged (done) and device-checked (open) | not tagged; the owner decides the tag |
 | 4 | W8a, W8b, W8c (owner, 2026-11-08: taxiways; [../TAXIWAYS.md](../TAXIWAYS.md)) | one at a time: each needs the one before | W8c merged and device-checked | in **v1.3.0** (owner, 2026-11-08) |
 
 ## Cards
@@ -134,10 +140,10 @@ session can be thrown away and a fresh one picks up from the board.
 | [T2](T2.md) | Device session 2: phase-2 build and frame numbers | 2b | phase 2 merged | | owner, then builder writes up | `docs/DEVICE.md` |
 | [X3c](X3c.md) | Device tuning (HUD CPU, GPU clock, MED toward 60) and flight data in the chase view | 2b | T2 | high | builder | `Renderer2D.*`, `Hud.cpp`, `HudLogic.*`, `TerrainRenderer.*`, `App.cpp`, `FrameStats.*`, `CMakeLists.txt` |
 | [N8](N8.md) | Airways in `.fms` plans | 3 | none | medium | builder | `src/nav/Fms*`, `src/nav/FlightPlan*` |
-| [N9](N9.md) | SIDs and STARs (outline) | 3 | N8 | high | planner refines, then builder | `tools/nav/`, `src/nav/Procedures*` |
+| [N9](N9.md) | SIDs and STARs (done in 1.2) | 3 | N8 | high | builder | `tools/nav/`, `src/nav/Procedures*` |
 | [N10](N10.md) | Fly-by turn arcs between GPS legs | 2c | the 1.3 fixes (#17) | high | builder | `src/nav/Navigator*`, `core/NavState.h`, `Autopilot.cpp`, `MapPage*`, `MiniNav*`, `WorldOverlayLogic*` |
 | [H8](H8.md) | Map page terrain shading and holds (outline) | 3 | X3c | medium | planner refines, then builder | `src/ui/MapPage*` |
-| [W7](W7.md) | Cloud layers (outline) | 3 | X3c, X5 | high | planner refines, then builder | `src/world/Sky*`, `App.cpp` |
+| [W7](W7.md) | Cloud layers (done in 1.2) | 3 | X3c, X5 | high | builder | `src/world/Sky*`, `App.cpp` |
 | [R3](R3.md) | More region packs on releases (done in 1.3: `sea_sfo`) | 3 | OD2 | medium | builder | `release.yml`, `README.md` |
 | [H9](H9.md) | V-speed and flap bugs on the speed tape | 1.4 | X3c, F5 | high | builder | `Hud.cpp`, `HudLogic.*`, `core/AircraftProfile.h`, `core/AircraftState.h`, `assets/aircraft/*.ini` |
 | [F8](F8.md) | PA28 balked landing with full flaps | 1.4 | F5 | medium | builder | `assets/aircraft/*.ini`, `tests/fleet/`, `assets/jsbsim-overlay/`, `assets/help/first-flight.txt` |
@@ -200,7 +206,7 @@ exists. The builder sets `done` in its own pull request, so the merge marks it d
 
 | # | Decision | Blocks | Default if you say nothing |
 |---|---|---|---|
-| OD1 | Where the voice callout clips come from: your own recordings, a CC0 clip set, or offline text-to-speech whose output licence allows redistribution | S2 part B | Tones stay; S2 ships the clip player with a tone fallback |
+| OD1 | Where the voice callout clips come from: your own recordings, a CC0 clip set, or offline text-to-speech whose output licence allows redistribution | S2 part B | Shipped in 1.2 with offline text-to-speech, CMU Flite (PLAN D22, S2); owner to confirm |
 | OD2 | Attach more prebuilt region packs (bayarea, mthood, tam_diablo) to releases | R3 | **Answered 2026-11-09:** the release also attaches the `sea_sfo` pack (Seattle to San Francisco, which holds `pdx_oth` and most of `bayarea`) |
 | OD3 | Add Quick Flight and landing scores (a suggestion, not in PLAN.md) | U1 | **Answered 2026-12-23: yes** (the owner's quick-wins list) |
 | OD4 | Fetch METARs over Wi-Fi at launch | X5 | Off by default, a setting turns it on |

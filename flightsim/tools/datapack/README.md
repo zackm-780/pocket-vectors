@@ -8,7 +8,7 @@ and wind turbines of the region; public domain).
 The output is never committed (`flightsim/data/` is git-ignored).
 
 ```bash
-flightsim/tools/datapack/build_datapack.sh --out /path/to/pack            # pdx_oth + world + nav
+flightsim/tools/datapack/build_datapack.sh --out /path/to/pack            # pdx_oth + nav (world off by default)
 flightsim/tools/datapack/build_datapack.sh --out flightsim/data --skip-world --jobs 4
 # quick test: small box, two airports (this is how the script is tested)
 flightsim/tools/datapack/build_datapack.sh --out /tmp/pack --bbox -124.4,43.3,-124.1,43.55 \

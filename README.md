@@ -90,8 +90,8 @@ A version in brackets, such as (1.6), marks something newer than the v1.2.1 rele
 
 ### Navigation and autopilot
 
-- **FAA approaches, fixes and airways**, SIDs, STARs and transitions, plus a synthesized ILS for any
-  runway.
+- **FAA approaches and fixes**, SIDs, STARs and transitions, plus a synthesized ILS for hard runways
+  of 3,000 ft or more that have no real one.
 - Flight plans built in game or loaded from X-Plane `.fms` files, a moving map and a mini nav.
 - Autopilot and flight director: HDG, NAV, APR, ALT, VS, FLC, TO/GA and autothrottle.
 - GPS turns flown and drawn as arcs (1.3; every fly-by turn from 1.4), and a flight director that
@@ -223,10 +223,10 @@ features need no new pack (city blocks need the terrain pack's land cover).
 ## Flight plans
 
 Put X-Plane `.fms` files (version 1100) in `flightsim/data/plans/`. SimBrief and Little Navmap
-both export that format. List every waypoint: an airway name in the file is kept as a note, and
-the game flies direct between the points that are written down. An approach line uses the ARINC
+both export that format. List every waypoint: an airway name in the file is read and dropped,
+and the game flies direct between the points that are written down. An approach line uses the ARINC
 name without `RW` (for example `I28L`). In the game, New flight then Flight plan loads a file or
-builds a quick plan (direct, or via navaids along the great circle). Sample plans ship with the
+builds a quick plan (direct only). Sample plans ship with the
 game (`KPDX-KOTH.fms`, `KOTH-KPDX.fms`, `XTST-pattern.fms`). See
 [flightsim/src/nav/README_FMS.md](flightsim/src/nav/README_FMS.md).
 
@@ -283,7 +283,7 @@ While L1, R1 or L2 is held, the right stick does not move the rudder or the thro
 | R1 + A | Thrust reversers (on the ground, throttle idle) |
 | R1 + B | Flight director on / off |
 | R1 + X | Set the heading and altitude bugs to the current values |
-| R1 + Y | Nav source: GPS, LOC, VOR |
+| R1 + Y | Nav source: GPS or LOC (no screen tunes a VOR yet) |
 | R1 + Select | Altimeter to standard |
 | R1 + Start | Undo the last route change (1.4) |
 

@@ -466,7 +466,7 @@ join dropped, ready for `insertApproach`), and `loadProcedureSet()` for the extr
 join dropped, a mid-route IF made TF) for `insertSid` / `insertStar` (nav/FlightPlan.h), and
 `applyFmsProcedures(plan, fmsFile, navDir)` for the SID / STAR / APPTRANS lines of an .fms.
 
-## 8. Pipeline CLIs (to be implemented by W3/N1/N4)
+## 8. Pipeline CLIs
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate

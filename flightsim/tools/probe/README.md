@@ -65,8 +65,8 @@ Options: `-DPROBE_WITH_JSBSIM=OFF` (skip the CPU benchmark), `-DPROBE_JSBSIM_SOU
   `libJSBSim.so.1`, libc and libm only.
 - **ES 2.0 first, desktop GL 2.1 as fallback** (reported in the file). Shaders use GLSL 1.00 syntax with a
   `#ifdef GL_ES` precision preamble that works on both.
-- **SDL API level:** only functions that exist in SDL 2.0.4 or older are called (the device's SDL version is
-  unknown), e.g. `SDL_QueueAudio`, `SDL_GetDisplayDPI`, `SDL_JoystickCurrentPowerLevel`.
+- **SDL API level:** only functions that exist in SDL 2.0.4 or older are called (written before the probe
+  showed that the device has SDL 2.0.12, DEVICE.md section 2), e.g. `SDL_QueueAudio`, `SDL_GetDisplayDPI`, `SDL_JoystickCurrentPowerLevel`.
 - The 8x8 bitmap font is the one in SDL's `SDL_test_font.c` (zlib licence, see `port/licenses/SDL2-zlib.txt`).
 - JSBSim is LGPL-2.1: built as a shared library and shipped as `libs.aarch64/libJSBSim.so.1`
   (one regular file, SONAME) with its licence.

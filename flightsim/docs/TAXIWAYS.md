@@ -1,13 +1,15 @@
 # Taxiways: feasibility note (2026-11-08)
 
+**Status:** built in 1.3 (W8a to W8c), on `main`, not tagged.
+
 Owner, 2026-11-08: "I'd like to have taxiways... having taxiways makes realism great so you don't
 have to just back taxi on runways." This note answers whether the data exists, under which terms,
-and what a first version takes. It is a plan, not a build: the cards are in
-[wp/W8.md](wp/W8.md) (outline, for a planner to refine).
+and what a first version takes. It was written as a plan; the cards are listed in
+[wp/W8.md](wp/W8.md).
 
-Today the packs have no taxiway geometry. `runways.csv` comes from OurAirports (runways only), and
-`AirportGeometry` draws a generic apron and a short "taxiway stub" beside the longest runway
-(`buildAirportExtras`).
+Before W8 the packs had no taxiway geometry. `runways.csv` comes from OurAirports (runways only), and
+`AirportGeometry` drew a generic apron and a short "taxiway stub" beside the longest runway
+(`buildAirportExtras`), as it still does where a pack has no taxiways.
 
 ## 1. Sources
 
@@ -63,7 +65,7 @@ This needs the PLAN.md decision entry (D23, added with this note) and the releas
 
 1. For each airport in the pack's box with at least one hard runway: one Overpass query on the
    airport's bounding box (runways plus 1.5 km) for `aeroway ~ taxiway|taxilane|apron|
-   holding_position`, cached under `tools/nav/cache/osm/` (keyed by airport and date). About 190
+   holding_position`, cached under `tools/nav/cache/osm/` (keyed by airport and date). About 50
    queries for `pdx_oth`; throttle to one a second (Overpass fair use).
 2. Keep ways whose nodes are within the box; drop `area=yes` taxiways (draw aprons separately),
    `disused`, `abandoned`, `proposed`, `construction`. Split ways at shared nodes into segments.
@@ -111,10 +113,10 @@ them) into an additive `Airport::taxiways` / `Airport::aprons` (`core/NavTypes.h
   DEM: the flatten areas are built from the `Airport` alone, by the terrain service and the airport
   renderer, and the DEM at that moment depends on which tiles are loaded (W1b: loading tiles never
   moves the pavement). Aprons are flat at the mean of their edge heights (graded aprons are later).
-- **Cost**: KPDX would add several hundred areas (one per segment between shared nodes) to its 3
-runway areas. `FlattenSet::elevationM` loops
-  over every area with a bounding-box test, called per wheel per step and per terrain vertex. It
-  needs a uniform grid index (cell 500 m, areas listed per cell) before this lands.
+- **Cost**: KPDX adds several hundred areas (one per segment between shared nodes) to its 3
+  runway areas. `FlattenSet::elevationM` is called per wheel per step and per terrain vertex, so
+  instead of looping over every area it uses a uniform grid index (cells of about 140 m, areas listed
+  per cell; built in W8b, `FlattenSet.h`).
 
 ## 4. Device budget
 
@@ -130,8 +132,8 @@ runway areas. `FlattenSet::elevationM` loops
 
 ## 5. Cards
 
-The first version is too big for one pull request. It is split into three ready cards,
-[wp/W8a.md](wp/W8a.md), [wp/W8b.md](wp/W8b.md) and [wp/W8c.md](wp/W8c.md) (overview: [wp/W8.md](wp/W8.md)); they ship in 1.3.0:
+The first version was too big for one pull request. It was split into three cards,
+[wp/W8a.md](wp/W8a.md), [wp/W8b.md](wp/W8b.md) and [wp/W8c.md](wp/W8c.md) (overview: [wp/W8.md](wp/W8.md)); they are on `main` as 1.3.0, not tagged:
 
 | Card | What | Depends |
 |---|---|---|
@@ -140,4 +142,5 @@ The first version is too big for one pull request. It is split into three ready 
 | W8c | Taxiway and apron meshes on the surface, centerlines and edge lines; the generic stub removed where OSM data exists; screenshots | W8a, W8b |
 
 Later, not in these cards: hold-short lines and bars, taxiway lights, taxi routes on the map page
-(the names, then the network), taxiing ground speed and steering feel, signs.
+(the names, then the network), taxiing ground speed, signs. Steering for taxiing came later (F11,
+nose-wheel steering).
