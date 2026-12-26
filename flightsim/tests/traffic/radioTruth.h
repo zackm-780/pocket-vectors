@@ -306,6 +306,12 @@ struct Rel {
 
 // ---- the checker --------------------------------------------------------------------------------
 
+// What one objection is about, to compare two runs of a flight.
+struct About {
+    std::string callSign, why;  // callSign empty: no one aircraft
+    double t = 0;
+};
+
 struct Totals {
     std::array<unsigned, kPhrases> phrases{};
     std::array<unsigned, kRadioDrops> dropped{};
@@ -332,6 +338,7 @@ public:
     }
 
     std::vector<std::string> found;  // objections, at once and later
+    std::vector<About> about;        // of each of them
     Totals totals;                   // fromGround, unresolved and kept (promises)
     bool key = false;                // RADIO CHATTER is KEY
 
@@ -345,6 +352,7 @@ public:
             const bool sent = sentAway(p, c);
             p.bookNm = c.bookNm;
             p.seen = true;
+            p.callSign = c.callSign;
             p.pose = c.pose;
             p.goArounds = c.goArounds;
             p.phase = c.phase;
@@ -464,6 +472,7 @@ public:
 private:
     struct Past {
         bool seen = false;
+        std::string callSign;
         TrafficPose pose;
         int goArounds = 0;
         FlowPhase phase = FlowPhase::Approach;
@@ -583,6 +592,8 @@ private:
         char head[64];
         std::snprintf(head, sizeof head, "t=%.1f ", t);
         found.push_back(head + rows + ": " + why + describe(s, id));
+        const auto who = past_.find(id);
+        about.push_back({who == past_.end() ? "" : who->second.callSign, why, t});
     }
     template <class No>
     void manners(const std::array<std::string, 2>& rows, const State& s, const No& no) {

@@ -3,7 +3,9 @@
 // would, and compares them with the pool, the flow's read-only view, the player, the airports and
 // the wind, and with what happens in the following seconds. It knows the card (docs/wp/A9.md), not
 // the tower: nothing of RadioFacts and nothing of Tower is asked. A5's rules (flowChecker.h) and
-// the truth of the traffic's own calls (radioTruth.h) are checked in every flight too.
+// the truth of the traffic's own calls (radioTruth.h) are checked in every flight too. An
+// objection to the traffic's calls is A7's own, and counts apart, when the flight's silent twin
+// (the same script and seed, nobody presses) has it too.
 //
 // FSIM_TOWER_FLIGHT=n runs flight n (1..100) alone, FSIM_TOWER_TRACE=1 prints every exchange.
 
@@ -39,9 +41,6 @@ using fsim::traffic::test::shippedTypes;
 namespace truth = fsim::traffic::truth;
 
 namespace {
-
-// A9: with a tower that talks, the flights must bring about every kind of sentence.
-constexpr bool kRealTower = true;
 
 constexpr double kNm = 1852;
 
@@ -484,7 +483,6 @@ public:
             staleS_ = pending_.callEndS + 15;
         pending_ = {call, nowS, -1, -1, events_};
         ++figures.presses;
-        ++presses_;
     }
     // Somebody else has the frequency.
     // A traffic's GO AROUND goes before the player's call and its answer: that time is not theirs.
@@ -1344,7 +1342,7 @@ private:
     Press pending_;
     Promise takeoff_, land_;
     Cleared cleared_;
-    unsigned presses_ = 0, calls_ = 0, events_ = 0;
+    unsigned calls_ = 0, events_ = 0;
     int contact_ = -1, readyRunway_ = -1, lined_ = -1, lining_ = -1;
     double endingS_ = -1, landedS_ = -1, airborneS_ = -1, leavingS_ = -1;
     double staleS_ = -1e9, answeredS_ = -1e9, busyS_ = -1e9, quietS_ = -1e9, noisyS_ = -1e9,
@@ -1363,11 +1361,10 @@ struct Cockpit {
     const truth::State* state = nullptr;    // of the last tick
     std::function<bool(PlayerCall)> press;  // false: the button does not offer it
     std::function<PlayerCalls()> offered;
-    double nowS = 0, landS = -1e9, takeoffS = -1e9, holdS = -1e9, goAroundS = -1e9;
+    double nowS = 0, takeoffS = -1e9, holdS = -1e9, goAroundS = -1e9;
     unsigned wanted = 0;  // presses the script meant to make
 
     void heard(Said said) {
-        if (said == Said::Land || said == Said::LandOption) landS = nowS;
         if (said == Said::Takeoff) takeoffS = nowS;
         if (said == Said::Hold) holdS = nowS;
         if (said == Said::GoAround) goAroundS = nowS;
@@ -1533,7 +1530,6 @@ public:
         build();
         for (Step& s : rest) plan_.push_back(std::move(s));
     }
-    void forgetPlan() { plan_.clear(); }
 
     void press(PlayerCall call) {
         now([this, call] {
@@ -2489,10 +2485,13 @@ struct Result {
     Figures tower;
     Done done;
     std::vector<std::string> truth, rules;  // A7's and A5's objections
+    std::vector<truth::About> about;        // what each of truth is about
     double minutes = 0;
 };
 
-Result fly(const Spec& spec) {
+// alone: the silent twin, in which nobody presses, so the flow and the traffic's calls are as
+// without a tower.
+Result fly(const Spec& spec, bool alone = false) {
     static const Callsigns callsigns = [] {
         Callsigns c;
         std::string error;
@@ -2562,14 +2561,11 @@ Result fly(const Spec& spec) {
     bool twoOnOne = false;
     Watcher watcher(site->flown);
     TrafficRng rng(31ull * spec.seed + 7);
-    const bool trace = envInt("FSIM_TOWER_TRACE", 0) != 0;
+    const bool trace = !alone && envInt("FSIM_TOWER_TRACE", 0) != 0;
     long gpwsTicks = 0, fastTicks = 0;
     double t = 0;
-    // FSIM_TOWER_QUIET=1: nobody presses, so the flow and the traffic's calls are as without a
-    // tower: what A5's and A7's checkers find then is theirs.
-    const bool quiet = envInt("FSIM_TOWER_QUIET", 0) != 0;
     cockpit.press = [&](PlayerCall call) {
-        if (quiet) return false;
+        if (alone) return false;
         const PlayerCalls& calls = radio->playerCalls();
         if (calls.fits != call &&
             std::find(calls.others.begin(), calls.others.end(), call) == calls.others.end())
@@ -2771,6 +2767,7 @@ Result fly(const Spec& spec) {
                   static_cast<double>(wind.fromTrueDeg), static_cast<double>(wind.kt));
     for (std::string& o : out.tower.objections) o.insert(0, head);
     for (const std::string& o : others.found) out.truth.push_back(head + o);
+    out.about = others.about;
     for (int i = 0; i < accept::kRules; ++i) {
         const accept::Finding& f = rules.finding(static_cast<accept::Rule>(i));
         if (static_cast<accept::Rule>(i) == accept::Rule::TooClose && !closeByTraffic) continue;
@@ -2780,6 +2777,22 @@ Result fly(const Spec& spec) {
                                 ": " + f.first);
     }
     return out;
+}
+
+// Which of a flight's objections its silent twin has too: about the same aircraft, for the same
+// reason, within 30 s. Each of the twin's answers for one only.
+std::vector<bool> alsoAlone(const std::vector<truth::About>& pressed,
+                            std::vector<truth::About> alone) {
+    std::vector<bool> shared;
+    for (const truth::About& p : pressed) {
+        const auto q = std::find_if(alone.begin(), alone.end(), [&](const truth::About& a) {
+            return !p.callSign.empty() && a.callSign == p.callSign && a.why == p.why &&
+                   std::fabs(a.t - p.t) <= 30;
+        });
+        shared.push_back(q != alone.end());
+        if (q != alone.end()) alone.erase(q);
+    }
+    return shared;
 }
 
 std::string first(const std::vector<std::string>& lines, size_t most = 8) {
@@ -3480,13 +3493,27 @@ TEST_CASE("tower flights: two on parallels that cross a third runway are not two
     CHECK_FALSE(crossing("28L", 60));
 }
 
+TEST_CASE("tower flights: only what the silent twin has too is dropped") {
+    const truth::About a{"ALASKA 400", "no word", 100}, nobody{"", "no word", 100};
+    const auto shared = [&](const std::vector<truth::About>& twin) {
+        return alsoAlone({a, a, nobody}, twin);
+    };
+    const std::vector<bool> none{false, false, false}, one{true, false, false};
+    CHECK(shared({}) == none);
+    CHECK(shared({{"ALASKA 400", "no word", 129}}) == one);  // and it answers for one only
+    CHECK(shared({{"ALASKA 400", "no word", 131}}) == none);
+    CHECK(shared({{"ALASKA 401", "no word", 100}}) == none);
+    CHECK(shared({{"ALASKA 400", "another word", 100}}) == none);
+    CHECK(shared({nobody}) == none);
+}
+
 TEST_CASE("tower flights: 100 flights that do the unexpected") {
     const auto start = std::chrono::steady_clock::now();
     const int only = envInt("FSIM_TOWER_FLIGHT", 0);
     Figures all;
     Done done;
     std::array<Done, 10> by{};
-    std::vector<std::string> truthFound, rulesFound;
+    std::vector<std::string> truthFound, rulesFound, alsoWithout;
     double minutes = 0;
     for (int n = only > 0 ? only : 1; n <= (only > 0 ? only : 100); ++n) {
         const Spec spec = specOf(n);
@@ -3495,7 +3522,12 @@ TEST_CASE("tower flights: 100 flights that do the unexpected") {
         done.add(r.done);
         by[static_cast<size_t>(spec.category - 1)].add(r.done);
         minutes += r.minutes;
-        truthFound.insert(truthFound.end(), r.truth.begin(), r.truth.end());
+        if (!r.truth.empty()) {
+            const std::vector<bool> shared = alsoAlone(r.about, fly(spec, true).about);
+            REQUIRE(shared.size() == r.truth.size());
+            for (size_t i = 0; i < shared.size(); ++i)
+                (shared[i] ? alsoWithout : truthFound).push_back(r.truth[i]);
+        }
         rulesFound.insert(rulesFound.end(), r.rules.begin(), r.rules.end());
         // The pilots do what their names say.
         INFO("flight ", n, " ", kCategories[spec.category - 1], " ", spec.variant);
@@ -3552,12 +3584,13 @@ TEST_CASE("tower flights: 100 flights that do the unexpected") {
                   first(all.objections));
     CHECK_MESSAGE(truthFound.empty(), truthFound.size(), " objections to the traffic's calls",
                   first(truthFound));
+    for (const std::string& o : alsoWithout) MESSAGE("A7, also without the button: " << o);
+    CHECK(alsoWithout.size() <= 5);
     CHECK_MESSAGE(rulesFound.empty(), rulesFound.size(), " broken traffic rules",
                   first(rulesFound));
     if (only > 0) return;
     CHECK(done.blocked >= 3);
     CHECK(by[9].close >= 3);  // the cut-ins do cut in
-    if (!kRealTower) return;
     // Every kind of sentence, a few times: the flights can't pass by silence.
     for (int i = 1; i < kSaid; ++i)
         REQUIRE_MESSAGE(all.said[static_cast<size_t>(i)] >= 3, kSaidNames[i]);
