@@ -543,3 +543,14 @@ FSIM_LONG_TESTS=1 ./flightsim_tests -tc="radio truth: soak"
 FSIM_RADIO_SEED=7 FSIM_RADIO_TRACE=1 ./flightsim_tests -tc="radio truth: soak"
 FSIM_PACK=<data dir> ./flightsim_tests -tc="radio truth: the real pack" -ns
 ```
+
+The tower (A9) has both. `tests/traffic/towerTest.cpp` has one test for each of the ten rules, and
+`tests/traffic/towerFlightsTest.cpp` flies 100 flights that do the unexpected: the wrong runway,
+orbits, two go-arounds, landing and taking off without a word, calling again and again. Its checker
+knows the card and not the tower. It reads the rows, watches the promises, and asks for a clearance
+that is owed. One flight alone, with every exchange printed:
+
+```bash
+cd build
+FSIM_TOWER_FLIGHT=40 FSIM_TOWER_TRACE=1 ./flightsim_tests -tc="tower flights: 100 flights*"
+```

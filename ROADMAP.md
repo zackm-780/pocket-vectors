@@ -37,6 +37,11 @@ under [Next up](flightsim/docs/wp/README.md#next-up-one-session-per-card-in-this
   while orbiting the chase camera (the GPU, which also stays at its lowest clock).
 - X and Y on the RG40XXH match the printed labels in the PortMaster mapping. That still wants a
   confirmation in the game (A and B were checked on the device with the previous, swapped table).
+- Another aircraft that breaks off its approach is sometimes not told GO AROUND on the radio (found by
+  the 100 flights of A9, also without a call of the player: 4 in 100 unusual flights). Two at once: the
+  second call gets too old behind the first. Giving way far to the side: the call is never made. The
+  player crossing low beside a runway: the radio is silent as if they were landing. Nothing false is
+  said, and nobody flies differently. A7's code, `RadioCalls.cpp` and `RadioQueue.cpp`.
 
 ## 1.2
 
