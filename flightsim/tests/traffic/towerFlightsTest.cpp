@@ -7,7 +7,9 @@
 // objection to the traffic's calls is A7's own, and counts apart, when the flight's silent twin
 // (the same script and seed, nobody presses) has it too.
 //
-// FSIM_TOWER_FLIGHT=n runs flight n (1..100) alone, FSIM_TOWER_TRACE=1 prints every exchange.
+// Set 0 of the 100 scripts in CI; FSIM_LONG_TESTS=1 flies sets 0 to 5, the same scripts with other
+// seeds, and FSIM_TOWER_SET=k set k alone. FSIM_TOWER_FLIGHT=n runs flight n (1..100) alone,
+// FSIM_TOWER_TRACE=1 prints every exchange.
 
 #include <doctest/doctest.h>
 
@@ -33,6 +35,7 @@
 using namespace fsim;
 using namespace fsim::traffic;
 using fsim::traffic::accept::envInt;
+using fsim::traffic::accept::longTests;
 using fsim::traffic::accept::onPavement;
 using fsim::traffic::test::at;
 using fsim::traffic::test::kMagVarDeg;
@@ -1829,14 +1832,15 @@ constexpr const char* kCategories[10] = {
     "the normal thing", "another runway", "orbits",     "two go-arounds", "no calls",
     "leaves",           "ready",          "the button", "towers",         "jets and cut-ins"};
 
-Spec specOf(int number) {
+// Set k flies the same scripts with the seeds, and so the winds, of number + 100 k.
+Spec specOf(int number, int set) {
     using truth::SiteKind;
     Spec s;
     s.number = number;
     s.category = (number - 1) / 10 + 1;
     const int v = s.variant = (number - 1) % 10;
-    s.seed = static_cast<std::uint32_t>(number);
-    TrafficRng rng(7919ull * static_cast<unsigned>(number));
+    s.seed = static_cast<std::uint32_t>(number + 100 * set);
+    TrafficRng rng(7919ull * s.seed);
     rng.next();
     s.windFromDeg = static_cast<float>(rng.uniform(0, 360));
     s.windKt = static_cast<float>(rng.uniform(8, 15));
@@ -2486,6 +2490,7 @@ struct Result {
     Done done;
     std::vector<std::string> truth, rules;  // A7's and A5's objections
     std::vector<truth::About> about;        // what each of truth is about
+    std::vector<truth::About> rulesAbout;   // and each of rules
     double minutes = 0;
 };
 
@@ -2560,6 +2565,7 @@ Result fly(const Spec& spec, bool alone = false) {
     unsigned twiceSeen = 0, crossed = 0;
     bool twoOnOne = false;
     Watcher watcher(site->flown);
+    std::map<std::uint32_t, std::string> callSignOf;
     TrafficRng rng(31ull * spec.seed + 7);
     const bool trace = !alone && envInt("FSIM_TOWER_TRACE", 0) != 0;
     long gpwsTicks = 0, fastTicks = 0;
@@ -2676,6 +2682,8 @@ Result fly(const Spec& spec, bool alone = false) {
             if (const BookEntry* e = flow->book(f.field).find(f.bookId)) c.bookNm = e->distNm;
         }
         rules.step(snapshot(*system, *flow, airports, wind, pilot.view, t));
+        for (const TrafficAircraft& a : system->aircraft())
+            if (a.active()) callSignOf[a.id] = a.callSign;
         // TRAFFIC.md section 9: traffic gives way "45 s before it would come that close". A pass
         // that the player, carrying on as 45 s before, would not have made is the player's doing.
         flown.emplace_back(t, pilot.view);
@@ -2762,8 +2770,9 @@ Result fly(const Spec& spec, bool alone = false) {
     out.done.crossed = crossed;
     out.tower = tower.figures;
     char head[128];
-    std::snprintf(head, sizeof head, "flight %d (%s %d, %s, wind %.0f/%.0f): ", spec.number,
-                  kCategories[spec.category - 1], spec.variant, site->name.c_str(),
+    std::snprintf(head, sizeof head,
+                  "set %u flight %d (%s %d, %s, wind %.0f/%.0f): ", (spec.seed - 1) / 100,
+                  spec.number, kCategories[spec.category - 1], spec.variant, site->name.c_str(),
                   static_cast<double>(wind.fromTrueDeg), static_cast<double>(wind.kt));
     for (std::string& o : out.tower.objections) o.insert(0, head);
     for (const std::string& o : others.found) out.truth.push_back(head + o);
@@ -2772,9 +2781,16 @@ Result fly(const Spec& spec, bool alone = false) {
         const accept::Finding& f = rules.finding(static_cast<accept::Rule>(i));
         if (static_cast<accept::Rule>(i) == accept::Rule::TooClose && !closeByTraffic) continue;
         if (static_cast<accept::Rule>(i) == accept::Rule::TwoOnRunway && !twoOnOne) continue;
-        if (f.episodes > 0)
-            out.rules.push_back(head + std::string(accept::ruleName(static_cast<accept::Rule>(i))) +
-                                ": " + f.first);
+        if (f.episodes == 0) continue;
+        const char* rule = accept::ruleName(static_cast<accept::Rule>(i));
+        out.rules.push_back(head + std::string(rule) + ": " + f.first);
+        // The aircraft the finding names; the twin must have the rule as often.
+        std::string who;
+        static const std::regex id("id ([0-9]+) ");
+        for (std::sregex_iterator m(f.first.begin(), f.first.end(), id), end; m != end; ++m)
+            who += (who.empty() ? "" : " and ") +
+                   callSignOf[static_cast<std::uint32_t>(std::stoul((*m)[1]))];
+        out.rulesAbout.push_back({who, rule + (" x" + std::to_string(f.episodes)), f.firstS});
     }
     return out;
 }
@@ -3507,16 +3523,19 @@ TEST_CASE("tower flights: only what the silent twin has too is dropped") {
     CHECK(shared({nobody}) == none);
 }
 
-TEST_CASE("tower flights: 100 flights that do the unexpected") {
+namespace {
+
+// The 100 scripts with the seeds of one set; only > 0: that flight alone. In set 0 the pilots must
+// also have managed what their names say, and the tower have said every kind of sentence.
+void flySet(int set, int only) {
     const auto start = std::chrono::steady_clock::now();
-    const int only = envInt("FSIM_TOWER_FLIGHT", 0);
     Figures all;
     Done done;
     std::array<Done, 10> by{};
     std::vector<std::string> truthFound, rulesFound, alsoWithout;
     double minutes = 0;
     for (int n = only > 0 ? only : 1; n <= (only > 0 ? only : 100); ++n) {
-        const Spec spec = specOf(n);
+        const Spec spec = specOf(n, set);
         const Result r = fly(spec);
         all.add(r.tower);
         done.add(r.done);
@@ -3528,11 +3547,18 @@ TEST_CASE("tower flights: 100 flights that do the unexpected") {
             for (size_t i = 0; i < shared.size(); ++i)
                 (shared[i] ? alsoWithout : truthFound).push_back(r.truth[i]);
         }
-        rulesFound.insert(rulesFound.end(), r.rules.begin(), r.rules.end());
+        // A5's rules stay strict in set 0; the other sets count what the twin has too.
+        if (!r.rules.empty()) {
+            const std::vector<bool> shared =
+                set == 0 ? std::vector<bool>(r.rules.size())
+                         : alsoAlone(r.rulesAbout, fly(spec, true).rulesAbout);
+            for (size_t i = 0; i < shared.size(); ++i)
+                (shared[i] ? alsoWithout : rulesFound).push_back(r.rules[i]);
+        }
         // The pilots do what their names say.
-        INFO("flight ", n, " ", kCategories[spec.category - 1], " ", spec.variant);
+        INFO("set ", set, " flight ", n, " ", kCategories[spec.category - 1], " ", spec.variant);
         const Done& d = r.done;
-        switch (spec.category) {
+        switch (set == 0 ? spec.category : 0) {
         case 1: CHECK(d.landings >= 1); break;
         case 2: CHECK(d.otherRunway >= 1); break;
         case 3: CHECK(d.orbits >= 1); break;
@@ -3542,7 +3568,8 @@ TEST_CASE("tower flights: 100 flights that do the unexpected") {
         case 7: CHECK((d.wanted >= 1 && d.takeoffs >= 1)); break;
         case 8: CHECK(d.wanted >= 15); break;
         case 9: CHECK(d.takeoffs + d.landings >= 1); break;
-        default: CHECK(d.landings >= 1); break;
+        case 10: CHECK(d.landings >= 1); break;
+        default: break;
         }
         if (only > 0)
             MESSAGE("landings " << d.landings << ", takeoffs " << d.takeoffs << ", go-arounds "
@@ -3560,7 +3587,7 @@ TEST_CASE("tower flights: 100 flights that do the unexpected") {
                  std::to_string(all.said[static_cast<size_t>(i)]) + ",";
     const auto n = [&](Said said) { return all.said[static_cast<size_t>(said)]; };
     std::printf(
-        "tower flights: %d flights, %.0f min, %u presses of %u meant; said:%s unread %u; "
+        "tower flights: set %d, %d flights, %.0f min, %u presses of %u meant; said:%s unread %u; "
         "clearances %u, go-arounds %u, holds %u, %u answers, %u of them ROGER after 8 s "
         "(%.1f %%); takeoff promises %u (kept %u, "
         "taxied off %u), "
@@ -3569,7 +3596,7 @@ TEST_CASE("tower flights: 100 flights that do the unexpected") {
         "orbits, %u other runways, %u times left, %u short finals with the runway taken, the "
         "player flew into "
         "traffic %u times, %u pairs on parallels across a third runway; %.1f s\n",
-        only > 0 ? 1 : 100, minutes, all.presses, done.wanted, kinds.c_str(), n(Said::Unread),
+        set, only > 0 ? 1 : 100, minutes, all.presses, done.wanted, kinds.c_str(), n(Said::Unread),
         n(Said::Land) + n(Said::LandOption) + n(Said::Takeoff), n(Said::GoAround), n(Said::Hold),
         all.answers, all.rogers, 100.0 * all.rogers / std::max(1u, all.answers),
         all.takeoffPromises, all.takeoffKept, all.takeoffVoid, all.landPromises, all.landKept,
@@ -3584,11 +3611,11 @@ TEST_CASE("tower flights: 100 flights that do the unexpected") {
                   first(all.objections));
     CHECK_MESSAGE(truthFound.empty(), truthFound.size(), " objections to the traffic's calls",
                   first(truthFound));
-    for (const std::string& o : alsoWithout) MESSAGE("A7, also without the button: " << o);
-    CHECK(alsoWithout.size() <= 5);
+    for (const std::string& o : alsoWithout) MESSAGE("A7 or A5, also without the button: " << o);
     CHECK_MESSAGE(rulesFound.empty(), rulesFound.size(), " broken traffic rules",
                   first(rulesFound));
-    if (only > 0) return;
+    if (only > 0 || set != 0) return;
+    CHECK(alsoWithout.size() <= 5);  // so that it can't grow unnoticed
     CHECK(done.blocked >= 3);
     CHECK(by[9].close >= 3);  // the cut-ins do cut in
     // Every kind of sentence, a few times: the flights can't pass by silence.
@@ -3596,4 +3623,13 @@ TEST_CASE("tower flights: 100 flights that do the unexpected") {
         REQUIRE_MESSAGE(all.said[static_cast<size_t>(i)] >= 3, kSaidNames[i]);
     REQUIRE(all.takeoffKept >= 5);
     REQUIRE(all.landKept >= 20);
+}
+
+}  // namespace
+
+TEST_CASE("tower flights: 100 flights that do the unexpected") {
+    const int only = envInt("FSIM_TOWER_FLIGHT", 0);
+    const int one = envInt("FSIM_TOWER_SET", -1);
+    const int last = one >= 0 ? one : longTests() ? 5 : 0;
+    for (int set = one >= 0 ? one : 0; set <= last; ++set) flySet(set, only);
 }
