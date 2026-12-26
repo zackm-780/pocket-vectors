@@ -94,6 +94,8 @@ TEST_CASE("settings: round trip of every key") {
     s.radioChatter = traffic::RadioChatter::Full;  // A7
     s.radioVoice = false;                          // A8
     s.radioVolume = RadioVolume::High;
+    s.radioOwnVoice = false;  // A9
+    s.registration = "N4152B";
     REQUIRE(s.save(t.file("settings.ini")));
 
     Settings r;
@@ -114,6 +116,8 @@ TEST_CASE("settings: round trip of every key") {
     CHECK(r.radioChatter == traffic::RadioChatter::Full);
     CHECK_FALSE(r.radioVoice);
     CHECK(r.radioVolume == RadioVolume::High);
+    CHECK_FALSE(r.radioOwnVoice);
+    CHECK(r.registration == "N4152B");
 }
 
 TEST_CASE(
@@ -522,4 +526,59 @@ TEST_CASE("settings: radio_voice is on and radio_volume normal by default (A8)")
     CHECK(s.radioVolume == RadioVolume::High);
     CHECK(s.applyText("[settings]\nradio_volume = normal\n") == 0);
     CHECK(s.radioVolume == RadioVolume::Normal);
+}
+
+TEST_CASE("settings: radio_own_voice is on and there is no registration by default (A9)") {
+    Settings s;
+    CHECK(s.radioOwnVoice);
+    CHECK(s.registration.empty());
+    Settings shipped;
+    REQUIRE(shipped.load(kDefaults, ""));
+    CHECK(shipped.radioOwnVoice);
+    CHECK(shipped.registration.empty());
+    CHECK(s.applyText("[settings]\nradio_own_voice = false\nregistration = n4152b\n") == 0);
+    CHECK_FALSE(s.radioOwnVoice);
+    CHECK(s.registration == "N4152B");
+    CHECK(s.applyText("[settings]\nradio_own_voice = perhaps\n") == 1);  // kept
+    CHECK_FALSE(s.radioOwnVoice);
+    for (const char* bad : {"N", "N12", "N012B", "NA123", "4152B", "D-EABC", "N123456", "N1ABC",
+                            "N12I", "N12O", "N1A2", "N41 2B"}) {
+        CAPTURE(bad);
+        CHECK(s.applyText(std::string("[settings]\nregistration = ") + bad + "\n") == 1);
+        CHECK(s.registration == "N4152B");
+    }
+    for (const char* good : {"N123", "N12345", "N1234Z", "N987ZZ", "N5XY"}) {
+        CAPTURE(good);
+        CHECK(s.applyText(std::string("[settings]\nregistration = ") + good + "\n") == 0);
+        CHECK(s.registration == good);
+    }
+    CHECK(s.applyText("[settings]\nregistration =\n") == 0);  // none: one is made at the start
+    CHECK(s.registration.empty());
+}
+
+TEST_CASE("settings: a registration is made once, and is one the file takes (A9)") {
+    for (std::uint64_t seed = 0; seed < 500; ++seed) {
+        CAPTURE(seed);
+        Settings s;
+        CHECK(s.ensureRegistration(seed));
+        const std::string made = s.registration;
+        Settings back;
+        CHECK(back.applyText("[settings]\nregistration = " + made + "\n") == 0);
+        CHECK(back.registration == made);
+        CHECK_FALSE(s.ensureRegistration(seed + 1));  // kept
+        CHECK(s.registration == made);
+    }
+    TempDir t;
+    Settings s;
+    REQUIRE(s.ensureRegistration(7));
+    REQUIRE(s.save(t.file("settings.ini")));
+    Settings r;
+    REQUIRE(r.load(kDefaults, t.file("settings.ini")));
+    CHECK(r.registration == s.registration);
+    // A value that is no registration is replaced, and a new one made.
+    REQUIRE(writeFileAtomic(t.file("bad.ini"), "[settings]\nregistration = HB-ABC\n"));
+    REQUIRE(r.load(kDefaults, t.file("bad.ini")));
+    CHECK(r.registration.empty());
+    CHECK(r.ensureRegistration(7));
+    CHECK(r.registration == s.registration);
 }

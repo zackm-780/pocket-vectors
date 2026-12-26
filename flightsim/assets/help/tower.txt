@@ -1,0 +1,10 @@
+THE TOWER
+At an airport with an open tower you can talk to it. TRAFFIC and RADIO CHATTER must be on.
+Hold L2 and press A for the call that fits right now. On a keyboard: Y.
+Keep A held for the other calls, and pick one with the D-pad. On a keyboard: 1 to 4.
+Let go without a pick and nothing is said. Either way time goes back to 1x.
+The tower only talks to you after you have called. It follows what the aircraft does.
+A clearance that had to wait comes by itself.
+Ignoring it costs nothing: no nagging and no penalty.
+Call within 10 NM of the airport, or on the ground beside a runway.
+To switch off: RADIO CHATTER OFF in the settings. RADIO: MY VOICE OFF keeps your own calls as text.

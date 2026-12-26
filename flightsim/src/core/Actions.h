@@ -64,6 +64,13 @@ enum class Action {
     PlanUndo,
     // Additive (U4): time acceleration 1x, 2x, 4x, 8x (L2 + X, T).
     TimeScaleCycle,
+    // Additive (A9): the button to the tower (L2 + A, Y) and, while it is held, the four picks of
+    // its list (L2 + D-pad, 1 to 4).
+    RadioCall,
+    RadioPickUp,
+    RadioPickRight,
+    RadioPickDown,
+    RadioPickLeft,
     Count
 };
 

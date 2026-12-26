@@ -3,12 +3,14 @@
 #include <algorithm>
 
 #include "core/Log.h"
+#include "traffic/TowerWords.h"
 
 namespace fsim::audio {
 namespace {
 
 using traffic::RadioCallKind;
 using traffic::RadioFacts;
+using traffic::RadioPlace;
 using traffic::RadioPlayer;
 
 constexpr const char* kDigits[] = {"ZERO", "ONE", "TWO",   "THREE", "FOUR",
@@ -316,6 +318,237 @@ void selfCall(Words& w, const RadioFacts& f) {
     w.word(f.station);
 }
 
+// ---- A9: the player and the tower ---------------------------------------------------------------
+
+// The leg of the circuit, nullptr: none.
+const char* legWords(RadioPlace place) {
+    switch (place) {
+    case RadioPlace::LeftBase: return "LEFT BASE";
+    case RadioPlace::RightBase: return "RIGHT BASE";
+    case RadioPlace::LeftDownwind: return "LEFT DOWNWIND";
+    case RadioPlace::RightDownwind: return "RIGHT DOWNWIND";
+    default: return nullptr;
+    }
+}
+bool onLeg(RadioPlace place) {
+    return place == RadioPlace::Final || legWords(place) != nullptr;
+}
+
+// Where another one is: "ON TWO MILE FINAL", "ON FINAL" or "ON LEFT BASE".
+void onLegPart(Words& w, const RadioFacts& f) {
+    if (f.place == RadioPlace::Final && f.placeMiles < 2) {
+        w.word("ON FINAL");
+        return;
+    }
+    w.word("ON");
+    if (f.place == RadioPlace::Final) {
+        w.number(f.placeMiles);
+        w.word("MILE FINAL");
+    } else {
+        w.word(legWords(f.place));
+    }
+}
+
+// Where the player is.
+void inboundPart(Words& w, const RadioFacts& f) {
+    if (f.place == RadioPlace::MilesOut) {
+        w.number(f.placeMiles);
+        w.word(f.placeMiles == 1 ? "MILE" : "MILES");
+        w.word(traffic::compassName(f.placeCompass8));
+        w.comma();
+        w.word("INBOUND");
+    } else if (onLeg(f.place)) {
+        if (const char* leg = legWords(f.place)) {
+            w.word(leg);
+        } else if (f.placeMiles >= 2) {
+            w.number(f.placeMiles);
+            w.word("MILE FINAL");
+        } else {
+            w.word("FINAL");
+        }
+        w.comma();
+        w.namedRunway(f.runway);
+    } else {
+        if (f.place == RadioPlace::Overhead) {
+            w.word("OVERHEAD");
+            w.comma();
+        }
+        w.word("INBOUND");
+    }
+    if (f.option) {
+        w.comma();
+        w.word("FOR THE OPTION");
+    }
+}
+
+// The player to the tower.
+void playerCall(Words& w, const RadioFacts& f) {
+    w.word(f.station);
+    w.word("TOWER");
+    w.comma();
+    if (f.kind == RadioCallKind::PlayerSayAgain) {
+        w.word("SAY AGAIN");
+        w.comma();
+        w.callSign(f.callSign);
+        return;
+    }
+    w.callSign(f.callSign);
+    w.comma();
+    switch (f.kind) {
+    case RadioCallKind::PlayerInbound: inboundPart(w, f); break;
+    case RadioCallKind::PlayerReady:
+        w.word("READY FOR DEPARTURE");
+        w.namedRunway(f.runway);
+        break;
+    case RadioCallKind::PlayerGoingAround: w.word("GOING AROUND"); break;
+    default: w.word("LEAVING THE AREA");  // PlayerLeaving
+    }
+}
+
+void reasonPart(Words& w, const RadioFacts& f) {
+    const bool runway = f.place == RadioPlace::OnRunway;
+    const bool departing = f.place == RadioPlace::Departing;
+    if (!runway && !departing && !onLeg(f.place)) return;
+    w.comma();
+    w.word("TRAFFIC");
+    if (runway)
+        w.word("ON THE RUNWAY");
+    else if (departing)
+        w.word("DEPARTING");
+    else
+        onLegPart(w, f);
+    if (f.placeRunway[0] == 0) return;
+    if (runway)
+        w.runway(f.placeRunway);  // "runway" has been said
+    else
+        w.namedRunway(f.placeRunway);
+}
+
+// "NUMBER TWO, FOLLOW SKYHAWK ON TWO MILE FINAL".
+void numberPart(Words& w, const RadioFacts& f) {
+    w.word("NUMBER");
+    w.number(f.number);
+    w.comma();
+    if (f.followType[0] == 0) return;
+    w.word("FOLLOW");
+    w.word(f.followType);
+    if (onLeg(f.place)) onLegPart(w, f);
+    w.comma();
+}
+
+// The tower to the player.
+void towerAnswer(Words& w, const RadioFacts& f) {
+    w.callSign(f.callSign);
+    w.comma();
+    switch (f.kind) {
+    case RadioCallKind::TowerInUse:
+        w.namedRunway(f.runway);
+        w.comma();
+        w.word("IN USE");
+        windPart(w, f);
+        break;
+    case RadioCallKind::TowerContinue:
+        w.namedRunway(f.runway);
+        w.comma();
+        w.word("CONTINUE");
+        reasonPart(w, f);
+        break;
+    case RadioCallKind::TowerNumber:
+        w.namedRunway(f.runway);
+        w.comma();
+        numberPart(w, f);
+        break;
+    case RadioCallKind::TowerLand:
+        if (f.number >= 2) numberPart(w, f);
+        w.namedRunway(f.runway);
+        w.comma();
+        w.word(f.option ? "CLEARED FOR THE OPTION" : "CLEARED TO LAND");
+        windPart(w, f);
+        break;
+    case RadioCallKind::TowerTakeoff:
+        w.namedRunway(f.runway);
+        w.comma();
+        w.word("CLEARED FOR TAKEOFF");
+        windPart(w, f);
+        break;
+    case RadioCallKind::TowerHold:
+        if (f.onRunway) {
+            w.word("HOLD POSITION");
+        } else {
+            w.word("HOLD SHORT");
+            w.namedRunway(f.runway);
+        }
+        reasonPart(w, f);
+        break;
+    case RadioCallKind::TowerGoAround:
+        w.word("GO AROUND");
+        reasonPart(w, f);
+        break;
+    case RadioCallKind::TowerPattern:
+        w.word("ROGER");
+        if (f.side == 0) break;
+        w.comma();
+        w.word(f.side < 0 ? "MAKE LEFT TRAFFIC" : "MAKE RIGHT TRAFFIC");
+        w.namedRunway(f.runway);
+        break;
+    case RadioCallKind::TowerUnable:
+        w.word("UNABLE");
+        w.namedRunway(f.runway);
+        w.comma();
+        w.word(f.notPaved ? "NOT PAVED" : "TOO SHORT");
+        break;
+    default: w.word("ROGER");  // TowerRoger
+    }
+}
+
+// Whether the player has something to say back.
+bool answered(const RadioFacts& f) {
+    return f.kind != RadioCallKind::TowerRoger &&
+           (f.kind != RadioCallKind::TowerPattern || f.side != 0);
+}
+
+void playerReadBack(Words& w, const RadioFacts& f) {
+    switch (f.kind) {
+    case RadioCallKind::TowerInUse: w.runway(f.runway); break;
+    case RadioCallKind::TowerContinue:
+        w.word("CONTINUING");
+        w.runway(f.runway);
+        break;
+    case RadioCallKind::TowerNumber:
+        w.runway(f.runway);
+        w.comma();
+        w.word("NUMBER");
+        w.number(f.number);
+        break;
+    case RadioCallKind::TowerLand:
+        w.word(f.option ? "CLEARED FOR THE OPTION" : "CLEARED TO LAND");
+        w.comma();
+        w.runway(f.runway);
+        break;
+    case RadioCallKind::TowerTakeoff:
+        w.word("CLEARED FOR TAKEOFF");
+        w.comma();
+        w.runway(f.runway);
+        break;
+    case RadioCallKind::TowerHold:
+        if (f.onRunway) {
+            w.word("HOLDING POSITION");
+        } else {
+            w.word("HOLDING SHORT");
+            w.runway(f.runway);
+        }
+        break;
+    case RadioCallKind::TowerGoAround: w.word("GOING AROUND"); break;
+    case RadioCallKind::TowerPattern:
+        w.word(f.side < 0 ? "LEFT TRAFFIC" : "RIGHT TRAFFIC");
+        w.runway(f.runway);
+        break;
+    default: w.word("ROGER");  // TowerUnable
+    }
+    w.comma();
+    w.callSign(f.callSign);
+}
+
 }  // namespace
 
 void RadioMissing::note(std::string_view word, int voice) {
@@ -326,19 +559,38 @@ void RadioMissing::note(std::string_view word, int voice) {
 }
 
 bool radioSpeech(const RadioFacts& facts, std::uint32_t aircraftId, const RadioBank& bank,
-                 RadioSpeech& out, RadioMissing& missing) {
+                 RadioSpeech& out, RadioMissing& missing, bool ownVoice) {
     out.count = 0;
     out.durS = 0;
-    const bool tower = traffic::withTower(facts.kind) && facts.kind != RadioCallKind::OnFinal;
+    const bool mine = traffic::playerSays(facts.kind);
+    const bool toPlayer = traffic::towerToPlayer(facts.kind);
+    const bool tower = toPlayer || (!mine && traffic::withTower(facts.kind) &&
+                                    facts.kind != RadioCallKind::OnFinal);
+    const bool readBack = toPlayer && ownVoice && answered(facts);
     const int pilot = bank.pilotVoice(aircraftId);
-    if (pilot < 0 || (tower && !bank.has(0))) return false;
-    Words w(bank, out, missing, tower ? 0 : pilot);
-    if (tower)
+    if (mine) {
+        if (!ownVoice || !bank.has(kRadioPlayerVoice)) return false;
+    } else if (toPlayer) {
+        if (!bank.has(0) || (readBack && !bank.has(kRadioPlayerVoice))) return false;
+    } else if (pilot < 0 || (tower && !bank.has(0))) {
+        return false;
+    }
+    Words w(bank, out, missing, tower ? 0 : (mine ? kRadioPlayerVoice : pilot));
+    if (mine) {
+        playerCall(w, facts);
+    } else if (toPlayer) {
+        towerAnswer(w, facts);
+        if (readBack) {
+            w.over(kRadioPlayerVoice);
+            playerReadBack(w, facts);
+        }
+    } else if (tower) {
         towerCall(w, facts, pilot);
-    else if (facts.kind == RadioCallKind::OnFinal)
+    } else if (facts.kind == RadioCallKind::OnFinal) {
         report(w, facts);
-    else
+    } else {
         selfCall(w, facts);
+    }
     if (!w.complete()) {
         out.count = 0;
         return false;
@@ -349,7 +601,8 @@ bool radioSpeech(const RadioFacts& facts, std::uint32_t aircraftId, const RadioB
 
 double RadioTalker::talkS(const traffic::RadioCall& call, const traffic::RadioFacts& facts) {
     built_ = 0;
-    if (!bank_ || !radioSpeech(facts, call.aircraftId, *bank_, speech_, missing_)) return 0;
+    if (!bank_ || !radioSpeech(facts, call.aircraftId, *bank_, speech_, missing_, ownVoice_))
+        return 0;
     built_ = call.serial;
     return speech_.durS;
 }

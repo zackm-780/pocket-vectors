@@ -45,6 +45,7 @@ struct FlowInputs {
     double simTimeS = 0;
     int timeScale = 1;                     // no new aircraft at 4x or faster
     const Airport* destination = nullptr;  // of the flight plan, nullptr: none
+    TakeoffPromise promise{};              // A9: of Radio::tower
 };
 
 enum class FlowPhase : std::uint8_t {

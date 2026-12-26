@@ -8,16 +8,11 @@
 #include "core/Geo.h"
 #include "core/Units.h"
 #include "traffic/AirportOps.h"
+#include "traffic/Legs.h"
+#include "traffic/TowerWords.h"
 
 namespace fsim::traffic {
 namespace {
-
-// The legs, as seen from the runway.
-constexpr double kFinalRad = degToRad(15), kFinalSlope = 0.1, kFinalWideM = 60;
-constexpr double kBaseRad = degToRad(35), kBaseOutM = 200;
-constexpr double kDownwindRad = degToRad(20);
-constexpr double kEntryRad = degToRad(135);  // off the runway's course, toward the centerline
-constexpr double kPatternMinM = nmToM(0.3), kPatternMaxM = nmToM(3);
 
 // The moments.
 constexpr double kFarFinalNm = 8, kNearFinalNm = 3, kShortFinalNm = 0.4;
@@ -28,17 +23,8 @@ constexpr double kClimbingFpm = 200;               // faster up: not on its way 
 constexpr double kAroundS = 10, kHeldS = 2;
 constexpr double kWasCloseS = 20;  // a break-off this long after it was near in
 constexpr float kMovingKt = 1, kEnteringKt = 30, kExitKt = 70;
-constexpr double kEdgeM = 10;  // around the pavement
 constexpr double kTowerLookS = 1;
 constexpr std::uint32_t kAskTicks = 10;  // mayLand, for each slot
-constexpr double kTurnedNm = 1;          // the way to fly over the distance left: another way
-
-// In the approach with far more way booked than the leftNm of this one: the flow sent it another.
-bool sentElsewhere(const AirportFlow& flow, const FlowAircraft& f, double leftNm) {
-    if (f.phase != FlowPhase::Approach) return false;
-    const BookEntry* e = flow.book(f.field).find(f.bookId);
-    return !e || e->distNm > leftNm + kTurnedNm;
-}
 
 // The player, as others see it.
 constexpr double kPlayerFinalNm = 8, kPlayerSlope = 0.18, kPlayerWideM = 100;
@@ -62,59 +48,6 @@ constexpr Words kWords[] = {
     {{}, K::ClearOfRunway},
 };
 
-// An aircraft as seen from its runway.
-struct Where {
-    double alongM = 0, rightM = 0;
-    double offRad = 0;  // its track off the runway's course, + to the right
-    int side = 0;       // of the centerline: -1 left, +1 right
-};
-
-Where locate(const FieldRunways& runways, int runway, const TrafficPose& p) {
-    const RunwayPos at = runways.position(runway, p.latDeg, p.lonDeg);
-    return {at.alongM, at.rightM, wrapPi(p.trackTrueRad - runways[runway].courseTrueRad),
-            at.rightM < 0 ? -1 : 1};
-}
-
-// Where a final is flown, whatever the track.
-bool overFinal(const Where& w) {
-    return w.alongM < 0 && std::fabs(w.rightM) < kFinalSlope * -w.alongM + kFinalWideM;
-}
-
-bool finalLeg(const Where& w) {
-    return overFinal(w) && std::fabs(w.offRad) < kFinalRad;
-}
-bool baseLeg(const Where& w) {
-    return w.alongM < 0 && std::fabs(w.rightM) > kBaseOutM &&
-           std::fabs(wrapPi(w.offRad + w.side * degToRad(90))) < kBaseRad;
-}
-bool patternWide(const Where& w) {
-    return std::fabs(w.rightM) > kPatternMinM && std::fabs(w.rightM) < kPatternMaxM;
-}
-bool downwindLeg(const Where& w) {
-    return patternWide(w) && std::fabs(wrapPi(w.offRad - kPi)) < kDownwindRad;
-}
-bool entryLeg(const Where& w) {
-    return w.alongM > 0 && patternWide(w) &&
-           std::fabs(wrapPi(w.offRad + w.side * kEntryRad)) < kDownwindRad;
-}
-double toGoNm(const Where& w) {
-    return mToNm((baseLeg(w) ? std::fabs(w.rightM) : 0.0) - w.alongM);
-}
-
-bool onStrip(const RunwayEnd& r, double alongM, double rightM, double edgeM) {
-    return alongM >= r.startM - edgeM && alongM <= r.endM + edgeM &&
-           std::fabs(rightM) <= r.halfWidthM + edgeM;
-}
-// On the pavement of this runway or of one that conflicts with it.
-bool playerOnPavement(const FieldRunways& runways, int runway, const PlayerView& player) {
-    if (!player.onGround) return false;
-    for (int i = 0; i < runways.count(); ++i) {
-        const RunwayPos p = runways.position(i, player.latDeg, player.lonDeg);
-        if (runways.conflict(runway, i) && onStrip(runways[i], p.alongM, p.rightM, kEdgeM))
-            return true;
-    }
-    return false;
-}
 // What may be said of the player to one that uses this runway.
 RadioPlayer whereIsPlayer(const RadioField& field, int runway, const PlayerView& player) {
     if (playerOnPavement(field.runways, runway, player)) return RadioPlayer::OnRunway;
@@ -185,13 +118,9 @@ void playerPart(Line& line, const RadioFacts& f) {
 }
 
 void windPart(Line& line, const RadioFacts& f) {
-    if (f.windKt == 0) {
-        line.add(", WIND CALM");
-        return;
-    }
-    char text[24];
-    std::snprintf(text, sizeof text, ", WIND %03d/%d", f.windFromMagDeg, f.windKt);
-    line.add(text);
+    char words[kRadioWindChars];
+    radioWindWords(f.windFromMagDeg, f.windKt, words);  // as the tower's clearances have it
+    line.add(", ").add(words);
 }
 
 // What the tower's row may do without when it does not fit.
@@ -342,11 +271,34 @@ bool parseRadioChatter(std::string_view text, RadioChatter& out) {
 }
 
 const char* radioCallKindName(RadioCallKind kind) {
-    static constexpr const char* kNames[] = {
-        "on final",    "cleared to land", "line up and wait", "cleared for takeoff",
-        "go around",   "exit runway",     "entering pattern", "downwind",
-        "base",        "final",           "clear of runway",  "taking runway",
-        "going around"};
+    static constexpr const char* kNames[] = {"on final",
+                                             "cleared to land",
+                                             "line up and wait",
+                                             "cleared for takeoff",
+                                             "go around",
+                                             "exit runway",
+                                             "entering pattern",
+                                             "downwind",
+                                             "base",
+                                             "final",
+                                             "clear of runway",
+                                             "taking runway",
+                                             "going around",
+                                             "player inbound",
+                                             "player ready",
+                                             "player going around",
+                                             "player say again",
+                                             "player leaving",
+                                             "tower in use",
+                                             "tower continue",
+                                             "tower number",
+                                             "tower land",
+                                             "tower takeoff",
+                                             "tower hold",
+                                             "tower go around",
+                                             "tower pattern",
+                                             "tower roger",
+                                             "tower unable"};
     static_assert(sizeof kNames / sizeof kNames[0] == kRadioCallKinds);
     return kNames[static_cast<int>(kind)];
 }
@@ -359,7 +311,9 @@ int RadioText::chars() const {
 
 void radioText(const RadioFacts& facts, RadioText& out) {
     out = RadioText{};
-    if (facts.kind == RadioCallKind::OnFinal)
+    if (playerSays(facts.kind) || towerToPlayer(facts.kind))
+        towerRadioText(facts, out);
+    else if (facts.kind == RadioCallKind::OnFinal)
         reportText(facts, out);
     else if (withTower(facts.kind))
         towerText(facts, out);
@@ -551,10 +505,9 @@ bool RadioWatch::askLand(int slot, const RadioScene& scene) {
 // line. The book has the way still to fly, which is then far more than is left of this approach.
 bool RadioWatch::turnedAway(int slot, const RadioScene& scene) const {
     const FlowAircraft& f = scene.flow.aircraft(slot);
-    if (f.id == 0 || f.phase != FlowPhase::Approach) return false;
-    const Where w = locate(fields_[static_cast<std::size_t>(f.field)].runways, f.runway,
-                           scene.traffic.aircraft()[static_cast<std::size_t>(slot)].cur);
-    return (finalLeg(w) || baseLeg(w)) && sentElsewhere(scene.flow, f, toGoNm(w));
+    return f.id != 0 &&
+           traffic::turnedAway(scene.flow, f, fields_[static_cast<std::size_t>(f.field)].runways,
+                               scene.traffic.aircraft()[static_cast<std::size_t>(slot)].cur);
 }
 
 bool RadioWatch::finalNotLeft(int slot, const RadioScene& scene) const {

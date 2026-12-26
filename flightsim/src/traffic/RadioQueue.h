@@ -4,10 +4,13 @@
 // keeps quiet when it should, and has the exchange on the screen and the last ten. Simulation owns
 // one Radio and ticks it after the traffic.
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <string_view>
 
 #include "traffic/RadioCalls.h"
+#include "traffic/Tower.h"
 
 namespace fsim::traffic {
 
@@ -22,6 +25,7 @@ constexpr double kRadioPinS = 60;   // the aircraft stays in the pool (section 5
 constexpr double kRadioNearNm = 5;
 constexpr double kRadioQuietAglFt = 200;  // the player's landing, below this
 constexpr int kRadioLog = 10;
+constexpr double kRadioEpsS = 1e-6;  // sim times that are meant to be the same
 
 double radioTalkS(const RadioText& text);
 
@@ -55,16 +59,34 @@ public:
     // The call whose turn it is, taken out of the queue: the most important and then the oldest
     // that the limits allow and that is still true. Those that are too old or no longer true are
     // dropped. False: nothing is to be said now. stillTrue: bool(const RadioCall&).
+    // only: A9, nothing but calls of this kind.
     template <class StillTrue>
-    bool next(double nowS, bool silent, StillTrue&& stillTrue, RadioCall& out) {
+    bool next(double nowS, bool silent, StillTrue&& stillTrue, RadioCall& out,
+              const RadioCallKind* only = nullptr) {
         dropOld(nowS, silent);
-        if (silent || !mayTalk(nowS)) return false;
-        for (int i = pick(nowS); i >= 0; i = pick(nowS)) {
+        static constexpr RadioCallKind kGoAround = RadioCallKind::GoAround;
+        if (silent || nowS < minuteFreeS() - kRadioEpsS) return false;
+        if (nowS < freeS_ - kRadioEpsS) {  // the gap
+            if (nowS < goAroundFreeS_ - kRadioEpsS) return false;
+            only = &kGoAround;
+        }
+        for (int i = pick(nowS, only); i >= 0; i = pick(nowS, only)) {
             out = waiting_[static_cast<std::size_t>(i)].call;
             const bool yes = stillTrue(static_cast<const RadioCall&>(out));
             take(i);
             if (yes) return true;
             ++counts_.dropped[static_cast<std::size_t>(RadioDrop::Untrue)];
+        }
+        return false;
+    }
+    // A9: a call of this kind waits that is still true and whose turn can come before it is too
+    // old: the limits for its aircraft and for a minute end in time (the gap is not counted).
+    template <class StillTrue>
+    bool holds(RadioCallKind kind, double nowS, StillTrue&& stillTrue) const {
+        for (int i = 0; i < count_; ++i) {
+            const Waiting& w = waiting_[static_cast<std::size_t>(i)];
+            if (w.call.kind == kind && !old(w, std::max(nowS, allowedS(w))) && stillTrue(w.call))
+                return true;
         }
         return false;
     }
@@ -84,8 +106,13 @@ private:
         double startS = 0;
     };
     void dropOld(double nowS, bool silent);
-    bool mayTalk(double nowS) const;  // the gap and the limit for each minute
-    int pick(double nowS) const;      // the first whose aircraft may be talked about, -1: none
+    static bool old(const Waiting& w, double nowS);
+    // From when the limits let it be said: for its aircraft, and of exchanges in a minute.
+    double aircraftFreeS(const Waiting& w) const;
+    double minuteFreeS() const;
+    double allowedS(const Waiting& w) const { return std::max(aircraftFreeS(w), minuteFreeS()); }
+    // The first whose aircraft may be talked about, -1: none.
+    int pick(double nowS, const RadioCallKind* only) const;
     void take(int i);
 
     std::array<Waiting, kRadioWaiting> waiting_{};
@@ -93,6 +120,8 @@ private:
     std::array<Said, kRadioPerMinute> said_{};  // the last ones begun, a ring
     unsigned begun_ = 0;
     double freeS_ = -1e9;  // the gap after the last one ends
+    // A9: after what the player and the tower said, a GO AROUND comes right after it.
+    double goAroundFreeS_ = -1e9;
     RadioCounts counts_;
 };
 
@@ -122,6 +151,7 @@ public:
 
 class Radio {
 public:
+    Radio() { tower_.off(); }  // A9: the chatter is off until it is set
     // Off: no work and nothing on the screen; back on, it starts from what is so then. The log stays.
     void setChatter(RadioChatter chatter);
     RadioChatter chatter() const { return chatter_; }
@@ -144,15 +174,26 @@ public:
     const RadioWatch& watch() const { return watch_; }
     int station() const { return station_; }  // the field on the frequency, -1: none
 
+    // A9: the player and the tower.
+    void setPlayerCallSign(std::string_view callSign) { tower_.setPlayerCallSign(callSign); }
+    void call(PlayerCall call) {
+        if (chatter_ != RadioChatter::Off) tower_.call(call);
+    }
+    const PlayerCalls& playerCalls() const { return tower_.calls(); }
+    const Tower& tower() const { return tower_; }
+
 private:
     int nearestField(const AirportFlow& flow, const PlayerView& player) const;
     int priority(const RadioCall& call, const RadioScene& scene) const;
     bool silent(const RadioInputs& in);
+    void tune(const AirportFlow& flow, int field);  // another field drops what waits
+    void begin(const RadioCall& call, const RadioFacts& facts, double nowS);  // an exchange
 
     RadioChatter chatter_ = RadioChatter::Off;
     RadioTalkTime* talkTime_ = nullptr;  // A8
     RadioWatch watch_;
     RadioQueue queue_;
+    Tower tower_;  // A9
     int station_ = -1;
     const Airport* stationAirport_ = nullptr;
     bool landing_ = false;  // the player, from kRadioQuietAglFt until slow on the ground

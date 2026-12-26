@@ -162,16 +162,26 @@ TEST_CASE("ui: swap A/B writes device_labels and keeps every other line") {
 
 TEST_CASE("ui: how-to pages load from assets/help and about shows credits") {
     const std::vector<HelpTextPage> pages = loadHelpTexts("assets/help");
-    REQUIRE(pages.size() == 8);
+    REQUIRE(pages.size() == 9);
     CHECK(pages[0].id == "first-flight");
     CHECK(pages[3].id == "ils");
     CHECK(pages[5].id == "fms-plans");
-    CHECK(pages[7].id == "troubleshooting");
+    CHECK(pages[7].id == "tower");  // A9
+    CHECK(pages[8].id == "troubleshooting");
     for (const HelpTextPage& page : pages) {
         INFO(page.id);
         CHECK_FALSE(page.title.empty());
         CHECK_FALSE(page.lines.empty());
     }
+    CHECK(pages[7].title == "THE TOWER");
+    std::string tower;
+    for (const std::string& line : pages[7].lines) {
+        CHECK(line.size() <= 68);
+        tower += line + " ";
+    }
+    CHECK(pages[7].lines.size() <= 26);  // one screen
+    CHECK(tower.find("L2 and press A") != std::string::npos);
+    CHECK(tower.find("RADIO CHATTER OFF") != std::string::npos);
     std::string plans;
     for (const std::string& line : pages[5].lines) plans += line;
     CHECK(plans.find("flightsim/data/plans") != std::string::npos);

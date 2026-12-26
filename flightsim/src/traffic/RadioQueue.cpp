@@ -9,7 +9,6 @@
 namespace fsim::traffic {
 namespace {
 
-constexpr double kEpsS = 1e-6;
 constexpr double kSwitchNm = 2;  // another field must be this much nearer
 constexpr float kRolledOutKt = 30;
 constexpr float kClimbsAwayFpm = 300;
@@ -76,27 +75,34 @@ void RadioQueue::dropAll(RadioDrop why) {
 
 void RadioQueue::dropOld(double nowS, bool silent) {
     for (int i = count_ - 1; i >= 0; --i) {
-        if (nowS - waiting_[static_cast<std::size_t>(i)].sinceS <= kRadioMaxAgeS + kEpsS) continue;
+        if (!old(waiting_[static_cast<std::size_t>(i)], nowS)) continue;
         ++counts_.dropped[index(silent ? RadioDrop::Silenced : RadioDrop::Old)];
         take(i);
     }
 }
 
-bool RadioQueue::mayTalk(double nowS) const {
-    // said_[begun_ % n] is the oldest of the last n.
-    return nowS >= freeS_ - kEpsS && (begun_ < kRadioPerMinute ||
-                                      nowS - said_[begun_ % kRadioPerMinute].startS >= 60 - kEpsS);
+bool RadioQueue::old(const Waiting& w, double nowS) {
+    return nowS - w.sinceS > kRadioMaxAgeS + kRadioEpsS;
 }
 
-int RadioQueue::pick(double nowS) const {
+double RadioQueue::aircraftFreeS(const Waiting& w) const {
+    double freeS = -1e9;
+    for (const Said& s : said_)
+        if (s.aircraftId == w.call.aircraftId)
+            freeS = std::max(freeS, s.startS + kRadioAircraftGapS);
+    return freeS;
+}
+
+double RadioQueue::minuteFreeS() const {
+    // said_[begun_ % n] is the oldest of the last n.
+    return begun_ < kRadioPerMinute ? -1e9 : said_[begun_ % kRadioPerMinute].startS + 60;
+}
+
+int RadioQueue::pick(double nowS, const RadioCallKind* only) const {
     int best = -1;
     for (int i = 0; i < count_; ++i) {
         const Waiting& w = waiting_[static_cast<std::size_t>(i)];
-        const bool lately = std::any_of(said_.begin(), said_.end(), [&](const Said& s) {
-            return s.aircraftId == w.call.aircraftId &&
-                   nowS - s.startS < kRadioAircraftGapS - kEpsS;
-        });
-        if (lately) continue;
+        if ((only && w.call.kind != *only) || nowS < aircraftFreeS(w) - kRadioEpsS) continue;
         const Waiting* b = best < 0 ? nullptr : &waiting_[static_cast<std::size_t>(best)];
         if (!b || w.priority < b->priority || (w.priority == b->priority && w.sinceS < b->sinceS))
             best = i;
@@ -113,6 +119,7 @@ void RadioQueue::begin(const RadioCall& call, double nowS, double talkS) {
     ++counts_.said;
     said_[begun_++ % kRadioPerMinute] = {call.aircraftId, nowS};
     freeS_ = nowS + talkS + kRadioGapS;
+    goAroundFreeS_ = playerSays(call.kind) || towerToPlayer(call.kind) ? nowS + talkS : freeS_;
 }
 
 // ---- the radio ----------------------------------------------------------------------------------
@@ -121,6 +128,7 @@ void Radio::setChatter(RadioChatter chatter) {
     if (chatter == chatter_) return;
     if (chatter == RadioChatter::Off) {
         queue_.dropAll(RadioDrop::Silenced);
+        tower_.off();  // A9
         showing_ = false;
     } else if (chatter_ == RadioChatter::Off) {
         watch_.forget();
@@ -134,6 +142,8 @@ void Radio::setChatter(RadioChatter chatter) {
 
 void Radio::reset(const RadioConditions& conditions) {
     watch_.configure(conditions);
+    tower_.configure(conditions);
+    if (chatter_ == RadioChatter::Off) tower_.off();
     queue_.clear();
     station_ = -1;
     stationAirport_ = nullptr;
@@ -191,6 +201,14 @@ bool Radio::silent(const RadioInputs& in) {
     return in.gpwsTalks || in.timeScale > 1 || station_ < 0 || landing_;
 }
 
+// A9: in contact with a tower the frequency stays with its airport.
+void Radio::tune(const AirportFlow& flow, int field) {
+    station_ = field;
+    const Airport* airport = station_ < 0 ? nullptr : flow.field(station_).airport;
+    if (airport != stationAirport_) queue_.dropAll(RadioDrop::OtherField);
+    stationAirport_ = airport;
+}
+
 void Radio::tick(TrafficSystem& traffic, const AirportFlow& flow, const RadioInputs& in) {
     if (chatter_ == RadioChatter::Off) return;
     const RadioScene scene{traffic, flow, in.player, in.simTimeS};
@@ -200,10 +218,9 @@ void Radio::tick(TrafficSystem& traffic, const AirportFlow& flow, const RadioInp
     const int n = watch_.update(scene, calls);
 
     // After the watch: what it has seen of the player is then of the flow's airports.
-    station_ = nearestField(flow, in.player);
-    const Airport* airport = station_ < 0 ? nullptr : flow.field(station_).airport;
-    if (airport != stationAirport_) queue_.dropAll(RadioDrop::OtherField);
-    stationAirport_ = airport;
+    const int nearest = nearestField(flow, in.player);
+    tower_.update(scene, watch_, nearest);  // A9
+    tune(flow, tower_.field() >= 0 ? tower_.field() : nearest);
 
     for (int i = 0; i < n; ++i) {
         const RadioCall& c = calls[static_cast<std::size_t>(i)];
@@ -217,22 +234,47 @@ void Radio::tick(TrafficSystem& traffic, const AirportFlow& flow, const RadioInp
             watch_.later(c);
     }
 
-    RadioCall call;
+    // A9: the player and the tower first, without the queue's limits; the others wait for them.
+    const bool quiet = silent(in);
+    TowerFrequency frequency;
+    if (logged_ > 0) frequency.freeS = log(0).startS + log(0).talkS;
+    frequency.quiet = in.gpwsTalks || in.timeScale > 1;
+    frequency.landing = landing_;
     const auto stillTrue = [&](const RadioCall& c) { return watch_.stillTrue(c, scene); };
-    if (!queue_.next(in.simTimeS, silent(in), stillTrue, call)) return;
+    // But a GO AROUND of the traffic is not to grow old behind them: it goes before everything
+    // they say to each other, but for the tower's GO AROUND to the player.
+    static constexpr RadioCallKind kGoAround = RadioCallKind::GoAround;
+    frequency.yield =
+        !quiet && !tower_.sendsRound() && queue_.holds(kGoAround, in.simTimeS, stillTrue);
+    RadioCall call;
+    RadioFacts facts;
+    if (tower_.next(scene, watch_, frequency, call, facts)) {
+        if (call.field != station_) tune(flow, call.field);  // another tower is called
+        begin(call, facts, in.simTimeS);
+    } else if ((!tower_.busy() || frequency.yield) &&
+               queue_.next(in.simTimeS, quiet, stillTrue, call,
+                           tower_.busy() ? &kGoAround : nullptr)) {
+        watch_.facts(call, scene, facts);
+        begin(call, facts, in.simTimeS);
+        watch_.said(call);
+        traffic.pinUntil(call.aircraftId, in.simTimeS + kRadioPinS);
+    }
+    // A9: the one the player follows stays.
+    if (tower_.follows() != 0) traffic.pinUntil(tower_.follows(), in.simTimeS + kRadioPinS);
+}
+
+void Radio::begin(const RadioCall& call, const RadioFacts& facts, double nowS) {
     RadioExchange& e = log_[count_ % kRadioLog];
     e.call = call;
-    watch_.facts(call, scene, e.facts);
+    e.facts = facts;
     radioText(e.facts, e.text);
-    e.startS = in.simTimeS;
+    e.startS = nowS;
     e.talkS = talkTime_ ? talkTime_->talkS(call, e.facts) : 0;  // A8
     if (!(e.talkS > 0)) e.talkS = radioTalkS(e.text);
     ++count_;
     logged_ = std::min(logged_ + 1, kRadioLog);
     showing_ = true;
-    queue_.begin(call, in.simTimeS, e.talkS);
-    watch_.said(call);
-    traffic.pinUntil(call.aircraftId, in.simTimeS + kRadioPinS);
+    queue_.begin(call, nowS, e.talkS);
 }
 
 }  // namespace fsim::traffic

@@ -27,6 +27,7 @@
 #include "nav/NavDb.h"
 #include "traffic/AirportFlow.h"
 #include "traffic/AirportOps.h"
+#include "traffic/TowerWords.h"
 #include "traffic/allocCounter.h"
 #include "traffic/trafficFixture.h"
 
@@ -36,6 +37,7 @@ using traffic::RadioCall;
 using traffic::RadioCallKind;
 using traffic::RadioExchange;
 using traffic::RadioFacts;
+using traffic::RadioPlace;
 using traffic::RadioPlayer;
 
 namespace {
@@ -144,8 +146,8 @@ CallSigns callSigns() {
     return c;
 }
 
-// The words of a voice as docs name them, between bars: what every voice has, the tower's and the
-// pilots'.
+// The words of a voice as docs name them, between bars: what every voice has, the tower's, the
+// pilots' and the player's own.
 const char* const kSharedWords =
     "ZERO|ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINER|NINE|TEN|ELEVEN|TWELVE|THIRTEEN|"
     "FOURTEEN|FIFTEEN|SIXTEEN|SEVENTEEN|EIGHTEEN|NINETEEN|TWENTY|THIRTY|FORTY|FIFTY|SIXTY|"
@@ -154,11 +156,18 @@ const char* const kSharedWords =
     "OSCAR|PAPA|QUEBEC|ROMEO|SIERRA|TANGO|UNIFORM|VICTOR|WHISKEY|X-RAY|YANKEE|ZULU|"
     "SKYHAWK|CHEROKEE|SKYLANE|TWIN CESSNA|GLOBAL|BOEING 737|BOEING 787|BOEING 747|AIRBUS|MD-11|"
     "RUNWAY|LEFT|RIGHT|CENTER|ON FINAL|ON THE RUNWAY|CLEARED TO LAND|CLEARED FOR THE OPTION|"
-    "CLEARED FOR TAKEOFF|LINE UP AND WAIT";
-const char* const kTowerWords = "NUMBER|GO AROUND|EXIT|WHEN ABLE|WIND|WIND CALM|AT";
-const char* const kPilotWords =
-    "TOWER|TRAFFIC|ILS|MILE FINAL|FINAL|GOING AROUND|EXITING|ENTERING|LEFT DOWNWIND|"
-    "RIGHT DOWNWIND|LEFT BASE|RIGHT BASE|CLEAR OF|TAKING";
+    "CLEARED FOR TAKEOFF|LINE UP AND WAIT|TRAFFIC|MILE FINAL|FINAL|LEFT DOWNWIND|"
+    "RIGHT DOWNWIND|LEFT BASE|RIGHT BASE";
+const char* const kTowerWords =
+    "NUMBER|GO AROUND|EXIT|WHEN ABLE|WIND|WIND CALM|AT|IN USE|CONTINUE|FOLLOW|ON|DEPARTING|"
+    "HOLD SHORT|HOLD POSITION|ROGER|MAKE LEFT TRAFFIC|MAKE RIGHT TRAFFIC|UNABLE|TOO SHORT|"
+    "NOT PAVED";
+const char* const kPilotWords = "TOWER|ILS|GOING AROUND|EXITING|ENTERING|CLEAR OF|TAKING";
+// pilot1 only; SOUTHWEST is an airline.
+const char* const kPlayerWords =
+    "NORTH|NORTHEAST|EAST|SOUTHEAST|SOUTH|WEST|NORTHWEST|MILE|MILES|INBOUND|OVERHEAD|"
+    "FOR THE OPTION|READY FOR DEPARTURE|SAY AGAIN|LEAVING THE AREA|CONTINUING|NUMBER|"
+    "HOLDING SHORT|HOLDING POSITION|LEFT TRAFFIC|RIGHT TRAFFIC|ROGER";
 
 // A made-up bank with every word, as short tones.
 RadioBank toyBank(const std::set<std::string>& without = {},
@@ -171,6 +180,8 @@ RadioBank toyBank(const std::set<std::string>& without = {},
         std::map<std::string, std::uint16_t> words;
         for (const char* list : {kSharedWords, v == 0 ? kTowerWords : kPilotWords})
             for (const std::string& w : splitTrim(list, '|')) words[w] = 0;
+        if (v == 1)
+            for (const std::string& w : splitTrim(kPlayerWords, '|')) words[w] = 0;
         if (v > 0)
             for (const std::string& s : stations) words[s] = 0;
         for (const std::string& a : signs.airlines) words[a] = 1;  // groups
@@ -727,6 +738,314 @@ TEST_CASE("radio voice: the words of every call") {
     f.kind = RadioCallKind::GoingAround;
     CHECK(say(seen(f, RadioPlayer::OnRunway)) ==
           who + "GOING AROUND, RUNWAY FOUR, SKYHAWK ON THE RUNWAY" + end);
+}
+
+// ---- A9: the player and the tower ---------------------------------------------------------------
+
+namespace {
+
+RadioFacts placed(RadioFacts f, RadioPlace place, int miles = 0, int compass8 = 0) {
+    f.place = place;
+    f.placeMiles = miles;
+    f.placeCompass8 = compass8;
+    return f;
+}
+RadioFacts following(RadioFacts f, int number, const char* type, RadioPlace place, int miles = 0) {
+    f.number = number;
+    std::snprintf(f.followType, sizeof f.followType, "%s", type);
+    return placed(f, place, miles);
+}
+std::string sayAlone(const RadioFacts& f, const RadioBank& bank = fullToyBank()) {
+    RadioSpeech s;
+    RadioMissing missing;
+    if (!radioSpeech(f, 1, bank, s, missing, false))
+        return missing.words.empty() ? "(text only)" : "missing " + missing.words.front();
+    return spoken(s, bank);
+}
+
+// Every call of the player and of the tower, with everything that changes its words. timed: print
+// the longest and the average length of those said with the player's own voice.
+void sayTheTower(const RadioBank& bank, bool timed) {
+    const CallSigns signs = callSigns();
+    std::vector<std::string> types = signs.types;
+    for (const auto& file : std::filesystem::directory_iterator("assets/aircraft")) {
+        if (file.path().extension() != ".ini") continue;
+        char name[traffic::kRadioTypeLen];
+        traffic::radioTypeName(file.path().stem().string(), name);
+        types.emplace_back(name);
+    }
+    std::vector<std::string> runways;
+    for (int n = 1; n <= 36; ++n)
+        for (const char* side : {"", "L", "R", "C"}) {
+            char r[8];
+            std::snprintf(r, sizeof r, "%02d%s", n, side);
+            runways.emplace_back(r);
+        }
+    const std::vector<std::string> stations = towerStations();
+    const RadioPlace places[] = {RadioPlace::NotSaid,      RadioPlace::MilesOut,
+                                 RadioPlace::Overhead,     RadioPlace::Final,
+                                 RadioPlace::LeftBase,     RadioPlace::RightBase,
+                                 RadioPlace::LeftDownwind, RadioPlace::RightDownwind,
+                                 RadioPlace::OnRunway,     RadioPlace::Departing};
+
+    RadioMissing missing;
+    RadioSpeech s;
+    int said = 0, ownSaid = 0, failed = 0, wrongVoice = 0, mostWords = 0;
+    float longestS = 0;
+    double sumS = 0;
+    const auto call = [&](const RadioFacts& f) {
+        for (const bool own : {true, false}) {
+            const bool mine = traffic::playerSays(f.kind);
+            const bool built = radioSpeech(f, 2, bank, s, missing, own);
+            if (mine && !own) {
+                failed += built || s.count != 0;  // text only
+                continue;
+            }
+            ++said;
+            if (!built) {
+                ++failed;
+                continue;
+            }
+            // The player is voice 1; the tower is 0, and then the player's read back.
+            int overs = 0;
+            for (int i = 0; i < s.count; ++i) {
+                const RadioWord& w = s.words[static_cast<std::size_t>(i)];
+                overs += i > 0 && w.gap == RadioGap::Over;
+                wrongVoice += w.voice != (mine || overs > 0 ? 1 : 0);
+            }
+            const bool back = !mine && own && f.kind != RadioCallKind::TowerRoger &&
+                              (f.kind != RadioCallKind::TowerPattern || f.side != 0);
+            wrongVoice += overs != (back ? 1 : 0);
+            mostWords = std::max(mostWords, s.count);
+            if (own) {
+                ++ownSaid;
+                longestS = std::max(longestS, s.durS);
+                sumS += s.durS;
+            }
+        }
+    };
+    int owned = 0;
+    for (int k = static_cast<int>(RadioCallKind::PlayerInbound); k < traffic::kRadioCallKinds;
+         ++k) {
+        const auto kind = static_cast<RadioCallKind>(k);
+        const RadioFacts base = facts(kind, "NORTH BEND", "SKYHAWK 52B", "28R");
+        const int before = said;
+        for (const RadioPlace place : places) {
+            for (int miles = 0; miles <= 10; ++miles) {
+                for (int compass = 0; compass < 8; ++compass) {
+                    RadioFacts f = following(base, 2, "SKYHAWK", place, miles);
+                    f.placeCompass8 = compass;
+                    for (const bool flag : {false, true}) {
+                        f.option = f.onRunway = f.notPaved = flag;
+                        std::snprintf(f.placeRunway, sizeof f.placeRunway, "%s", flag ? "28L" : "");
+                        call(f);
+                    }
+                }
+            }
+        }
+        for (int number = 0; number <= 9; ++number) {
+            for (const int side : {-1, 0, 1}) {
+                RadioFacts f = following(base, number, "", RadioPlace::NotSaid);
+                f.side = side;
+                call(f);
+                for (const std::string& type : types) {
+                    std::snprintf(f.followType, sizeof f.followType, "%s", type.c_str());
+                    call(f);
+                }
+            }
+        }
+        for (const std::string& type : types) {
+            RadioFacts f = base;
+            std::snprintf(f.callSign, sizeof f.callSign, "%s 52B", type.c_str());
+            call(f);
+        }
+        for (const std::string& r : runways) {
+            RadioFacts f = placed(base, RadioPlace::Final, 3);
+            std::snprintf(f.runway, sizeof f.runway, "%s", r.c_str());
+            std::snprintf(f.placeRunway, sizeof f.placeRunway, "%s", r.c_str());
+            call(f);
+        }
+        for (const std::string& station : stations) {
+            RadioFacts f = base;
+            std::snprintf(f.station, sizeof f.station, "%s", station.c_str());
+            call(f);
+        }
+        for (int deg = 10; deg <= 360; deg += 10)
+            for (const int kt : {0, 1, 9, 15, 45}) {
+                RadioFacts f = base;
+                f.windFromMagDeg = kt ? deg : 0;
+                f.windKt = kt;
+                call(f);
+            }
+        // The most there is to say.
+        RadioFacts f = following(
+            facts(kind, "SAN FRANCISCO", "TWIN CESSNA 9XZ", "28R"), 9, "TWIN CESSNA",
+            kind == RadioCallKind::PlayerInbound ? RadioPlace::MilesOut : RadioPlace::Final, 10);
+        f.placeCompass8 = 3;
+        f.option = true;
+        f.windFromMagDeg = 270;
+        f.windKt = 45;
+        std::snprintf(f.placeRunway, sizeof f.placeRunway, "28L");
+        call(f);
+        owned += said - before;
+    }
+    std::string words;
+    for (const std::string& w : missing.words) words += w + "; ";
+    INFO("missing: ", words);
+    CHECK(missing.words.empty());
+    CHECK(failed == 0);
+    CHECK(wrongVoice == 0);
+    CHECK(mostWords < kMaxRadioWords);
+    REQUIRE(owned > 0);
+    MESSAGE("player and tower: ", said, " calls said, most words ", mostWords);
+    if (timed)
+        MESSAGE("player and tower: longest ", longestS, " s, average ", sumS / ownSaid, " s");
+}
+
+}  // namespace
+
+TEST_CASE("radio voice: the words of what the player and the tower say") {
+    const std::string me = "SKYHAWK FIVE TWO BRAVO", rwy = "RUNWAY TWO EIGHT RIGHT",
+                      digits = "TWO EIGHT RIGHT";
+    const std::string to = "P: NORTH BEND TOWER, ";
+    const auto base = [](RadioCallKind kind) {
+        RadioFacts f = facts(kind, "NORTH BEND", "SKYHAWK 52B", "28R");
+        f.windFromMagDeg = 280;
+        f.windKt = 8;
+        return f;
+    };
+    const std::string wind = "WIND TWO EIGHT ZERO AT EIGHT";
+
+    RadioFacts f = placed(base(RadioCallKind::PlayerInbound), RadioPlace::MilesOut, 8, 3);
+    CHECK(say(f) == to + me + ", EIGHT MILES SOUTHEAST, INBOUND");
+    f.placeMiles = 1;
+    f.placeCompass8 = 5;
+    f.option = true;
+    CHECK(say(f) == to + me + ", ONE MILE SOUTHWEST, INBOUND, FOR THE OPTION");
+    f.placeMiles = 10;
+    f.placeCompass8 = 0;
+    f.option = false;
+    CHECK(say(f) == to + me + ", ONE ZERO MILES NORTH, INBOUND");
+    CHECK(say(placed(f, RadioPlace::Overhead)) == to + me + ", OVERHEAD, INBOUND");
+    CHECK(say(placed(f, RadioPlace::Final, 4)) == to + me + ", FOUR MILE FINAL, " + rwy);
+    CHECK(say(placed(f, RadioPlace::Final, 1)) == to + me + ", FINAL, " + rwy);
+    CHECK(say(placed(f, RadioPlace::LeftBase)) == to + me + ", LEFT BASE, " + rwy);
+    CHECK(say(placed(f, RadioPlace::RightDownwind)) == to + me + ", RIGHT DOWNWIND, " + rwy);
+    CHECK(say(base(RadioCallKind::PlayerReady)) == to + me + ", READY FOR DEPARTURE " + rwy);
+    CHECK(say(base(RadioCallKind::PlayerGoingAround)) == to + me + ", GOING AROUND");
+    CHECK(say(base(RadioCallKind::PlayerSayAgain)) == to + "SAY AGAIN, " + me);
+    CHECK(say(base(RadioCallKind::PlayerLeaving)) == to + me + ", LEAVING THE AREA");
+    CHECK(sayAlone(base(RadioCallKind::PlayerLeaving)) == "(text only)");
+
+    // The tower, the read back, and the tower alone when the player has no voice.
+    const auto both = [&](const RadioFacts& c, const std::string& tower, const std::string& back) {
+        const std::string said = "T: " + me + ", " + tower;
+        CHECK(sayAlone(c) == said);
+        CHECK(say(c) == (back.empty() ? said : said + " // P: " + back + ", " + me));
+    };
+    both(base(RadioCallKind::TowerInUse), rwy + ", IN USE, " + wind, digits);
+    f = base(RadioCallKind::TowerContinue);
+    both(f, rwy + ", CONTINUE", "CONTINUING " + digits);
+    both(placed(f, RadioPlace::OnRunway), rwy + ", CONTINUE, TRAFFIC ON THE RUNWAY",
+         "CONTINUING " + digits);
+    both(placed(f, RadioPlace::Departing), rwy + ", CONTINUE, TRAFFIC DEPARTING",
+         "CONTINUING " + digits);
+    both(placed(f, RadioPlace::Final, 2), rwy + ", CONTINUE, TRAFFIC ON TWO MILE FINAL",
+         "CONTINUING " + digits);
+    both(following(base(RadioCallKind::TowerNumber), 2, "SKYHAWK", RadioPlace::Final),
+         rwy + ", NUMBER TWO, FOLLOW SKYHAWK ON FINAL", digits + ", NUMBER TWO");
+    both(following(base(RadioCallKind::TowerNumber), 3, "", RadioPlace::NotSaid),
+         rwy + ", NUMBER THREE", digits + ", NUMBER THREE");
+    f = following(base(RadioCallKind::TowerLand), 1, "SKYHAWK", RadioPlace::Final);
+    both(f, rwy + ", CLEARED TO LAND, " + wind, "CLEARED TO LAND, " + digits);
+    f = following(f, 2, "BOEING 737", RadioPlace::LeftDownwind);
+    f.option = true;
+    both(f,
+         "NUMBER TWO, FOLLOW BOEING 737 ON LEFT DOWNWIND, " + rwy + ", CLEARED FOR THE OPTION, " +
+             wind,
+         "CLEARED FOR THE OPTION, " + digits);
+    both(base(RadioCallKind::TowerTakeoff), rwy + ", CLEARED FOR TAKEOFF, " + wind,
+         "CLEARED FOR TAKEOFF, " + digits);
+    f = base(RadioCallKind::TowerHold);
+    both(placed(f, RadioPlace::Departing), "HOLD SHORT " + rwy + ", TRAFFIC DEPARTING",
+         "HOLDING SHORT " + digits);
+    std::snprintf(f.placeRunway, sizeof f.placeRunway, "28L");
+    both(placed(f, RadioPlace::LeftBase),
+         "HOLD SHORT " + rwy + ", TRAFFIC ON LEFT BASE RUNWAY TWO EIGHT LEFT",
+         "HOLDING SHORT " + digits);
+    f.onRunway = true;
+    both(placed(f, RadioPlace::OnRunway), "HOLD POSITION, TRAFFIC ON THE RUNWAY TWO EIGHT LEFT",
+         "HOLDING POSITION");
+    both(placed(base(RadioCallKind::TowerGoAround), RadioPlace::OnRunway),
+         "GO AROUND, TRAFFIC ON THE RUNWAY", "GOING AROUND");
+    f = base(RadioCallKind::TowerPattern);
+    both(f, "ROGER, MAKE LEFT TRAFFIC " + rwy, "LEFT TRAFFIC " + digits);
+    f.side = 1;
+    both(f, "ROGER, MAKE RIGHT TRAFFIC " + rwy, "RIGHT TRAFFIC " + digits);
+    f.side = 0;
+    both(f, "ROGER", "");
+    both(base(RadioCallKind::TowerRoger), "ROGER", "");
+    f = base(RadioCallKind::TowerUnable);
+    both(f, "UNABLE " + rwy + ", TOO SHORT", "ROGER");
+    f.notPaved = true;
+    both(f, "UNABLE " + rwy + ", NOT PAVED", "ROGER");
+}
+
+TEST_CASE("radio voice: the player and the tower need their own two voices and no more") {
+    const RadioFacts ready = facts(RadioCallKind::PlayerReady, "EXEC", "N1", "9");
+    const RadioFacts takeoff = facts(RadioCallKind::TowerTakeoff, "EXEC", "N1", "9");
+    const RadioBank two = toyBank({}, {0, 1});
+    CHECK(say(ready, two).front() == 'P');
+    CHECK(say(takeoff, two).front() == 'T');
+    // Without pilot1 the player's voice can't be another's.
+    const RadioBank others = toyBank({}, {0, 2, 3});
+    CHECK(say(ready, others) == "(text only)");
+    CHECK(say(takeoff, others) == "(text only)");
+    CHECK(sayAlone(takeoff, others) ==
+          "T: NOVEMBER ONE, RUNWAY NINER, CLEARED FOR TAKEOFF, WIND CALM");
+    CHECK(say(takeoff, toyBank({}, {1})) == "(text only)");
+}
+
+TEST_CASE("radio voice: MY VOICE off leaves the player's calls text and drops the read back") {
+    const RadioBank& bank = fullToyBank();
+    RadioTalker talker;
+    talker.setBank(&bank);
+    RadioCall call;
+    call.serial = 1;
+    call.aircraftId = traffic::kPlayerId;
+    const RadioFacts ready = facts(RadioCallKind::PlayerReady, "EXEC", "N1", "9");
+    const RadioFacts takeoff = facts(RadioCallKind::TowerTakeoff, "EXEC", "N1", "9");
+    const double readyS = talker.talkS(call, ready), takeoffS = talker.talkS(call, takeoff);
+    CHECK(readyS > 0);
+    talker.setOwnVoice(false);
+    CHECK(talker.talkS(call, ready) == 0);
+    const double aloneS = talker.talkS(call, takeoff);
+    CHECK(aloneS > 0);
+    CHECK(aloneS < takeoffS);
+    talker.setOwnVoice(true);
+    CHECK(talker.talkS(call, ready) == doctest::Approx(readyS));
+}
+
+TEST_CASE("radio voice: every call of the player and the tower is said, toy bank") {
+    sayTheTower(fullToyBank(), false);
+}
+
+TEST_CASE("radio voice: every call of the player and the tower is said, shipped voices") {
+    sayTheTower(shippedBank(), true);
+}
+
+TEST_CASE("radio voice: the player's words are in pilot1 and in no other pilot's file") {
+    const RadioBank& bank = shippedBank();
+    for (const std::string& w : splitTrim(kPlayerWords, '|')) {
+        CAPTURE(w);
+        CHECK(bank.find(1, w) >= 0);
+        CHECK(bank.find(2, w) == -1);
+        CHECK(bank.find(3, w) == -1);
+    }
+    for (const std::string& w : splitTrim(kTowerWords, '|')) {
+        CAPTURE(w);
+        CHECK(bank.find(0, w) >= 0);
+    }
 }
 
 TEST_CASE("radio voice: every call of the game resolves with a bank of every word") {

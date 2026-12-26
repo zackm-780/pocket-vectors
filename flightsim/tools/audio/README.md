@@ -30,9 +30,12 @@ code. The tool prints clips, seconds and size per voice and fails when the files
 - `--words FILE` reads another word list.
 - `--selftest` checks the mu-law coder against its decoder.
 
-The words are in `radio_words.txt`, which explains its own format. A new airline, aircraft type or
-field needs a line there, spelled as the game shows it, and new files. A call with a word that has
-no clip stays text only. To see what Flite says for a word:
+The words are in `radio_words.txt`, which explains its own format. A section of it says which files
+get a word: `[both]` all four, `[tower]` only `tower.bin`, `[pilot]` the three pilots' and
+`[player]` only `pilot1.bin`, the voice the player always speaks with, so the player's own words take
+their room once. A new airline, aircraft type or field needs a line there, spelled as the game shows
+it, and new files. A call with a word that has no clip stays text only. To see what Flite says for a
+word:
 
 ```bash
 flite -voice slt -t "keep Corvallis tight" -ps -o none

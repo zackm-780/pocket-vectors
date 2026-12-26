@@ -437,6 +437,11 @@ enum class Action { TrimNoseUp, TrimNoseDown, FlapsUp, FlapsDown, GearToggle, Br
                     ViewToggle,                        // additive (V1): L2 + L3, C
                     PlanUndo,                          // additive (N11b): R1 + Start, Ctrl+Z
                     TimeScaleCycle,                    // additive (U4): L2 + X, T
+                    RadioCall,                         // additive (A9): L2 + A, Y
+                    RadioPickUp,                       // additive (A9): in its list, L2 + D-pad up, 1
+                    RadioPickRight,                    // additive (A9): L2 + D-pad right, 2
+                    RadioPickDown,                     // additive (A9): L2 + D-pad down, 3
+                    RadioPickLeft,                     // additive (A9): L2 + D-pad left, 4
                     Count };
 struct ActionState {
   float axis[(int)Axis::Count] = {};          // -1..1 after deadzone/curve

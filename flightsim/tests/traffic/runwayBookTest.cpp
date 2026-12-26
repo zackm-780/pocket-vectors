@@ -349,3 +349,139 @@ TEST_CASE("runway book: random commands never break it") {
     CHECK(lands > 100);
     CHECK(takeoffs > 100);
 }
+
+// A9: what Radio's tower tells the book and asks it about the player.
+
+TEST_CASE("runway book: nobody starts or lands in front of a player cleared for takeoff") {
+    Field f;  // 0 and 2 are 3,000 ft apart, 4 crosses them
+    const BookAnswer before = f.book.slotFree(arrival(2, 0, kNowS + 60, 1.5), kNowS);
+    expect(before, W::None);
+    f.book.setPromise(0);
+    // Also the one on short final, which the slots kept for a player who holds leave alone.
+    expect(f.book.slotFree(arrival(2, 0, kNowS + 60, 1.5), kNowS), W::PlayerWaiting, kNowS + 75);
+    expect(f.book.slotFree(arrival(2, 1, kNowS + 74), kNowS), W::PlayerWaiting, kNowS + 75);
+    expect(f.book.slotFree(arrival(2, 0, kNowS + 75), kNowS), W::None);
+    expect(f.book.mayTakeOff(departure(3, 0, 0), kNowS, 40), W::PlayerWaiting);
+    expect(f.book.mayTakeOff(departure(3, 4, 0), kNowS, 40), W::PlayerWaiting);
+    expect(f.book.slotFree(arrival(2, 2, kNowS + 30), kNowS), W::None);  // the parallel
+    expect(f.book.mayTakeOff(departure(3, 2, 0), kNowS, 40), W::None);
+    // It has no end of its own.
+    expect(f.book.mayTakeOff(departure(3, 0, 0), kNowS + 3600, 40), W::PlayerWaiting);
+    f.book.setPromise(-1);
+    expect(f.book.slotFree(arrival(2, 0, kNowS + 60, 1.5), kNowS), W::None);
+}
+
+TEST_CASE("runway book: why a cleared player's runway is kept, as it stands") {
+    Field f;
+    f.book.setPromise(0);
+    // 70 s: past what a player on the runway holds off by itself, within the clearance's 75.
+    const BookEntry late = arrival(2, 0, kNowS + 70, 2.5);
+    f.player(D::Holding, 0, f.at(0, 40, 90));
+    expect(f.book.slotFree(late, kNowS), W::PlayerWaiting);
+    expect(f.book.mayTakeOff(departure(3, 0, 0), kNowS, 40), W::PlayerWaiting);
+    f.player(D::OnRunway, 0, f.at(0, 100, 0));
+    expect(f.book.slotFree(late, kNowS), W::PlayerOnRunway, kNowS + 75);
+    expect(f.book.mayTakeOff(departure(3, 0, 0), kNowS, 40), W::PlayerOnRunway);
+    expect(f.book.slotFree(arrival(2, 4, kNowS + 70), kNowS), W::PlayerOnRunway);  // it crosses
+    f.player(D::Departing, 0, f.at(0, 600, 0, 60));
+    expect(f.book.slotFree(late, kNowS), W::PlayerDeparting, kNowS + 75);
+    CHECK(f.book.mayTakeOff(departure(3, 0, 0), kNowS, 40).why == W::PlayerDeparting);
+}
+
+TEST_CASE("runway book: whether the player may land, and who is ahead of it") {
+    Field f;
+    const double etaS = kNowS + 120;
+    f.player(D::Arriving, 0, f.at(0, -5000, 0, 90, false), etaS);
+    CHECK(f.book.landBlocker(0, etaS) == nullptr);
+    CHECK(f.book.aheadOfPlayer(0, etaS) == nullptr);
+    CHECK(f.book.stillOn(0, etaS) == nullptr);
+
+    // Two ahead on final that are off in time, one behind, one on the parallel.
+    CHECK(f.book.add(arrival(1, 0, kNowS + 20, 0.5)));
+    CHECK(f.book.add(arrival(2, 1, kNowS + 200, 6)));
+    CHECK(f.book.add(arrival(3, 2, kNowS + 40, 1)));
+    CHECK(f.book.observe(arrival(4, 0, kNowS + 60, 1.6)));
+    CHECK(f.book.landBlocker(0, etaS) == nullptr);
+    REQUIRE(f.book.aheadOfPlayer(0, etaS) != nullptr);
+    CHECK(f.book.aheadOfPlayer(0, etaS)->id == 4);  // the one directly ahead
+    CHECK(f.book.number(kPlayerId) == 3);
+    CHECK(f.book.numberFor(0, etaS) == 3);
+    CHECK(f.book.numberFor(0, etaS, [](const BookEntry& e) { return e.id == 4; }) == 2);
+    CHECK(f.book.numberFor(0, kNowS + 10) == 1);
+    REQUIRE(f.book.aheadOfPlayer(0, etaS, [](const BookEntry& e) { return e.id == 4; }) != nullptr);
+    CHECK(f.book.aheadOfPlayer(0, etaS, [](const BookEntry& e) { return e.id == 4; })->id == 1);
+
+    // Off the runway 10 s before the player is there, or not.
+    BookEntry late = arrival(4, 0, etaS - 45, 2);
+    late.clearS = etaS - 10;
+    CHECK(f.book.observe(late));
+    CHECK(f.book.landBlocker(0, etaS) == nullptr);
+    late.clearS = etaS - 9;
+    CHECK(f.book.observe(late));
+    REQUIRE(f.book.landBlocker(0, etaS) != nullptr);
+    CHECK(f.book.landBlocker(0, etaS)->id == 4);
+    CHECK(f.book.landBlocker(2, etaS) == nullptr);
+
+    // Of several the one that clears last.
+    BookEntry on = arrival(5, 4, kNowS, 0);
+    on.role = R::OnRunway;
+    on.clearS = etaS + 30;
+    CHECK(f.book.observe(on));
+    CHECK(f.book.landBlocker(0, etaS)->id == 5);
+    REQUIRE(f.book.stillOn(0, etaS) != nullptr);
+    CHECK(f.book.stillOn(0, etaS)->id == 5);
+    CHECK(f.book.stillOn(0, etaS, [](const BookEntry&) { return false; }) == nullptr);
+    on.clearS = etaS;  // off by then, if only just
+    CHECK(f.book.observe(on));
+    CHECK(f.book.stillOn(0, etaS) == nullptr);
+
+    // One rolling is in the way until it has gone, and on the runway only while on the ground.
+    f.book.remove(5);
+    f.book.remove(4);
+    BookEntry off = departure(6, 0, kNowS, 1000);
+    off.clearS = etaS + 20;
+    CHECK(f.book.observe(off));
+    CHECK(f.book.landBlocker(0, etaS)->id == 6);
+    CHECK(f.book.stillOn(0, etaS)->id == 6);
+    off.airborne = true;
+    CHECK(f.book.observe(off));
+    CHECK(f.book.stillOn(0, etaS) == nullptr);
+
+    // A circuit that is only booked is not one more aircraft ahead.
+    f.book.remove(6);
+    CHECK(f.book.observe(arrival(0x80000007u, 0, kNowS + 90, kPlannedNm)));
+    CHECK(f.book.numberFor(0, etaS) == 2);
+    CHECK(f.book.aheadOfPlayer(0, etaS)->id == 1);
+}
+
+TEST_CASE("runway book: whether the player may take off") {
+    Field f;
+    f.player(D::Holding, 0, f.at(0, 40, 90));
+    CHECK(f.book.takeoffBlocker(0, kNowS) == nullptr);
+
+    // Final: 2.5 NM and 90 s.
+    CHECK(f.book.add(arrival(1, 1, kNowS + 90, 2.5)));
+    CHECK(f.book.takeoffBlocker(0, kNowS) == nullptr);
+    CHECK(f.book.observe(arrival(1, 1, kNowS + 89, 2.5)));
+    CHECK(f.book.takeoffBlocker(0, kNowS)->id == 1);
+    CHECK(f.book.observe(arrival(1, 1, kNowS + 100, 2.4)));
+    CHECK(f.book.takeoffBlocker(0, kNowS)->id == 1);
+    CHECK(f.book.observe(arrival(2, 0, kNowS + 40, 1)));
+    CHECK(f.book.takeoffBlocker(0, kNowS)->id == 2);  // the nearest
+    CHECK(f.book.takeoffBlocker(2, kNowS) == nullptr);
+
+    // What is on the pavement, or leaving it, is named first.
+    BookEntry on = arrival(3, 4, kNowS, 0);
+    on.role = R::OnRunway;
+    CHECK(f.book.observe(on));
+    CHECK(f.book.takeoffBlocker(0, kNowS)->id == 3);
+    f.book.remove(3);
+    f.book.remove(2);
+    f.book.remove(1);
+    BookEntry off = departure(4, 0, kNowS, 5000);
+    CHECK(f.book.observe(off));
+    CHECK(f.book.takeoffBlocker(0, kNowS)->id == 4);
+    off.aheadFt = 6500, off.airborne = true;  // gone
+    CHECK(f.book.observe(off));
+    CHECK(f.book.takeoffBlocker(0, kNowS) == nullptr);
+}

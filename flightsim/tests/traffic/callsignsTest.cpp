@@ -232,6 +232,29 @@ TEST_CASE("traffic: a file with one flight number still gives different endings"
     CHECK(registration(fill(none, b737)[0].callSign));
 }
 
+// A9: the player's call sign is nobody else's ending.
+TEST_CASE("traffic: no call sign ends like the reserved one") {
+    const int c172 = typeIndex("c172p");
+    Callsigns signs = shipped();
+    // An ending the pool would have, taken for the player.
+    const Pool free = fill(signs, c172);
+    const std::string taken = free[3].callSign;
+    const std::string ending = taken.substr(taken.size() - 2);
+    signs.reserve("SKYHAWK 9" + ending);
+    const Pool pool = fill(signs, c172);
+    CHECK(distinctEndings(pool));
+    for (const TrafficAircraft& a : pool) {
+        const std::string name = a.callSign;
+        CHECK(name.substr(name.size() - 2) != ending);
+    }
+    // Nothing reserved: as before.
+    signs.reserve("");
+    const Pool again = fill(signs, c172);
+    for (int i = 0; i < kMaxTraffic; ++i)
+        CHECK(std::string(again[static_cast<size_t>(i)].callSign) ==
+              free[static_cast<size_t>(i)].callSign);
+}
+
 TEST_CASE("traffic: bad call sign lines are skipped") {
     Callsigns c;
     c.loadText("[types]\n"

@@ -299,3 +299,45 @@ TEST_CASE("input: F9 left_pitch_expo defaults to left_expo") {
     CHECK(c.leftExpo == doctest::Approx(0.5f));
     CHECK(c.leftPitchExpo == doctest::Approx(0.8f));
 }
+
+TEST_CASE("input: the tower's button and its picks (A9)") {
+    const ControlsConfig c = defaultConfig();
+    CHECK(c.warningCount == 0);
+    CHECK(hasPadBinding(c, PadLayer::L2, PadInput::A, Action::RadioCall));
+    const PadInput dpad[] = {PadInput::DpadUp, PadInput::DpadRight, PadInput::DpadDown,
+                             PadInput::DpadLeft};
+    const Action picks[] = {Action::RadioPickUp, Action::RadioPickRight, Action::RadioPickDown,
+                            Action::RadioPickLeft};
+    const Action looks[] = {Action::LookDown, Action::LookRight, Action::LookBack,
+                            Action::LookLeft};
+    for (int i = 0; i < 4; ++i) {
+        CHECK(hasPadBinding(c, PadLayer::L2, dpad[i], picks[i]));
+        CHECK(hasPadBinding(c, PadLayer::L2, dpad[i], looks[i]));  // the snaps stay
+    }
+    // The keys do nothing else.
+    const int keys[] = {SDLK_y, SDLK_1, SDLK_2, SDLK_3, SDLK_4};
+    const Action actions[] = {Action::RadioCall, picks[0], picks[1], picks[2], picks[3]};
+    for (int i = 0; i < 5; ++i) {
+        CHECK(hasKeyBinding(c, 0, keys[i], 0, actions[i]));
+        int uses = 0;
+        for (const KeyBinding& b : c.keys[0])
+            if (b.keycode == keys[i] && b.mods == 0) ++uses;
+        CHECK(uses == 1);
+    }
+}
+
+TEST_CASE("input: a controls.ini from before the tower still gets its button (A9)") {
+    const std::string mine =
+        "[pad.base]\nGearToggle = y\n[pad.l2]\nTimeScaleCycle = y\nLookDown = dpad_up\n"
+        "[key.base]\nPause = escape\n";
+    Ini defaults, user;
+    REQUIRE(defaults.loadFile("assets/controls_default.ini"));
+    user.loadText(mine);
+    ControlsConfig c;
+    REQUIRE(c.load(defaults, &user));
+    CHECK(c.warningCount == 0);
+    CHECK(hasPadBinding(c, PadLayer::L2, PadInput::A, Action::RadioCall));
+    CHECK(hasPadBinding(c, PadLayer::L2, PadInput::DpadUp, Action::RadioPickUp));
+    CHECK(hasPadBinding(c, PadLayer::L2, PadInput::Y, Action::TimeScaleCycle));
+    CHECK(hasKeyBinding(c, 0, SDLK_y, 0, Action::RadioCall));
+}

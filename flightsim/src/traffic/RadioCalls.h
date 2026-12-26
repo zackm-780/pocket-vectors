@@ -3,7 +3,8 @@
 // once a tick and makes a RadioCall when an aircraft's state changes: only who, what and where, no
 // words. When its turn comes (RadioQueue) the call is looked at again, stillTrue() against the live
 // state, and only then become facts and text of it, so the words are about the moment they are
-// shown. A8 speaks from RadioFacts. Nothing is said to the player.
+// shown. A8 speaks from RadioFacts. What the player and the tower say to each other (A9) has its kinds,
+// facts and rows here too, but comes from Tower.h, never from the watch.
 // No allocation, except one string when an airport comes into reach.
 
 #include <array>
@@ -43,12 +44,36 @@ enum class RadioCallKind : std::uint8_t {
     Final,
     ClearOfRunway,
     TakingRunway,
-    GoingAround
+    GoingAround,
+    // A9: the player to the tower. RadioCall::aircraftId is kPlayerId for these and the next.
+    PlayerInbound,  // with where the player is; also the option
+    PlayerReady,    // "READY FOR DEPARTURE 28R"
+    PlayerGoingAround,
+    PlayerSayAgain,
+    PlayerLeaving,
+    // A9: the tower to the player, with the player's read back.
+    TowerInUse,     // "28R IN USE, WIND 280/8"
+    TowerContinue,  // "28R, CONTINUE, TRAFFIC ON RUNWAY"
+    TowerNumber,    // "28R, NUMBER 2, FOLLOW SKYHAWK ON 2 MILE FINAL"
+    TowerLand,      // "28R CLEARED TO LAND", with the number and who to follow
+    TowerTakeoff,   // "28R CLEARED FOR TAKEOFF"
+    TowerHold,      // "HOLD SHORT 28R, TRAFFIC DEPARTING"
+    TowerGoAround,  // "GO AROUND, TRAFFIC ON RUNWAY"
+    TowerPattern,   // "ROGER, MAKE LEFT TRAFFIC 28R"
+    TowerRoger,     // "ROGER", without a read back
+    TowerUnable     // "UNABLE 28R, TOO SHORT"
 };
-constexpr int kRadioCallKinds = static_cast<int>(RadioCallKind::GoingAround) + 1;
+constexpr int kRadioCallKinds = static_cast<int>(RadioCallKind::TowerUnable) + 1;
 const char* radioCallKindName(RadioCallKind kind);  // for logs: "cleared to land"
+// A9: the player talks, or is talked to.
+inline bool playerSays(RadioCallKind kind) {
+    return kind >= RadioCallKind::PlayerInbound && kind <= RadioCallKind::PlayerLeaving;
+}
+inline bool towerToPlayer(RadioCallKind kind) {
+    return kind >= RadioCallKind::TowerInUse;
+}
 inline bool withTower(RadioCallKind kind) {
-    return kind <= RadioCallKind::ExitRunway;
+    return kind <= RadioCallKind::ExitRunway || playerSays(kind) || towerToPlayer(kind);
 }
 
 // An event: what has just changed.
@@ -65,6 +90,21 @@ struct RadioCall {
 // Where the player is said to be, to others: "SKYHAWK ON FINAL".
 enum class RadioPlayer : std::uint8_t { NotSaid, OnFinal, OnRunway };
 
+// A9: where somebody is, as it is said. Of the player in its own call; in the tower's, of the one to
+// follow or of the traffic that is the reason.
+enum class RadioPlace : std::uint8_t {
+    NotSaid,
+    MilesOut,  // from the airport: "8 MILES SOUTH"
+    Overhead,
+    Final,  // "2 MILE FINAL", under 2 miles "FINAL"
+    LeftBase,
+    RightBase,
+    LeftDownwind,
+    RightDownwind,
+    OnRunway,  // these two: only traffic
+    Departing
+};
+
 // Everything the words are made of, true when the call is shown.
 struct RadioFacts {
     RadioCallKind kind = RadioCallKind::Final;
@@ -79,6 +119,16 @@ struct RadioFacts {
     int windFromMagDeg = 0, windKt = 0;  // ClearedToLand; to 10 degrees (10..360) and 1 kt
     RadioPlayer player = RadioPlayer::NotSaid;
     char playerType[kRadioTypeLen] = {0};  // "SKYHAWK"
+    // A9. callSign is the player's, runway the one the call is about; number, option, side and the
+    // wind as above.
+    RadioPlace place = RadioPlace::NotSaid;
+    int placeMiles = 0;         // MilesOut: 1 or more. Final: said from 2 up
+    int placeCompass8 = 0;      // MilesOut: from the airport, magnetic; 0 north, 1 northeast ..
+    char placeRunway[8] = {0};  // the traffic's runway when it is not `runway`
+    char followType[kRadioTypeLen] = {
+        0};                 // TowerNumber, TowerLand: "FOLLOW SKYHAWK"; empty: nobody
+    bool onRunway = false;  // TowerHold: "HOLD POSITION", not "HOLD SHORT 28R"
+    bool notPaved = false;  // TowerUnable: "NOT PAVED", not "TOO SHORT"
 };
 
 struct RadioText {
@@ -105,6 +155,11 @@ struct RadioConditions {
     std::optional<world::UtcTime> startUtc;  // at sim time 0; unset: a tower is always open
     const NavDatabase* nav = nullptr;        // magnetic variation; must outlive the radio
     std::string_view playerProfileId;        // only read by configure()
+    // A9: what a clearance has to be flyable for.
+    const TerrainQuery* terrain = nullptr;    // must outlive the radio; nullptr: flat
+    const TrafficType* playerType = nullptr;  // of types.ini; must outlive the radio; nullptr: any
+    // A9: the setting. Nothing ticks then, so the button's answer is known from here.
+    bool trafficOff = false;
 };
 
 // The live state, after TrafficSystem::tick.
