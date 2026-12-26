@@ -370,10 +370,16 @@ void Tower::keepPromise(const Look& look) {
         else if (awayS_ < 0)
             awayS_ = look.now;
         else if (look.now - awayS_ > kAwayS)
-            promise_ = {};
+            lapsePromise();
         return;
     }
-    promise_ = {};  // the airport is not the traffic's any more
+    lapsePromise();  // the airport is not the traffic's any more
+}
+
+// A9: on the ground the clearance is gone with it: back at that runway it is given anew.
+void Tower::lapsePromise() {
+    promise_ = {};
+    contact_.takeoff = ready_ = -1;
 }
 
 // The approach as it is flown: what is lined up with, how low it has been and whether it was given

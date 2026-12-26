@@ -482,6 +482,30 @@ TEST_CASE("tower rule 2: the tower works with the runway the player lines up wit
     CHECK(g.promised(k9L));
 }
 
+TEST_CASE("tower: a takeoff clearance that lapsed is given anew at its runway") {
+    for (const bool lapses : {false, true}) {
+        CAPTURE(lapses);
+        Tw w;
+        w.start();
+        w.ghostOnRunway(k9R);  // no clearance over there
+        CHECK(w.ready(k9L).kind() == K::TowerTakeoff);
+        w.holdShort(k9R);
+        CHECK(w.quietFor(lapses ? 20 : 6));
+        CHECK(w.promised(k9L) == !lapses);
+        w.holdShort(k9L);
+        if (lapses) CHECK(str(w.until(K::TowerTakeoff, 10).facts.runway) == "9L");
+        CHECK(w.quietFor(15));
+        CHECK(w.promised(k9L));
+    }
+    // Stopped away from every runway, nothing is given.
+    Tw off;
+    off.start();
+    CHECK(off.ready(k9L).kind() == K::TowerTakeoff);
+    off.place(k9L, 800, 600, 0, -90, 0);
+    CHECK(off.quietFor(30));
+    CHECK_FALSE(off.radio.tower().promise().airport != nullptr);
+}
+
 TEST_CASE("tower rule 3: nothing about what the player is doing or has done") {
     // Rolling: no takeoff clearance, however free the runway has become.
     Tw w;

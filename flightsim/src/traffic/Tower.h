@@ -155,6 +155,7 @@ private:
     void pickField(const Look& look, int station);
     void keepContact(const Look& look);
     void keepPromise(const Look& look);
+    void lapsePromise();
     void followApproach(const Look& look);
     void endContact();
     void endApproach();
