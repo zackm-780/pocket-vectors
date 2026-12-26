@@ -548,9 +548,12 @@ The tower (A9) has both. `tests/traffic/towerTest.cpp` has one test for each of 
 `tests/traffic/towerFlightsTest.cpp` flies 100 flights that do the unexpected: the wrong runway,
 orbits, two go-arounds, landing and taking off without a word, calling again and again. Its checker
 knows the card and not the tower. It reads the rows, watches the promises, and asks for a clearance
-that is owed. One flight alone, with every exchange printed:
+that is owed. What A7's checker objects to in the others' calls only counts when the same flight
+without a press doesn't have it. All six sets (600 flights), and one flight alone with every exchange
+printed:
 
 ```bash
 cd build
+FSIM_LONG_TESTS=1 ./flightsim_tests -tc="tower flights: 100 flights*"
 FSIM_TOWER_FLIGHT=40 FSIM_TOWER_TRACE=1 ./flightsim_tests -tc="tower flights: 100 flights*"
 ```
