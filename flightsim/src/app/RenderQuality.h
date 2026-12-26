@@ -11,6 +11,7 @@
 // most 3 cloud draws, 1 model draw), and turning them off changes what the pilot sees, not only
 // how sharp it is.
 // W9b: landmarks are in it: LOW draws (and makes solid) only buildings and masts, to 10 km.
+// W9c: so are the city blocks (world/CityBlocks.h): LOW draws none.
 
 #include "app/Settings.h"
 #include "world/LandmarkMesh.h"
@@ -27,6 +28,10 @@ struct RenderQuality {
     world::DetailNoise terrainNoise = world::DetailNoise::Texture;  // detail on near terrain
     double landmarkRangeM = 25000;                                  // W9b
     world::LandmarkKinds landmarkKinds = world::kAllLandmarks;      // W9b
+    // W9c: city blocks are drawn to this distance, 0 = none; all of a tile's boxes within
+    // cityFullDetailM, fewer beyond.
+    double cityRangeM = 4000;
+    double cityFullDetailM = 600;
     // W10: the most rain or snow drops drawn (one draw call, see-through lines). 0 = none, to
     // leave LOW the fill rate.
     int precipDrops = 400;
