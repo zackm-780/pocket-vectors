@@ -465,7 +465,7 @@ works out what a tower would say now: the *standing decision*. Whether it says i
   runway with no terrain in the way, a runway long and hard enough for the type (`types.ini`), and a book
   in which everybody ahead is off 10 s before the player is there. It stands until the approach is
   over: landed, 300 ft above its lowest point, GOING AROUND said, or cleared for another runway. An
-  orbit doesn't end it.
+  orbit doesn't end it. Back on the first runway after a clearance for another, it is given anew.
 - **A clearance for takeoff** needs the runway and those that conflict with it free, and nobody on final
   within 2.5 NM or 90 s. From then on the book keeps the runway for the player (section 7).
 - **GO AROUND** needs somebody on the pavement who will not be off in time, with 45 s or less to the
@@ -548,9 +548,12 @@ The tower (A9) has both. `tests/traffic/towerTest.cpp` has one test for each of 
 `tests/traffic/towerFlightsTest.cpp` flies 100 flights that do the unexpected: the wrong runway,
 orbits, two go-arounds, landing and taking off without a word, calling again and again. Its checker
 knows the card and not the tower. It reads the rows, watches the promises, and asks for a clearance
-that is owed. One flight alone, with every exchange printed:
+that is owed. What A7's checker objects to in the others' calls only counts when the same flight
+without a press doesn't have it. All six sets (600 flights), and one flight alone with every exchange
+printed:
 
 ```bash
 cd build
+FSIM_LONG_TESTS=1 ./flightsim_tests -tc="tower flights: 100 flights*"
 FSIM_TOWER_FLIGHT=40 FSIM_TOWER_TRACE=1 ./flightsim_tests -tc="tower flights: 100 flights*"
 ```
