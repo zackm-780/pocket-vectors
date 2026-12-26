@@ -85,24 +85,24 @@ bool RadioQueue::old(const Waiting& w, double nowS) {
     return nowS - w.sinceS > kRadioMaxAgeS + kRadioEpsS;
 }
 
-bool RadioQueue::lately(const Waiting& w, double nowS) const {
-    return std::any_of(said_.begin(), said_.end(), [&](const Said& s) {
-        return s.aircraftId == w.call.aircraftId &&
-               nowS - s.startS < kRadioAircraftGapS - kRadioEpsS;
-    });
+double RadioQueue::aircraftFreeS(const Waiting& w) const {
+    double freeS = -1e9;
+    for (const Said& s : said_)
+        if (s.aircraftId == w.call.aircraftId)
+            freeS = std::max(freeS, s.startS + kRadioAircraftGapS);
+    return freeS;
 }
 
-bool RadioQueue::underLimit(double nowS) const {
+double RadioQueue::minuteFreeS() const {
     // said_[begun_ % n] is the oldest of the last n.
-    return begun_ < kRadioPerMinute ||
-           nowS - said_[begun_ % kRadioPerMinute].startS >= 60 - kRadioEpsS;
+    return begun_ < kRadioPerMinute ? -1e9 : said_[begun_ % kRadioPerMinute].startS + 60;
 }
 
 int RadioQueue::pick(double nowS, const RadioCallKind* only) const {
     int best = -1;
     for (int i = 0; i < count_; ++i) {
         const Waiting& w = waiting_[static_cast<std::size_t>(i)];
-        if ((only && w.call.kind != *only) || lately(w, nowS)) continue;
+        if ((only && w.call.kind != *only) || nowS < aircraftFreeS(w) - kRadioEpsS) continue;
         const Waiting* b = best < 0 ? nullptr : &waiting_[static_cast<std::size_t>(best)];
         if (!b || w.priority < b->priority || (w.priority == b->priority && w.sinceS < b->sinceS))
             best = i;
