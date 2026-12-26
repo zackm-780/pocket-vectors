@@ -465,7 +465,7 @@ works out what a tower would say now: the *standing decision*. Whether it says i
   runway with no terrain in the way, a runway long and hard enough for the type (`types.ini`), and a book
   in which everybody ahead is off 10 s before the player is there. It stands until the approach is
   over: landed, 300 ft above its lowest point, GOING AROUND said, or cleared for another runway. An
-  orbit doesn't end it.
+  orbit doesn't end it. Back on the first runway after a clearance for another, it is given anew.
 - **A clearance for takeoff** needs the runway and those that conflict with it free, and nobody on final
   within 2.5 NM or 90 s. From then on the book keeps the runway for the player (section 7).
 - **GO AROUND** needs somebody on the pavement who will not be off in time, with 45 s or less to the
