@@ -1,5 +1,6 @@
 #include "traffic/TowerWords.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 
@@ -64,7 +65,10 @@ Head head(const char* station, const char* after) {
 }
 
 void write(RadioText::Row& row, const Text& text, int stationLen) {
-    std::snprintf(row.text, sizeof row.text, "%s", text.text);
+    // Both callers have seen that it fits; GCC 10 can't tell that from a "%s".
+    const std::size_t n = std::min(static_cast<std::size_t>(text.len), sizeof row.text - 1);
+    std::memcpy(row.text, text.text, n);
+    row.text[n] = 0;
     row.stationLen = stationLen;
 }
 
