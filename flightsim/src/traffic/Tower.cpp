@@ -34,10 +34,6 @@ constexpr double kTerrainGapFt = 100, kTerrainStepNm = 0.25, kTerrainFreeNm = 0.
 constexpr double kLookS = 1;
 constexpr double kNearerM = 30;  // another centerline this much nearer: lined up with that one
 
-std::uint32_t bit(int runway) {
-    return 1u << runway;
-}
-
 }  // namespace
 
 // What the functions of one tick look at.
@@ -257,7 +253,7 @@ void Tower::endApproach() {
     approach_.close = approach_.ordered = false;
     approach_.climbingS = -1;
     contact_.cleared = -1;
-    contact_.toldLand = contact_.numbered = contact_.follow = 0;
+    contact_.numbered = contact_.follow = 0;
 }
 
 // The field the calls are about: on the ground the one the player is at, in the air that of the
@@ -518,15 +514,15 @@ void Tower::update(const RadioScene& scene, const RadioWatch& watch, int station
     const Decision& d = decision_;
     if (!d.any) return;
     const bool air = !look.player.onGround;
-    if (d.kind == RadioCallKind::TowerGoAround)
-        volunteers_ = !approach_.ordered;
+    if (d.kind == RadioCallKind::TowerGoAround) volunteers_ = !approach_.ordered;
+    // A clearance is said once. One for another runway ends it: back on the first, anew.
     else if (d.kind == RadioCallKind::TowerLand)
         // Not to one that has just broken off, before the watch has seen it.
-        volunteers_ = air && d.runway == lined_ && !(contact_.toldLand & bit(d.runway)) &&
+        volunteers_ = air && d.runway == lined_ && d.runway != contact_.cleared &&
                       approach_.climbingS < 0 &&
                       (approach_.brokeS < 0 || look.now - approach_.brokeS > kBrokenS);
     else if (d.kind == RadioCallKind::TowerTakeoff)
-        volunteers_ = !(contact_.toldTakeoff & bit(d.runway));
+        volunteers_ = d.runway != contact_.takeoff;
 }
 
 // ---- what the tower would say -------------------------------------------------------------------
@@ -871,7 +867,7 @@ void Tower::begin(const Look& look, PlayerCall call, RadioFacts& out) {
         // The landing clearance and what was told of this approach end here: the next one is new.
         approach_.said = true;
         contact_.cleared = -1;
-        contact_.toldLand = contact_.numbered = contact_.follow = 0;
+        contact_.numbered = contact_.follow = 0;
         out.kind = RadioCallKind::PlayerGoingAround;
         break;
     case PlayerCall::SayAgain: out.kind = RadioCallKind::PlayerSayAgain; break;
@@ -905,13 +901,12 @@ void Tower::answer(const Look& look, const Decision& d, bool asked, RadioFacts& 
             contact_.numbered = d.ahead;
         } else {
             contact_.cleared = d.runway;
-            contact_.toldLand |= bit(d.runway);
         }
         break;
     case RadioCallKind::TowerTakeoff:
         promise_ = {&airport, d.runway};
         awayS_ = -1;
-        contact_.toldTakeoff |= bit(d.runway);
+        contact_.takeoff = d.runway;
         break;
     case RadioCallKind::TowerContinue:
     case RadioCallKind::TowerHold:

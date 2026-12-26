@@ -126,9 +126,9 @@ private:
         bool departing = false;                      // the player said it was ready
         bool flew = false;                           // ... or has been in the air
         double groundS = -1, slowS = -1, offS = -1;  // since when it is down, slow, off the runway
-        int cleared = -1;  // the runway of the landing clearance, -1: none
-        std::uint32_t toldLand = 0, toldTakeoff = 0;  // runways, a bit each: not said again
-        std::uint32_t numbered = 0;                   // who TowerNumber has told of
+        int cleared = -1;            // the runway of the landing clearance, -1: none
+        int takeoff = -1;            // ... and of the takeoff clearance last given
+        std::uint32_t numbered = 0;  // who TowerNumber has told of
         std::uint32_t follow = 0;
     };
     // The player's approach at the field looked at, with a contact or without.

@@ -187,6 +187,10 @@ struct Tw {
             if (flow.field(i).airport == &db.airports[0]) return i;
         return -1;
     }
+    void turnRunway(int runway) {
+        REQUIRE(fieldIndex() >= 0);
+        const_cast<FlowField&>(flow.field(fieldIndex())).runway = runway;
+    }
     RunwayBook& book() {
         REQUIRE(fieldIndex() >= 0);
         return const_cast<RunwayBook&>(flow.book(fieldIndex()));
@@ -452,11 +456,10 @@ TEST_CASE("tower rule 2: the tower works with the runway the player lines up wit
     w.onFinal(k9R, 3.5);
     const Line other = w.until(K::TowerLand);
     CHECK(str(other.facts.runway) == "9R");
-    // Back on the first: silence, and the clearance again when asked.
+    // Back on the first: that one ended with the other, so it is given anew, once.
     w.onFinal(k9L, 3);
+    CHECK(str(w.until(K::TowerLand).facts.runway) == "9L");
     CHECK(w.quietFor(20));
-    CHECK(w.ask(P::SayAgain).kind() == K::TowerLand);
-    CHECK(str(w.tower().back().facts.runway) == "9L");
 
     // Cleared to take off, then lined up with the other runway.
     Tw g;
@@ -467,11 +470,12 @@ TEST_CASE("tower rule 2: the tower works with the runway the player lines up wit
     const Line moved = g.until(K::TowerTakeoff);
     CHECK(str(moved.facts.runway) == "9R");
     CHECK(g.promised(k9R));
-    // Back on the first it was told already: silence, and the clearance again when asked.
+    // Back on the first: cleared anew, and the runway is kept there again.
     g.lineUp(k9L);
-    CHECK(g.quietFor(20));
-    CHECK(g.ask(P::SayAgain).kind() == K::TowerTakeoff);
+    CHECK(str(g.until(K::TowerTakeoff).facts.runway) == "9L");
     CHECK(g.promised(k9L));
+    CHECK_FALSE(g.promised(k9R));
+    CHECK(g.quietFor(20));
     // Turning round on the runway to taxi back is not lining up with the other end.
     g.place(k9L, 800, 0, 0, 180, 5);
     CHECK(g.quietFor(15));
@@ -653,12 +657,27 @@ TEST_CASE("tower rule 6: nothing is said twice unless the player asks") {
     CHECK(again.kind() == K::TowerLand);
     CHECK(w.count(K::TowerLand) == 2);
     CHECK(w.quietFor(20));
+    // The flow turns the runway in use round: the clearance stands.
+    w.turnRunway(k27R);
+    CHECK(w.quietFor(15));
+    CHECK(w.flow.field(w.fieldIndex()).runway == k27R);
 
     Tw g;
     g.start();
     CHECK(g.ready().kind() == K::TowerTakeoff);
     CHECK(g.quietFor(60));
     CHECK(g.ask(P::SayAgain).kind() == K::TowerTakeoff);
+    // ... and midway along the runway, where the one in use decides which way it goes.
+    Tw m;
+    m.start();
+    const double midM = 0.5 * (m.rw[k9L].startM + m.rw[k9L].endM);
+    m.place(k9L, midM, m.rw[k9L].halfWidthM + 40, 0, -90, 0);
+    m.run(4);
+    CHECK(str(m.ask(P::Ready).facts.runway) == "9L");
+    m.turnRunway(k27R);
+    CHECK(m.quietFor(15));
+    CHECK(m.flow.field(m.fieldIndex()).runway == k27R);
+    CHECK(str(m.ask(P::SayAgain).facts.runway) == "9L");
 
     // What "number 2" has told is not told again with the clearance.
     Tw n;
@@ -1115,10 +1134,10 @@ TEST_CASE("tower: of close parallels the player is lined up with the nearest") {
             CHECK(str(other.facts.runway) == names[1]);
             CHECK(str(w.ask(P::Inbound).facts.runway) == names[1]);
             CHECK(str(w.said[w.said.size() - 2].facts.runway) == names[1]);
-            // And back: silence, and the first one again when asked.
+            // And back: the first one is given anew.
             w.onFinal(first, 2.2);
+            CHECK(str(w.until(K::TowerLand, 10).facts.runway) == names[0]);
             CHECK(w.quietFor(8));
-            CHECK(str(w.ask(P::SayAgain).facts.runway) == names[0]);
         }
     }
 }
@@ -1139,6 +1158,7 @@ TEST_CASE("tower: between close parallels the runway does not flicker") {
     offset(140);  // 50 m nearer
     CHECK(str(w.until(K::TowerLand, 10).facts.runway) == "9R");
     offset(105);  // 20 m nearer the first again: stays
+    CHECK(w.quietFor(6));
     CHECK(str(w.ask(P::SayAgain).facts.runway) == "9R");
 }
 
