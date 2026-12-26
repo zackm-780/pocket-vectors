@@ -233,6 +233,7 @@ struct Craft {
     FlowPhase phase = FlowPhase::Approach;
     int goArounds = 0;
     double bookNm = -1;  // what the flow's runway book has it still to fly, -1: not in it
+    double bookS = -1;   // and in how many seconds it has it over the threshold
     TrafficPose pose;
     std::string type;  // A9: as it is said, "SKYHAWK"
 };

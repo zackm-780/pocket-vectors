@@ -478,12 +478,34 @@ public:
             }
         return crossing;
     }
+    // The same sentence for the player: everybody on a pavement that conflicts with the one the
+    // player is on is moving along a runway of its own that does not.
+    bool onlyCrossingMe() const {
+        bool crossing = false;
+        for (const truth::Craft& c : state_.craft) {
+            if (c.id == 0 || c.place < 0) continue;
+            const accept::Field& f = field(c.place);
+            for (int j = 0; j < f.rw.count(); ++j) {
+                if (!onRunway(c.place, j, me(), 5)) continue;
+                for (int k = 0; k < f.rw.count(); ++k) {
+                    if (!f.conflict(j, k) || !onRunway(c.place, k, c.pose, 10) || !c.pose.onGround)
+                        continue;
+                    if (c.runway < 0 || f.conflict(c.runway, j) ||
+                        !onRunway(c.place, c.runway, c.pose, 30) ||
+                        (c.pose.gsKt <= 1 && c.phase != FlowPhase::Landing))
+                        return false;
+                    crossing = true;
+                }
+            }
+        }
+        return crossing;
+    }
     // The player's press, at the tick it is made.
     void press(PlayerCall call, double nowS) {
         if (pending_.call != PlayerCall::None) ++figures.superseded;
         // The answer to the one before may still be on its way.
         if (pending_.call != PlayerCall::None && pending_.lineS >= 0)
-            staleS_ = pending_.callEndS + 15;
+            staleS_ = pending_.callEndS + 15, staleAtS_ = pending_.atS;
         pending_ = {call, nowS, -1, -1, events_};
         ++figures.presses;
     }
@@ -763,14 +785,16 @@ private:
         }
         return false;
     }
-    // Somebody airborne to that runway or a conflicting one within so far or so soon.
-    bool onFinalWithin(int place, int r, double nm, double secs) const {
+    // Somebody airborne to that runway or a conflicting one within so far or so soon. A jet that is
+    // still slowing takes longer than its speed now says: byBook asks for the book's time too.
+    bool onFinalWithin(int place, int r, double nm, double secs, bool byBook = false) const {
         return anyCraft(place, [&](const truth::Craft& c) {
             if (!field(place).conflict(r, c.runway) || c.phase != FlowPhase::Approach) return false;
             const Rel o = rel(place, c.runway, c.pose);
             // TRAFFIC.md: "more than 1 NM over what is left of the final means turned away".
+            const double nowS = o.dNm() * 3600 / std::max(o.gsKt, 40.0);
             return o.final() && o.vsFpm < 300 && c.bookNm <= o.dNm() + 1 &&
-                   (o.dNm() < nm || o.dNm() * 3600 / std::max(o.gsKt, 40.0) < secs);
+                   (o.dNm() < nm || std::max(nowS, byBook ? c.bookS : -1.0) < secs);
         });
     }
     // ... or still turning onto one, with that much left to fly by the book.
@@ -938,7 +962,9 @@ private:
                  "answers more than 15 s after the call");
             pending_ = {};
             answeredS_ = t;
-        } else if (t <= staleS_) {
+        } else if (staleS_ > -1e9 &&
+                   (t <= staleS_ || (quietS_ >= staleAtS_ && t <= quietS_ + 15))) {
+            // (Or quiet has held it back.)
             answer = true;
             staleS_ = -1e9;
             answeredS_ = t;
@@ -1035,7 +1061,11 @@ private:
             need(state_.player.gsKt < 10, "cleared for takeoff while moving");
             need(!inTheWay(place, r), "cleared for takeoff, somebody is on the runway");
             need(!starting(place, r), "cleared for takeoff, somebody is rolling");
-            need(!onFinalWithin(place, r, 2.5, 80), "cleared for takeoff, somebody on final");
+            // Asked when it is given; said again, the runway is already the player's, and the
+            // promise watches who lands.
+            if (!(takeoff_.on && takeoff_.place == place && takeoff_.runway == r))
+                need(!onFinalWithin(place, r, 2.5, 80, true),
+                     "cleared for takeoff, somebody on final");
             need(suits(place, r), "cleared from a runway the type cannot use");
             need(aheadFt(place, r) >= type_.minRunwayFt - 10,
                  "cleared with too little runway ahead");
@@ -1350,6 +1380,7 @@ private:
     double endingS_ = -1, landedS_ = -1, airborneS_ = -1, leavingS_ = -1;
     double staleS_ = -1e9, answeredS_ = -1e9, busyS_ = -1e9, quietS_ = -1e9, noisyS_ = -1e9,
            liningS_ = 0;
+    double staleAtS_ = 0;  // the press whose answer staleS_ waits for
     double lowFt_ = 0, peakFt_ = 0, freeLandS_ = 0, freeTakeoffS_ = 0;
     bool started_ = false, onGround_ = false, landing_ = false, away_ = false, option_ = false;
     bool wentAround_ = false, owedLand_ = false, owedTakeoff_ = false, tookOff_ = false;
@@ -2562,8 +2593,8 @@ Result fly(const Spec& spec, bool alone = false) {
     std::deque<std::pair<double, PlayerView>> flown;  // the player, the last 45 s
     unsigned closeSeen = 0, flewInto = 0;
     bool closeByTraffic = false;
-    unsigned twiceSeen = 0, crossed = 0;
-    bool twoOnOne = false;
+    unsigned twiceSeen = 0, takenSeen = 0, crossed = 0;
+    bool twoOnOne = false, takenByOne = false;
     Watcher watcher(site->flown);
     std::map<std::uint32_t, std::string> callSignOf;
     TrafficRng rng(31ull * spec.seed + 7);
@@ -2679,7 +2710,8 @@ Result fly(const Spec& spec, bool alone = false) {
             c.runway = f.runway;
             c.phase = f.phase;
             c.goArounds = f.goArounds;
-            if (const BookEntry* e = flow->book(f.field).find(f.bookId)) c.bookNm = e->distNm;
+            if (const BookEntry* e = flow->book(f.field).find(f.bookId))
+                c.bookNm = e->distNm, c.bookS = e->etaS - t;
         }
         rules.step(snapshot(*system, *flow, airports, wind, pilot.view, t));
         for (const TrafficAircraft& a : system->aircraft())
@@ -2723,6 +2755,11 @@ Result fly(const Spec& spec, bool alone = false) {
                 ++crossed;
             else
                 twoOnOne = true;
+        }
+        const unsigned taken = rules.finding(accept::Rule::RunwayTaken).episodes;
+        if (taken > takenSeen) {
+            takenSeen = taken;
+            takenByOne = takenByOne || !tower.onlyCrossingMe();
         }
         s.held = tower.contact();
         s.heldSure = tower.contactSure();
@@ -2781,6 +2818,7 @@ Result fly(const Spec& spec, bool alone = false) {
         const accept::Finding& f = rules.finding(static_cast<accept::Rule>(i));
         if (static_cast<accept::Rule>(i) == accept::Rule::TooClose && !closeByTraffic) continue;
         if (static_cast<accept::Rule>(i) == accept::Rule::TwoOnRunway && !twoOnOne) continue;
+        if (static_cast<accept::Rule>(i) == accept::Rule::RunwayTaken && !takenByOne) continue;
         if (f.episodes == 0) continue;
         const char* rule = accept::ruleName(static_cast<accept::Rule>(i));
         out.rules.push_back(head + std::string(rule) + ": " + f.first);
@@ -3068,6 +3106,36 @@ TEST_CASE("tower flights: the checker accepts true rows") {
         jet.call(PlayerCall::Inbound, "PORTLAND TOWER, SKYHAWK 52B, 5 MILE FINAL 03");
         jet.say(kMe + "UNABLE 03, TOO SHORT", "ROGER, SKYHAWK 52B");
         CHECK_FINE(jet);
+    }
+    const auto ready = [](Moment& m) {
+        m.playerAt("28R", 60, 0, 0, 70);
+        m.run(1);
+        m.call(PlayerCall::Ready, "PORTLAND TOWER, SKYHAWK 52B, READY FOR DEPARTURE 28R");
+    };
+    {
+        // A jet still slowing: by its speed now 72 s away, by the book 100.
+        Moment m;
+        ready(m);
+        m.put(0, "BOEING 737", "28R", -4 * kNm, 1300, 200).bookS = 100;
+        m.say(kMe + "28R CLEARED FOR TAKEOFF, WIND 280/10");
+        CHECK_FINE(m);
+        // Said again, it is not given again: somebody may be close by then.
+        m.run(12);
+        m.put(0, "BOEING 737", "28R", -2.4 * kNm, 800, 140).bookS = 62;
+        m.call(PlayerCall::SayAgain, "PORTLAND TOWER, SAY AGAIN, SKYHAWK 52B");
+        m.say(kMe + "28R CLEARED FOR TAKEOFF, WIND 280/10");
+        CHECK_FINE(m);
+    }
+    {
+        // Quiet held the answer back, and the next press comes first.
+        Moment m;
+        m.call();
+        m.s.gpws = true;
+        m.run(18);
+        m.s.gpws = false;
+        m.press(PlayerCall::SayAgain);
+        m.land();
+        CHECK_FINE(m);
     }
 }
 
@@ -3507,6 +3575,24 @@ TEST_CASE("tower flights: two on parallels that cross a third runway are not two
     CHECK(crossing("28R", 60));
     CHECK_FALSE(crossing("28R", 0));  // one stands where they cross
     CHECK_FALSE(crossing("28L", 60));
+
+    // The player on one parallel, the traffic rolling the other over the third.
+    const auto mine = [](double gsKt) {
+        Moment m;
+        const int other = m.runway("28R"), crossed = m.runway("03");
+        double atM = 0;
+        for (double x = 0; x < 2700; x += 5) {
+            const LatLon q = m.f.rw.at(other, x, 0);
+            if (std::fabs(m.f.rw.position(crossed, q.latDeg, q.lonDeg).rightM) < 5) atM = x;
+        }
+        REQUIRE(atM > 0);
+        m.playerAt("28L", 500, 0, 60);
+        m.put(0, "SKYHAWK", "28R", atM, 0, gsKt, FlowPhase::Rolling);
+        m.run(0.1);
+        return m.checker->onlyCrossingMe();
+    };
+    CHECK(mine(60));
+    CHECK_FALSE(mine(0));
 }
 
 TEST_CASE("tower flights: only what the silent twin has too is dropped") {
