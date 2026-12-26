@@ -71,8 +71,11 @@ waypoints and what the altitude means for a mid-route fix.
 - **Altitude**: a non-zero altitude on a waypoint (not an airport) becomes `AltConstraint{At, alt}`
   and `cruiseAltFt` = the largest such altitude. On export the constraint altitude is written.
 - **Airways** are flattened: the via field is read but not kept; export writes `DRCT`.
-- **SID/STAR/CYCLE/transitions** are not part of `FlightPlan`; `loadPlanFromFmsText` can return the
-  parsed `FmsFile` and `planToFms(plan, db, &file)` copies those lines back.
+- **SIDs, STARs and transitions:** `FlightPlan` keeps their names (`sidId`, `starId`,
+  `sidTransition`, `starTransition`, `approachTransition`; N8), not their legs, and `planToFms`
+  writes them. Loading does not set them: the caller copies them from the parsed `FmsFile`
+  (`loadPlanFromFmsText` can return it). CYCLE is not part of `FlightPlan`; pass the parsed file to
+  `planToFms(plan, db, &file)` to copy it back.
 - **Sample plans** (`assets/plans/`): `KPDX-KOTH.fms` (RW28L, VORs UBG CVO EUG OTH at 8,000 ft since
   the route is southwest-bound, APP I05), `KOTH-KPDX.fms` (RW05, 9,000 ft northeast-bound, APP
   I10R), and `XTST-pattern.fms` (data-free, type 28 waypoints). Coordinates are from the nav pack

@@ -118,7 +118,7 @@ Player install steps are in `flightsim/INSTALL.md`.
    `flightsim/tools/datapack/build_datapack.sh --out flightsim/data` (needs **Python ≥ 3.12**; see its README). The pack is
    about 0.4 GB by default and about 3 GB with the world layer (`include_world` on; hours of
    downloads, only needed to fly far outside the region).
-2. Launch "Flight Sim". Exit with **Select + Start**.
+2. Launch **Pocket Vectors** (the Ports menu lists it as `PocketVectors`). Exit with **Select + Start**.
 3. **Logs:** every launch writes `flightsim_launch_log.txt` **next to `PocketVectors.sh`**, even when
    the game never starts. It records PortMaster detection, the folder used, the libraries found, and the
    game's own output and exit status, and whether the OS userspace is 64-bit (the build needs it;

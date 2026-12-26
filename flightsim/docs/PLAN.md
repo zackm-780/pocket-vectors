@@ -15,7 +15,8 @@ markings and lights, and PAPIs that work. Flight physics and navigation matter m
 
 ### v1 (in scope)
 - First-person view with full HUD (see [HUD.md](HUD.md)), look-around, and no cockpit or exterior
-  aircraft model. JSBSim ships no visual models.
+  aircraft model. JSBSim ships no visual models. (A chase view with models built in code came in
+  1.2, D5a.)
 - JSBSim flight model with stock aircraft (fleet in section 5).
 - Real terrain from an offline-built tile pyramid: the whole world at coarse resolution plus
   high-detail regions chosen when the data pack is built. Land-cover coloring and water.
@@ -31,15 +32,17 @@ markings and lights, and PAPIs that work. Flight physics and navigation matter m
 - PortMaster package that runs on the stock OS. Desktop builds for development.
 
 ### Later (v2+)
-Live weather from METAR over Wi-Fi, clouds, night lighting, procedural audio polish,
-GPWS voice callouts, SIDs/STARs and airways routing, external view with simple models.
+Still to do: live weather from METAR over Wi-Fi (card X5) and airways routing (card N8). The rest of
+this list is built: clouds, night lighting, procedural audio polish, GPWS voice callouts, SIDs/STARs
+and the external view with simple models.
 
 ### Non-goals
 Photoreal scenery, 3D cockpits, multiplayer, failures, add-on aircraft authoring, and a full ATC
 (vectors, enroute control). Offline traffic, collisions and radio calls are in scope since D24
 ([TRAFFIC.md](TRAFFIC.md)).
 [ONLINE.md](ONLINE.md) explores what Wi-Fi features (live weather, real-world traffic, other
-players, rule-based or AI ATC) would take, for a later decision. Nothing there is planned yet.
+players, rule-based or AI ATC) would take, for a later decision. A rule-based tower is built (D26),
+live weather is card X5, and nothing else there is scheduled.
 
 ## 3. Target platform and budgets
 
@@ -132,7 +135,7 @@ profile (`assets/aircraft/<id>.ini`) and must pass the flyability tests in WP F2
 | Core | `global5000` | Bombardier Global 5000 | business jet | The "G6"-class bizjet |
 | Core | `737` | Boeing 737 | narrow-body airliner | Airliner |
 | Core | `B747` | Boeing 747 | wide-body heavy | Stand-in for the A380 |
-| Extended | `pa28`, `c182`, `J3Cub`, `DHC6`, `A320`, `787-8`, `MD11` | | | After the core fleet is solid |
+| Extended | `pa28`, `c182`, `J3Cub`, `DHC6`, `A320`, `787-8`, `MD11` | | | After the core fleet is solid. `J3Cub` and `DHC6` were skipped (no profiles) |
 
 ## 6. Milestones
 
@@ -158,4 +161,4 @@ Each milestone is done when its exit criteria pass on desktop and, where marked 
 | Q4 | On-device facts: glibc, SDL video driver, GLES version, whether L2/R2 are analog, whether L3/R3 exist. | Measured by the probe and recorded in DEVICE.md. |
 | Q5 | Units: aviation standard (kt, ft, NM, inHg/hPa)? | kt / ft / NM / fpm. Pressure in hPa or inHg is a setting. |
 | Q6 | Do printed X and Y match SDL names on the RG40XXH, the same way A and B do? | Likely yes (DEVICE.md §2). The default table uses that mapping. Needs one more on-device check (ROADMAP). |
-| Q7 | What frame rate does a flight hold on the RG40XXH? | **Measured (2026-11-05, DEVICE.md §3):** MED holds a locked 30 fps in the cockpit (GPU-bound; the HUD takes 8 of 11.6 ms CPU), LOW a locked 60, HIGH 30. The chase view dips to 20 fps while orbiting. X3c (1.2.1) aims MED toward 60. |
+| Q7 | What frame rate does a flight hold on the RG40XXH? | **Measured (2026-11-05, DEVICE.md §3):** MED holds a locked 30 fps in the cockpit (GPU-bound; the HUD takes 8 of 11.6 ms CPU), LOW a locked 60, HIGH 30. The chase view dips to 20 fps while orbiting. X3c (1.2.1) then measured MED at 59 fps in the cockpit (2026-11-07). |

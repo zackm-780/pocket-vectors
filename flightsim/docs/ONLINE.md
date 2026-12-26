@@ -1,11 +1,12 @@
 # Online features: exploration (not planned yet)
 
-Status: **ideas for later, nothing scheduled.** Written 2026-11-05 at the owner's request ("the
-handheld has Wi-Fi: should we plan internet features, other players' traffic, an AI ATC?"). PLAN §2
-lists multiplayer and ATC as non-goals. This page collects what it would take to revisit that, so
-a decision can be made later. Nothing here is built, and every item would need a work package, a
-decision-log entry in [PLAN.md](PLAN.md) and, for new code that talks to the network, a licence
-check for any library it brings in (D17).
+Status: **ideas for later.** Offline traffic and a rule-based tower are built (PLAN D24 and D26),
+live METAR is card X5, and nothing else here is scheduled. Written 2026-11-05 at the owner's request
+("the handheld has Wi-Fi: should we plan internet features, other players' traffic, an AI ATC?").
+PLAN §2 lists multiplayer and a full ATC as non-goals. This page collects what it would take to
+revisit that, so a decision can be made later. No online feature here is built, and every one would
+need a work package, a decision-log entry in [PLAN.md](PLAN.md) and, for new code that talks to the
+network, a licence check for any library it brings in (D17).
 
 ## 1. What the device gives us, and what we don't know yet
 
@@ -82,19 +83,21 @@ hosting, FlightGear compatibility large.**
 
 ### 4.4 ATC
 *(2026-12-23: offline traffic and radio calls are planned in [TRAFFIC.md](TRAFFIC.md), and a tower that
-answers the player is card [A9](wp/A9.md). This section stays as the notes on the online and AI ideas.)*
+answers the player is card [A9](wp/A9.md). Both are built now. This section stays as the notes on the
+online and AI ideas.)*
 
 **Input on a handheld without a microphone:** a radio menu (a new pad layer or the pause menu) that
 offers the calls that make sense now: "ready for departure", "request ILS 28L", "request higher",
-"with you at 6,000". The controller's reply shows as text (and is spoken once S2 settles on a
-voice source).
+"with you at 6,000". The controller's reply shows as text (and is spoken, as the radio voices of A8
+are, D25).
 
 Two ways to make the controller:
 - **Rule-based, offline.** A state machine per phase: clearance, takeoff, departure, enroute
   altitude changes, vectors to final, landing clearance, go-around. It uses what the game already
   knows (plan, runways, approaches, weather, traffic if 4.2/4.3 exist). It is deterministic and
   testable. Instructions can also drive the AP (heading and altitude bugs) with the player's
-  consent. Taxi clearances need taxiway data the packs don't have yet.
+  consent. Taxi clearances need taxiway data, which packs built with 1.3 or later have; the built
+  tower gives no ground calls (D26).
 - **LLM-based (AI ATC).** The game sends a compact state (callsign, position, phase, plan, runway,
   weather, the last few exchanges) and the player's chosen call. A small, fast model answers with a
   transmission and structured instructions (JSON: heading, altitude, speed, clearance). The game
@@ -121,7 +124,7 @@ Two ways to make the controller:
 - Flight plan import from a planning service (SimBrief has an API keyed by the user's ID; check its
   terms).
 - Opt-in upload of logs or a crash report to help debugging.
-- Shared landing scores (with U1 "quick flight and landing score" from the work board in PR #10).
+- Shared landing scores (U1, quick flight and landing score, is built; sharing is not).
 
 ## 5. A sensible order, if the owner wants to go ahead
 

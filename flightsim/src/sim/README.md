@@ -91,7 +91,7 @@ Engine and gear counts: `engineCount` is `min(profile engines, model engines, kM
   is `direct`: thrust is multiplied by cos(angle), so pi gives full reverse. The model has a yaw
   damper but no autopilot. At load it binds UDP/TCP input sockets (5137 and 5139) and logs an ERROR;
   F2 removes this through `assets/jsbsim-overlay/`.
-- **Other stock models** (read, not flown): `pa28`, `c182` and `A320` declare wing tips, tail and
+- **Other stock models** (in the fleet, with profiles in `assets/aircraft/`): `pa28`, `c182` and `A320` declare wing tips, tail and
   nose as `BOGEY` contacts; list those names in `structure_contacts` so they count as structure
   rather than wheels. `c182` and `pa28` main wheels are castering in the stock models
   (`max_steer 360`); their overlays fix them (F11), so they turn on the nose wheel like the c172p.

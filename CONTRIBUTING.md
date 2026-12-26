@@ -15,8 +15,8 @@ Every outside contribution goes through a **fork** and a **pull request** into `
    yourself.
 
 Read [CLAUDE.md](CLAUDE.md) and [flightsim/docs/CONVENTIONS.md](flightsim/docs/CONVENTIONS.md)
-before writing code. Open work is listed in
-[flightsim/docs/WORK_PACKAGES.md](flightsim/docs/WORK_PACKAGES.md).
+before writing code. Open work is listed in [ROADMAP.md](ROADMAP.md) and on the work board,
+[flightsim/docs/wp/README.md](flightsim/docs/wp/README.md).
 
 ## AI agents
 

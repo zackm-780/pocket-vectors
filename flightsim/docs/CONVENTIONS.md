@@ -16,7 +16,7 @@
   `core/` defines them.
 - **INI files:** comments are whole lines starting with `;` or `#`. There are no inline comments,
   and values are verbatim UTF-8 (DATA §4.1).
-- **Python tools:** Python ≥ 3.10, type hints, `argparse` CLIs, `--help` that explains every
+- **Python tools:** Python ≥ 3.10 (the terrain and data pack tools need 3.12), type hints, `argparse` CLIs, `--help` that explains every
   option, deterministic outputs, caches in `tools/**/cache/` (git-ignored), and pinned dependencies in a
   `requirements.txt` per tool directory (`tools/terrain/`, `tools/nav/`).
 

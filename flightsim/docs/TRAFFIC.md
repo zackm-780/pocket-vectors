@@ -67,9 +67,9 @@ The renderer interpolates between the last two poses, so 10 Hz looks smooth.
 
 `PlayerView` is the only thing traffic knows about the player: latitude, longitude, height MSL and
 AGL, ground speed, vertical speed, true track and heading, pitch, roll, on the ground or not, and
-wingspan. Its full shape, for the hit test, is kept by `Simulation` (section 8). The nearest airport
-and the plan's destination arrive with A5 (to decide where to put traffic, never to guess what the
-player will do).
+wingspan. Its full shape, for the hit test, is kept by `Simulation` (section 8). The plan's
+destination goes to `AirportFlow`, not into `PlayerView` (A5), and `AirportFlow` finds the nearest
+airport itself (to decide where to put traffic, never to guess what the player will do).
 
 Traffic aircraft are **kinematic**: they follow a path with sensible speeds, climb rates and bank
 angles. They do not run JSBSim. One JSBSim aircraft costs 84–94 µs per step on the device, 120 times

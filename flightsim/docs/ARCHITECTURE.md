@@ -82,15 +82,16 @@ loop:
           accumulatorS -= kSimDtS
       navState = navigator.update(aircraftState, dtS)
   terrain.update(cameraGeo)                               // schedule loads, publish finished tiles
-  render: sky → terrain → city blocks → airports → landmarks → HUD → UI/map overlays → swap
+  render: sky → terrain → city blocks → airports → landmarks → traffic → clouds → chase model
+          → rain and snow → world overlays → HUD → UI/map overlays → swap
 ```
 
 - **Main thread:** input, sim, nav, autopilot and **all GL calls**.
 - **One worker thread** (W1): tile file IO and CPU-side mesh building. It never touches GL or JSBSim.
   Finished tiles are published to the main thread through a queue. GPU uploads are limited per
   frame (budget set by W2).
-- The sim runs at 120 Hz no matter what the frame rate is. If the device can't keep up, the profile
-  may set `sim_hz = 60` (validate ground handling first).
+- The sim runs at 120 Hz no matter what the frame rate is. The `sim_hz` setting is stored but not
+  used: the step is always `kSimDtS` (`core/SimTime.h`).
 - Pause stops the accumulator. Menus and the map can open while paused.
 - **Frame timing (X3):** `app/FrameStats` gets one record per frame: the CPU time of each pass
   (update, terrain, airports, landmarks, city, clouds, model, overlay, HUD, swap; SDL's
@@ -467,8 +468,8 @@ struct ActionState {
   blocks (W9c, below) → airports (runway surface, then markings with polygon offset, then lights as
   point sprites) → landmarks (W9b, below) → traffic (A2) → cloud layers (W7, blended, no depth
   writes, at most three draws including the in-cloud fade) → external aircraft model in the chase
-  view (V1, one draw, depth tested, back faces culled) → world overlays (W6, so they show through
-  clouds) → HUD (2D, depth off) → UI and map overlays.
+  view (V1, one draw, depth tested, back faces culled) → rain and snow (W10) → world overlays (W6,
+  so they show through clouds) → HUD (2D, depth off) → UI and map overlays.
 - **Landmarks (W9b):** towers, buildings and wind turbines from `obstacles.csv` (DATA §5.12).
   `world/LandmarkMesh` (pure) turns an obstacle into a few prisms and bars; the meshes and the
   collision test both use them, so what is drawn is what is solid. `world/Landmarks` keeps one static
@@ -485,7 +486,8 @@ struct ActionState {
   box sinks into the ground in the vertex shader at the end of its distance, and all of them from
   2,500 to 3,000 ft AGL. Drawn before the airports, whose lights write no depth, so that a box
   behind a light cannot paint over it. The boxes are not solid. LOW: none.
-- **Textures:** one, the W7 cloud coverage map (128 x 128 luminance, mip chain built on the CPU).
+- **Textures:** two: the W7 cloud coverage map (128 x 128 luminance, mip chain built on the CPU)
+  and the terrain detail noise table that MED samples (256 x 256 RGBA, `world/TerrainRenderer`).
   Everything else is untextured.
 - **Projection:** vertical FOV setting (default 55°), near 0.5 m, far = max(40 km, horizon distance
   + 20 km), capped at 400 km. 24-bit depth. If far-range precision is insufficient, W2 may split the
@@ -624,5 +626,6 @@ INI files have **no inline comments**: a comment is a whole line starting with `
 
 - Exceptions are allowed at load time (parsing, JSBSim). Catch them at module boundaries and degrade
   gracefully: fall back, log, and show a message in the UI. Nothing throws per frame.
-- Log to stderr and `conf/log.txt` (the PortMaster script also tees stdout to `log.txt`).
+- Log to stderr and `conf/log.txt`. The PortMaster launch script sends all output, stderr included,
+  to `flightsim_launch_log.txt` beside itself.
 - Assert invariants with `FSIM_ASSERT`, which is active in debug builds and logs-and-continues in release.
