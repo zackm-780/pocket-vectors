@@ -248,7 +248,6 @@ struct State {
     std::vector<int> inUse;  // the runway the flow has in use at each place, -1: none
     int held = -1;           // the player is in contact there, so the frequency stays; -1: no
     bool heldSure = true;    // false: the contact may just have ended
-    bool answerDue = false;  // the player has pressed: the others' calls wait
 };
 
 struct Place {
@@ -363,7 +362,7 @@ public:
             }
         }
         lookAtPlayer(s);
-        if (s.gpws || s.timeScale > 1 || landing_ || s.answerDue) quiet_.insert(s.simTimeS);
+        if (s.gpws || s.timeScale > 1 || landing_) quiet_.insert(s.simTimeS);
         for (size_t i = 0; i < promises_.size();) {
             if (settled(promises_[i], s)) {
                 promises_.erase(promises_.begin() + static_cast<long>(i));
@@ -450,7 +449,7 @@ public:
     void heard(double startS, double talkS) {
         begins_.push_back(startS);
         lastEndS_ = std::max(lastEndS_, startS + talkS);
-        exchanges_.push_back({startS, startS + talkS, 0});
+        exchanges_.push_back({startS, startS + talkS, 0, true});
     }
 
     void finish() {
@@ -498,6 +497,7 @@ private:
     struct Said {
         double startS, endS;
         std::uint32_t id;
+        bool player = false;  // the player's exchange
     };
     struct Told {
         unsigned events = 0, times = 0;
@@ -599,7 +599,11 @@ private:
         while (!begins_.empty() && t - begins_.front() > 59.95) begins_.pop_front();
         begins_.push_back(t);
         if (begins_.size() > 5) no("more than 5 in 60 s");
-        if (t < lastEndS_ + 4 - 0.05) no("less than 4 s after the last one");
+        // TRAFFIC.md section 12: a GO AROUND of the traffic goes "directly after what is being
+        // said, without the gap" of the player's exchange.
+        const bool first = rows[0].find("GO AROUND") != std::string::npos && !exchanges_.empty() &&
+                           exchanges_.back().player;
+        if (t < lastEndS_ + (first ? 0 : 4) - 0.05) no("less than 4 s after the last one");
         lastEndS_ = t + std::max(2.5, static_cast<double>(rows[0].size() + rows[1].size()) / 14.0);
         exchanges_.push_back({t, lastEndS_, 0});
     }
@@ -764,7 +768,7 @@ private:
             bool busy = false;  // another one running, or its gap
             int inMinute = 0;
             for (const Said& e : exchanges_) {
-                busy = busy || (e.startS <= u && u < e.endS + 4 - 0.05);
+                busy = busy || (e.startS <= u && u < e.endS + (e.player ? 0 : 4) - 0.05);
                 if (e.startS <= u && u - e.startS <= 59.95) ++inMinute;
             }
             anyQuiet = anyQuiet || quiet;

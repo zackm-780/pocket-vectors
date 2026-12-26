@@ -447,8 +447,35 @@ public:
         return contact_ >= 0 && endingS_ < 0 &&
                airportNm(contact_, state_.player.latDeg, state_.player.lonDeg) <= 10.9;
     }
-    bool answerDue() const { return pending_.call != PlayerCall::None; }
 
+    // Card A9, for two of the traffic: "Somebody who rolls along a runway that does not conflict
+    // is in nobody's way where it crosses one that does." Whether two are on pavements that
+    // conflict only so: each moving along its own runway, and those two don't conflict.
+    bool onlyCrossing() const {
+        bool crossing = false;
+        // On it, or still low over it (about to touch down, or just lifted off).
+        const auto takes = [&](const truth::Craft& c, int k, double marginM) {
+            return onRunway(c.place, k, c.pose, marginM) &&
+                   (c.pose.onGround || c.pose.altMslFt - field(c.place).rw[k].thrElevFt < 500);
+        };
+        for (const truth::Craft& a : state_.craft)
+            for (const truth::Craft& b : state_.craft) {
+                if (a.id == 0 || b.id <= a.id || a.place != b.place || a.place < 0) continue;
+                const accept::Field& f = field(a.place);
+                bool touch = false;
+                for (int k = 0; k < f.rw.count(); ++k)
+                    for (int m = 0; m < f.rw.count(); ++m)
+                        touch = touch || (f.conflict(k, m) && takes(a, k, 10) && takes(b, m, 10));
+                if (!touch) continue;
+                const auto rolls = [&](const truth::Craft& c) {
+                    return c.runway >= 0 && takes(c, c.runway, 30) &&
+                           (c.pose.gsKt > 1 || c.phase == FlowPhase::Landing);
+                };
+                if (f.conflict(a.runway, b.runway) || !rolls(a) || !rolls(b)) return false;
+                crossing = true;
+            }
+        return crossing;
+    }
     // The player's press, at the tick it is made.
     void press(PlayerCall call, double nowS) {
         if (pending_.call != PlayerCall::None) ++figures.superseded;
@@ -2275,9 +2302,11 @@ struct Done {
     unsigned close = 0;  // lined up inside 1.5 NM with somebody for that runway within a mile
     unsigned wanted = 0;
     unsigned flewInto = 0;  // too close by the player's own manoeuvre
+    unsigned crossed = 0;   // two on parallels that both cross a third
 
     void add(const Done& d) {
         flewInto += d.flewInto;
+        crossed += d.crossed;
         landings += d.landings;
         takeoffs += d.takeoffs;
         goArounds += d.goArounds;
@@ -2529,6 +2558,8 @@ Result fly(const Spec& spec) {
     std::deque<std::pair<double, PlayerView>> flown;  // the player, the last 45 s
     unsigned closeSeen = 0, flewInto = 0;
     bool closeByTraffic = false;
+    unsigned twiceSeen = 0, crossed = 0;
+    bool twoOnOne = false;
     Watcher watcher(site->flown);
     TrafficRng rng(31ull * spec.seed + 7);
     const bool trace = envInt("FSIM_TOWER_TRACE", 0) != 0;
@@ -2681,9 +2712,16 @@ Result fly(const Spec& spec) {
                 closeByTraffic = true;
         }
         tower.observe(s);
+        const unsigned twice = rules.finding(accept::Rule::TwoOnRunway).episodes;
+        if (twice > twiceSeen) {
+            twiceSeen = twice;
+            if (tower.onlyCrossing())
+                ++crossed;
+            else
+                twoOnOne = true;
+        }
         s.held = tower.contact();
         s.heldSure = tower.contactSure();
-        s.answerDue = tower.answerDue();
         others.observe(s);
         watcher.tick(pilot.view, s);
         if (radio->count() != seen) {
@@ -2725,6 +2763,7 @@ Result fly(const Spec& spec) {
     out.done = watcher.done;
     out.done.wanted = cockpit.wanted;
     out.done.flewInto = flewInto;
+    out.done.crossed = crossed;
     out.tower = tower.figures;
     char head[128];
     std::snprintf(head, sizeof head, "flight %d (%s %d, %s, wind %.0f/%.0f): ", spec.number,
@@ -2735,6 +2774,7 @@ Result fly(const Spec& spec) {
     for (int i = 0; i < accept::kRules; ++i) {
         const accept::Finding& f = rules.finding(static_cast<accept::Rule>(i));
         if (static_cast<accept::Rule>(i) == accept::Rule::TooClose && !closeByTraffic) continue;
+        if (static_cast<accept::Rule>(i) == accept::Rule::TwoOnRunway && !twoOnOne) continue;
         if (f.episodes > 0)
             out.rules.push_back(head + std::string(accept::ruleName(static_cast<accept::Rule>(i))) +
                                 ": " + f.first);
@@ -3397,6 +3437,49 @@ TEST_CASE("tower flights: the checker watches the promises and asks for what is 
     }
 }
 
+// TRAFFIC.md section 12: a GO AROUND of the traffic goes "directly after what is being said,
+// without the gap" of the player's exchange; everything else keeps the 4 s.
+TEST_CASE("tower flights: only a GO AROUND follows the player's exchange without the gap") {
+    Moment m;
+    m.put(0, "SKYHAWK", "28R", -kNm, Moment::pathFt(-kNm), 70);
+    const auto gapObjected = [&](const std::string& words, const std::string& back) {
+        truth::TruthChecker others(m.site->places, "c172p", m.wind, kMagVarDeg, truth::kNoon);
+        truth::State s = m.s;
+        others.observe(s);
+        others.heard(s.simTimeS, 3);
+        s.simTimeS += 3;
+        others.observe(s);
+        others.say({"PORTLAND TOWER: ALASKA 400, " + words, back}, s);
+        for (const std::string& o : others.found)
+            if (o.find("after the last one") != std::string::npos) return true;
+        return false;
+    };
+    CHECK_FALSE(gapObjected("GO AROUND", "GOING AROUND, ALASKA 400"));
+    CHECK(gapObjected("28R CLEARED TO LAND", "CLEARED TO LAND 28R, ALASKA 400"));
+}
+
+// Card A9: rolling along a runway that does not conflict is in nobody's way where it crosses one
+// that does; the same for two of the traffic.
+TEST_CASE("tower flights: two on parallels that cross a third runway are not two on one") {
+    const auto crossing = [](const char* other, double gsKt) {
+        Moment m;
+        const int parallel = m.runway("28L"), crossed = m.runway("03");
+        double atM = 0;
+        for (double x = 0; x < 2700; x += 5) {
+            const LatLon q = m.f.rw.at(parallel, x, 0);
+            if (std::fabs(m.f.rw.position(crossed, q.latDeg, q.lonDeg).rightM) < 5) atM = x;
+        }
+        REQUIRE(atM > 0);
+        m.put(0, "SKYHAWK", "28L", atM, 0, gsKt, FlowPhase::Rolling);
+        m.put(1, "SKYHAWK", other, 500, 0, 90, FlowPhase::Rolling);
+        m.run(0.1);
+        return m.checker->onlyCrossing();
+    };
+    CHECK(crossing("28R", 60));
+    CHECK_FALSE(crossing("28R", 0));  // one stands where they cross
+    CHECK_FALSE(crossing("28L", 60));
+}
+
 TEST_CASE("tower flights: 100 flights that do the unexpected") {
     const auto start = std::chrono::steady_clock::now();
     const int only = envInt("FSIM_TOWER_FLIGHT", 0);
@@ -3453,14 +3536,14 @@ TEST_CASE("tower flights: 100 flights that do the unexpected") {
         "superseded %u, NUMBER one off %u; flew %u landings, %u takeoffs, %u go-arounds, %u "
         "orbits, %u other runways, %u times left, %u short finals with the runway taken, the "
         "player flew into "
-        "traffic %u times; %.1f s\n",
+        "traffic %u times, %u pairs on parallels across a third runway; %.1f s\n",
         only > 0 ? 1 : 100, minutes, all.presses, done.wanted, kinds.c_str(), n(Said::Unread),
         n(Said::Land) + n(Said::LandOption) + n(Said::Takeoff), n(Said::GoAround), n(Said::Hold),
         all.answers, all.rogers, 100.0 * all.rogers / std::max(1u, all.answers),
         all.takeoffPromises, all.takeoffKept, all.takeoffVoid, all.landPromises, all.landKept,
         all.landVoid, all.tooLate, all.pressesExcused, all.superseded, all.numberAllowed,
         done.landings, done.takeoffs, done.goArounds, done.orbits, done.otherRunway, done.left,
-        done.blocked, done.flewInto, secs);
+        done.blocked, done.flewInto, done.crossed, secs);
     if (envInt("FSIM_TOWER_TRACE", 0) != 0) {
         for (const auto* found : {&all.objections, &truthFound, &rulesFound})
             for (const std::string& o : *found) std::printf("OBJECTION %s\n", o.c_str());
